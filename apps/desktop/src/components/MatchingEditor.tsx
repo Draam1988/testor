@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { matchingData, type Asset, type MatchingData, type MatchingPair, type PartItem, type Question } from "@testor/shared";
 import { move, newPair, newPartItem } from "../model";
+import { useDragReorder } from "../useDragReorder";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
@@ -16,6 +17,8 @@ interface Props {
 export function MatchingEditor({ question: q, assets, onChange, addImage }: Props) {
   const d = matchingData(q);
   const [focus, setFocus] = useState<string | null>(null);
+  const dragPairs = useDragReorder((from, to) => set({ pairs: move(d.pairs, from, to) }));
+  const dragExtras = useDragReorder((from, to) => set({ extras: move(d.extras, from, to) }));
   const set = (patch: Partial<MatchingData>) => onChange({ ...q, data: { ...d, ...patch } as unknown as Record<string, unknown> });
 
   useEffect(() => {
@@ -78,8 +81,10 @@ export function MatchingEditor({ question: q, assets, onChange, addImage }: Prop
       </div>
       <div className="options">
         {d.pairs.map((p, i) => (
-          <div key={p.id} className="option pair-row">
-            <span className="pair-num">{i + 1}</span>
+          <div key={p.id} className={`option pair-row ${dragPairs.rowClass(i)}`} {...dragPairs.rowProps(i)}>
+            <span className="pair-num drag-handle" title="Перетащить" {...dragPairs.handleProps(i)}>
+              {i + 1}
+            </span>
             {side(p.left, p.leftImageId, `${p.id}-l`, "Слева", (left) => patchPair(p.id, { left }), (leftImageId) => patchPair(p.id, { leftImageId }), (e) => {
               if (e.key === "Backspace" && !p.left && !p.leftImageId && !p.right && !p.rightImageId && d.pairs.length > 1) {
                 e.preventDefault();
@@ -121,8 +126,11 @@ export function MatchingEditor({ question: q, assets, onChange, addImage }: Prop
         <span className="kicker">Лишние варианты справа</span>
         <span className="hint">чтобы последнюю пару нельзя было угадать</span>
       </div>
-      {d.extras.map((x) => (
-        <div key={x.id} className="option">
+      {d.extras.map((x, xi) => (
+        <div key={x.id} className={`option ${dragExtras.rowClass(xi)}`} {...dragExtras.rowProps(xi)}>
+          <span className="drag-handle" title="Перетащить" {...dragExtras.handleProps(xi)}>
+            <Icon name="grip" size={14} />
+          </span>
           <div className="option-body">
             <MathTextInput
               className="option-text"

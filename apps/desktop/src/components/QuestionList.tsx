@@ -1,6 +1,6 @@
-import { useState } from "react";
 import type { Question } from "@testor/shared";
 import { questionIssues } from "../model";
+import { useDragReorder } from "../useDragReorder";
 import { Icon } from "./Icon";
 import { mathToPlain } from "@testor/shared";
 
@@ -15,13 +15,7 @@ interface Props {
 
 /** Список вопросов слева. Порядок меняется перетаскиванием. */
 export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd, onQuickInput }: Props) {
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
-  const [dragOver, setDragOver] = useState<number | null>(null);
-
-  const endDrag = () => {
-    setDragFrom(null);
-    setDragOver(null);
-  };
+  const drag = useDragReorder(onReorder);
 
   return (
     <aside className="qlist">
@@ -29,35 +23,14 @@ export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd
       <ol>
         {questions.map((q, i) => {
           const issues = questionIssues(q);
-          const cls = [
-            q.id === selectedId && "selected",
-            dragFrom === i && "dragging",
-            dragOver === i && dragFrom !== null && dragFrom !== i && (dragFrom < i ? "drop-after" : "drop-before"),
-          ]
-            .filter(Boolean)
-            .join(" ");
+          const cls = [q.id === selectedId && "selected", drag.rowClass(i)].filter(Boolean).join(" ");
           return (
             <li
               key={q.id}
               className={cls}
-              draggable
               onClick={() => onSelect(q.id)}
-              onDragStart={(e) => {
-                e.dataTransfer.effectAllowed = "move";
-                e.dataTransfer.setData("text/plain", String(i));
-                setDragFrom(i);
-              }}
-              onDragOver={(e) => {
-                if (dragFrom === null) return;
-                e.preventDefault();
-                setDragOver(i);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                if (dragFrom !== null) onReorder(dragFrom, i);
-                endDrag();
-              }}
-              onDragEnd={endDrag}
+              {...drag.handleProps(i)}
+              {...drag.rowProps(i)}
             >
               <span className="qnum">{i + 1}</span>
               <span className="qtext">{mathToPlain(q.text).trim() || (q.imageId ? "Вопрос-картинка" : "Новый вопрос")}</span>

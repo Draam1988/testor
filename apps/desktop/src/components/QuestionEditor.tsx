@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { QUESTION_TYPES, type AnswerOption, type Asset, type Question, type QuestionType } from "@testor/shared";
 import { changeType, move, newOption, questionIssues, toggleCorrect } from "../model";
+import { useDragReorder } from "../useDragReorder";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
@@ -38,6 +39,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
   }, [focusOption]);
 
   const setOptions = (options: AnswerOption[]) => onChange({ ...q, options });
+  const drag = useDragReorder((from, to) => setOptions(move(q.options, from, to)));
   const patchOption = (id: string, patch: Partial<AnswerOption>) =>
     setOptions(q.options.map((o) => (o.id === id ? { ...o, ...patch } : o)));
 
@@ -69,7 +71,12 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
 
       <div className="options">
         {q.options.map((o, i) => (
-          <div key={o.id} className="option">
+          <div key={o.id} className={`option ${drag.rowClass(i)}`} {...drag.rowProps(i)}>
+            {!fixed && (
+              <span className="drag-handle" title="Перетащить" {...drag.handleProps(i)}>
+                <Icon name="grip" size={14} />
+              </span>
+            )}
             <button
               className={`${q.type !== "multiple" ? "correct-mark radio" : "correct-mark"}${o.correct ? " on" : ""}`}
               role={q.type !== "multiple" ? "radio" : "checkbox"}

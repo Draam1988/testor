@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { orderingData, type Asset, type OrderingData, type PartItem, type Question } from "@testor/shared";
 import { move, newPartItem } from "../model";
+import { useDragReorder } from "../useDragReorder";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
@@ -16,6 +17,7 @@ interface Props {
 export function OrderingEditor({ question: q, assets, onChange, addImage }: Props) {
   const { items } = orderingData(q);
   const [focus, setFocus] = useState<string | null>(null);
+  const drag = useDragReorder((from, to) => set(move(items, from, to)));
   const set = (next: PartItem[]) => onChange({ ...q, data: { items: next } satisfies OrderingData as unknown as Record<string, unknown> });
 
   useEffect(() => {
@@ -50,8 +52,10 @@ export function OrderingEditor({ question: q, assets, onChange, addImage }: Prop
       </div>
       <div className="options">
         {items.map((x, i) => (
-          <div key={x.id} className="option">
-            <span className="pair-num">{i + 1}.</span>
+          <div key={x.id} className={`option ${drag.rowClass(i)}`} {...drag.rowProps(i)}>
+            <span className="pair-num drag-handle" title="Перетащить" {...drag.handleProps(i)}>
+              {i + 1}.
+            </span>
             <div className="option-body">
               <MathTextInput
                 className="option-text"

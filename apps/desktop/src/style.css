@@ -487,9 +487,11 @@ textarea.input { resize: none; }
 .qlist li:hover { background: var(--text-a04); }
 .qlist li.selected { background: var(--surface); }
 .qlist li.selected .qnum, .qlist li.selected .qtext { color: var(--accent-700); }
-.qlist li.dragging { opacity: 0.4; }
-.qlist li.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
-.qlist li.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.dragging { opacity: 0.4; }
+.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.drag-handle { flex: none; width: 18px; display: grid; place-items: center; color: var(--n400); cursor: grab; }
+.drag-handle:active { cursor: grabbing; }
 .qnum { font-family: var(--font-heading); font-size: 18px; font-weight: 600; color: var(--n500); width: 18px; flex: none; }
 .qtext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qwarn { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--warn); color: var(--warn); font-size: 11px; font-weight: 600; }
