@@ -52,7 +52,11 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   const pending = useRef<Answers>({});
   const [pendingCount, setPendingCount] = useState(0);
   const [syncFailed, setSyncFailed] = useState(false);
-  const flushing = useRef(false);
+  // Идущая отправка: новые вызовы ждут её, а не теряются.
+  const flushing = useRef<Promise<void> | null>(null);
+  // Ответ изменился во время отправки — после неё отправить ещё раз, сразу.
+  const again = useRef(false);
+  const workRef = useRef<WorkPayload | null>(null);
 
   useEffect(() => {
     workOpen(token)
@@ -61,6 +65,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         setPendingCount(Object.keys(pending.current).length);
         // Неотправленные ответы новее сохранённых на сервере.
         setAnswers({ ...w.answers, ...pending.current });
+        workRef.current = w;
         setWork(w);
         flush();
       })
@@ -71,25 +76,37 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
       });
   }, [token]);
 
-  const flush = async () => {
-    if (flushing.current || !work) return;
-    flushing.current = true;
-    try {
-      for (const [qid, ids] of Object.entries(pending.current)) {
-        await workAnswer(token, qid, ids);
-        // Пока отправляли, ученик мог снова изменить ответ — тогда он остаётся в очереди.
-        if (pending.current[qid] === ids) delete pending.current[qid];
-        savePending(work.workId, pending.current);
-        setPendingCount(Object.keys(pending.current).length);
-      }
-      setSyncFailed(false);
-    } catch (e) {
-      // Время вышло или работа закрыта — сервер больше не примет ответы.
-      if (e instanceof ApiError && /сдана|завершена|Время вышло/.test(e.message)) onFinished();
-      else setSyncFailed(true);
-    } finally {
-      flushing.current = false;
+  /** Отправить очередь ответов. Повторные вызовы во время отправки не теряются. */
+  const flush = (): Promise<void> => {
+    const w = workRef.current;
+    if (!w) return Promise.resolve();
+    if (flushing.current) {
+      again.current = true;
+      return flushing.current;
     }
+    const run = async () => {
+      do {
+        again.current = false;
+        for (const [qid, ids] of Object.entries(pending.current)) {
+          await workAnswer(token, qid, ids);
+          // Пока отправляли, ученик мог снова изменить ответ — тогда он остаётся в очереди.
+          if (pending.current[qid] === ids) delete pending.current[qid];
+          savePending(w.workId, pending.current);
+          setPendingCount(Object.keys(pending.current).length);
+        }
+      } while (again.current || Object.keys(pending.current).length > 0);
+      setSyncFailed(false);
+    };
+    flushing.current = run()
+      .catch((e) => {
+        // Время вышло или работа закрыта — сервер больше не примет ответы.
+        if (e instanceof ApiError && /сдана|завершена|Время вышло/.test(e.message)) onFinished();
+        else setSyncFailed(true);
+      })
+      .finally(() => {
+        flushing.current = null;
+      });
+    return flushing.current;
   };
 
   useEffect(() => {

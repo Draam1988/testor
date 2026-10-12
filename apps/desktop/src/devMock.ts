@@ -16,7 +16,7 @@ const clean = (n: string) => n.trim().replace(/\s+/g, " ");
 const handlers: Record<string, (args: any) => unknown> = {
   server_info: () => ({
     port: 8765,
-    addresses: [{ iface: "en0", ip: "192.168.1.73", url: "http://192.168.1.73:8765" }],
+    addresses: [{ iface: "en0", label: "Wi‑Fi", ip: "192.168.1.73", url: "http://192.168.1.73:8765" }],
   }),
   qr_svg: () =>
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#ddd"/><text x="1" y="6" font-size="2">QR</text></svg>',

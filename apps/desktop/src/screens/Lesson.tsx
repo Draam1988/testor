@@ -23,10 +23,16 @@ import { count, STUDENTS } from "../text";
 export function Lesson({ onGoToClasses }: { onGoToClasses: () => void }) {
   const [view, setView] = useState<LessonView | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  // Номер обновления: сводка по вопросам перечитывается при каждом изменении в комнате
+  // (перевыбор ответа не меняет число отвеченных, но меняет статистику вариантов).
+  const [rev, setRev] = useState(0);
 
   const load = () =>
     lessonView()
-      .then(setView)
+      .then((v) => {
+        setView(v);
+        setRev((r) => r + 1);
+      })
       .catch((e) => setError(String(e)));
 
   useEffect(() => {
@@ -47,7 +53,7 @@ export function Lesson({ onGoToClasses }: { onGoToClasses: () => void }) {
     </div>
   );
   return view ? (
-    <ActiveLesson view={view} onChanged={load} onError={setError} errorBox={errorBox} />
+    <ActiveLesson view={view} rev={rev} onChanged={load} onError={setError} errorBox={errorBox} />
   ) : (
     <StartLesson onStarted={load} onError={setError} onGoToClasses={onGoToClasses} errorBox={errorBox} />
   );
@@ -154,11 +160,13 @@ const PRESENCE_LABEL: Record<Presence, string> = {
 /** T09, T12–T14: идущий урок. */
 function ActiveLesson({
   view,
+  rev,
   onChanged,
   onError,
   errorBox,
 }: {
   view: LessonView;
+  rev: number;
   onChanged: () => void;
   onError: (e: string) => void;
   errorBox: React.ReactNode;
@@ -299,7 +307,7 @@ function ActiveLesson({
               По вопросам <span className="aside">нажмите — варианты</span>
             </div>
             {entries.some((e) => e.progress) ? (
-              <QuestionStats workId={work.id} version={JSON.stringify(entries.map((e) => e.progress))} />
+              <QuestionStats workId={work.id} version={String(rev)} />
             ) : (
               <p className="empty-note">Появится, когда ученики начнут отвечать.</p>
             )}

@@ -38,7 +38,7 @@ pub const TEACHER_EVENT: &str = "lesson-changed";
 
 /// Телефон без WebSocket (старый браузер, прокси) опрашивает сервер каждые ~3 с.
 /// Если запросов не было дольше — считаем, что связь пропала.
-const POLL_ONLINE_WINDOW: Duration = Duration::from_secs(10);
+const POLL_ONLINE_WINDOW: Duration = Duration::from_secs(8);
 
 pub struct Room {
     tx: broadcast::Sender<RoomEvent>,

@@ -29,10 +29,11 @@ use crate::room::{self, Room, RoomEvent};
 
 /// Заголовок с токеном телефона (выдаётся при подписи в уроке).
 const TOKEN_HEADER: &str = "x-testor-token";
-/// Как часто проверять, что телефон на связи.
-const PING_EVERY: Duration = Duration::from_secs(10);
-/// Нет ответа дольше — считаем, что связь пропала (заблокирован экран и т.п.).
-const DEAD_AFTER: Duration = Duration::from_secs(25);
+/// Как часто проверять, что телефон на связи (браузер отвечает на ping сам).
+const PING_EVERY: Duration = Duration::from_secs(3);
+/// Нет ответа дольше — считаем, что связь пропала (выключен Wi‑Fi, заблокирован экран).
+/// Три пропущенных ping: учитель видит «нет связи» примерно через 10 секунд.
+const DEAD_AFTER: Duration = Duration::from_secs(9);
 
 /// Общее состояние для обработчиков сервера.
 #[derive(Clone)]

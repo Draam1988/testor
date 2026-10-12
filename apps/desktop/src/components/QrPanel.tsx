@@ -63,7 +63,7 @@ function NetSelect({ info, address, select }: { info: ServerInfo; address: NetAd
     <select className="select" value={address.url} onChange={(e) => select(e.target.value)} title="Сеть">
       {info.addresses.map((a) => (
         <option key={a.url} value={a.url}>
-          {a.iface} — {a.ip}
+          {a.label} · {a.ip}
         </option>
       ))}
     </select>

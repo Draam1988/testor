@@ -12,6 +12,8 @@ export interface PingResponse {
 /** Сетевой адрес, на котором доступен сервер для учеников. */
 export interface NetAddress {
   iface: string;
+  /** Понятное название: «Wi‑Fi», «Кабель», «Точка доступа», «VPN»… */
+  label: string;
   ip: string;
   url: string;
 }
