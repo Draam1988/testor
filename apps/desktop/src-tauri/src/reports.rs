@@ -5,7 +5,9 @@ use crate::answer_check::normalize_text;
 use crate::error::AppResult;
 use crate::journal::Journal;
 use crate::test_file::Question;
-use crate::works::{grade_question, percent, Attempt, AttemptStatus, ResultsPolicy, ShortData, Work};
+use crate::works::{
+    grade_question, percent, public_data, Attempt, AttemptStatus, MatchingData, OrderingData, ResultsPolicy, ShortData, Work,
+};
 use serde::Serialize;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -38,6 +40,8 @@ pub struct QuestionReport {
     /// Верный ответ для типов без вариантов (краткий ответ — список допустимых записей).
     /// None — скрыт от ученика или у типа есть варианты (там правильность — в `options`).
     pub key: Option<serde_json::Value>,
+    /// Состав вопроса, как его видел ученик (соответствие, порядок); None — у типа есть варианты.
+    pub parts: Option<serde_json::Value>,
     pub options: Vec<OptionReport>,
 }
 
@@ -92,6 +96,7 @@ pub fn attempt_report(
                 is_correct: earned > 0.0,
                 given: given.clone(),
                 key,
+                parts: matches!(q.kind.as_str(), "matching" | "ordering").then(|| public_data(q, order)),
                 options: options
                     .into_iter()
                     .map(|o| OptionReport {
@@ -126,6 +131,18 @@ fn answer_key(q: &Question) -> Option<serde_json::Value> {
         "short" => {
             let answers: Vec<String> = ShortData::of(q).answers.into_iter().filter(|a| !a.trim().is_empty()).collect();
             Some(serde_json::json!(answers))
+        }
+        "matching" => {
+            let key: serde_json::Map<String, serde_json::Value> = MatchingData::of(q)
+                .pairs
+                .into_iter()
+                .map(|p| (p.id.clone(), serde_json::Value::String(p.id)))
+                .collect();
+            Some(serde_json::Value::Object(key))
+        }
+        "ordering" => {
+            let ids: Vec<String> = OrderingData::of(q).items.into_iter().map(|i| i.id).collect();
+            Some(serde_json::json!(ids))
         }
         _ => None,
     }
@@ -215,20 +232,51 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
         .collect())
 }
 
-/// Самые частые неверные текстовые ответы: одинаковые после нормализации считаются вместе.
+/// Самые частые неверные ответы: одинаковые считаются вместе.
+/// Краткий ответ — текст (без учёта регистра), соответствие — неверные пары, порядок — расстановка целиком.
 fn wrong_answers(q: &Question, answers: &[&Answer]) -> Vec<WrongAnswer> {
-    if q.kind != "short" {
-        return Vec::new();
-    }
     let mut groups: Vec<(String, WrongAnswer)> = Vec::new();
+    let mut add = |key: String, text: String| match groups.iter_mut().find(|(k, _)| *k == key) {
+        Some((_, g)) => g.count += 1,
+        None => groups.push((key, WrongAnswer { text, count: 1 })),
+    };
     for a in answers.iter().filter(|a| grade_question(q, a) == 0.0) {
-        let key = normalize_text(a.text());
-        if key.is_empty() {
-            continue;
-        }
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, g)) => g.count += 1,
-            None => groups.push((key, WrongAnswer { text: a.text().trim().to_string(), count: 1 })),
+        match q.kind.as_str() {
+            "short" => {
+                let key = normalize_text(a.text());
+                if !key.is_empty() {
+                    add(key, a.text().trim().to_string());
+                }
+            }
+            "matching" => {
+                let d = MatchingData::of(q);
+                let rights = d.rights();
+                if let Answer::Map(m) = a {
+                    for p in &d.pairs {
+                        let chosen = m.get(&p.id).map(String::as_str).unwrap_or("");
+                        if chosen.is_empty() || chosen == p.id {
+                            continue;
+                        }
+                        if let Some(r) = rights.iter().find(|r| r.id == chosen) {
+                            add(format!("{}→{}", p.id, r.id), format!("{} → {}", p.left, r.text));
+                        }
+                    }
+                }
+            }
+            "ordering" => {
+                let items = OrderingData::of(q).items;
+                let nums: Vec<String> = a
+                    .choice()
+                    .iter()
+                    .filter_map(|id| items.iter().position(|i| &i.id == id))
+                    .map(|n| (n + 1).to_string())
+                    .collect();
+                if !nums.is_empty() {
+                    let text = nums.join(", ");
+                    add(text.clone(), text);
+                }
+            }
+            _ => {}
         }
     }
     let mut list: Vec<WrongAnswer> = groups.into_iter().map(|(_, g)| g).collect();
@@ -320,5 +368,39 @@ mod tests {
         let stats = question_stats(&j, &w).unwrap();
         let s3 = stats.iter().find(|s| s.id == "q3").unwrap();
         assert_eq!(s3.wrong_answers, vec![WrongAnswer { text: "0,25".into(), count: 1 }]);
+    }
+
+    #[test]
+    fn matching_and_ordering_report() {
+        use crate::works::tests::{map, matching_question, ordering_question, sample_doc};
+        let mut doc = sample_doc();
+        doc.questions = vec![matching_question(), ordering_question()];
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(
+                &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) },
+                1_000,
+            )
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+        j.save_answer(&w, &a, "m", &map(&[("p1", "p1"), ("p2", "x1")]), 12_000).unwrap();
+        j.save_answer(&w, &a, "o", &pick(&["i2", "i1", "i3"]), 12_000).unwrap();
+        j.submit_attempt(&w, &a, 13_000).unwrap();
+        let a = j.attempt(&w.id, &p.id).unwrap().unwrap();
+
+        let r = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        let m = r.questions.iter().find(|q| q.id == "m").unwrap();
+        assert!(!m.is_correct);
+        assert_eq!(m.key, Some(serde_json::json!({ "p1": "p1", "p2": "p2" })));
+        assert_eq!(m.parts.as_ref().unwrap()["right"].as_array().unwrap().len(), 3);
+        let hidden = attempt_report(&j, &w, &a, "Иванов", false).unwrap();
+        assert_eq!(hidden.questions.iter().find(|q| q.id == "m").unwrap().key, None);
+
+        let stats = question_stats(&j, &w).unwrap();
+        assert_eq!(stats[0].wrong_answers, vec![WrongAnswer { text: "Италия → Лондон".into(), count: 1 }]);
+        assert_eq!(stats[1].wrong_answers, vec![WrongAnswer { text: "2, 1, 3".into(), count: 1 }]);
     }
 }

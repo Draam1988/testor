@@ -263,7 +263,7 @@ pub fn validate_test(doc: &TestDoc) -> AppResult<()> {
 }
 
 /// Типы вопросов, которые знает эта версия программы.
-pub const QUESTION_KINDS: &[&str] = &["single", "multiple", "truefalse", "short"];
+pub const QUESTION_KINDS: &[&str] = &["single", "multiple", "truefalse", "short", "matching", "ordering"];
 
 /// Самый длинный текстовый ответ (символов).
 const MAX_TEXT_ANSWER: usize = 200;
@@ -286,6 +286,120 @@ impl ShortData {
     }
 }
 
+/// Элемент с текстом и картинкой (пары, лишние, элементы порядка).
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Item {
+    pub id: String,
+    pub text: String,
+    pub image_id: Option<String>,
+}
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Pair {
+    pub id: String,
+    pub left: String,
+    pub left_image_id: Option<String>,
+    pub right: String,
+    pub right_image_id: Option<String>,
+}
+
+/// Настройки «соответствия» (`data` вопроса).
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MatchingData {
+    pub pairs: Vec<Pair>,
+    pub extras: Vec<Item>,
+}
+
+impl MatchingData {
+    pub fn of(q: &Question) -> Self {
+        serde_json::from_value(q.data.clone()).unwrap_or_default()
+    }
+    /// Левые — в порядке учителя.
+    pub fn lefts(&self) -> Vec<Item> {
+        self.pairs
+            .iter()
+            .map(|p| Item { id: p.id.clone(), text: p.left.clone(), image_id: p.left_image_id.clone() })
+            .collect()
+    }
+    /// Правые: ответы пар (id пары) и лишние.
+    pub fn rights(&self) -> Vec<Item> {
+        self.pairs
+            .iter()
+            .map(|p| Item { id: p.id.clone(), text: p.right.clone(), image_id: p.right_image_id.clone() })
+            .chain(self.extras.iter().cloned())
+            .collect()
+    }
+}
+
+/// Настройки «порядка»: элементы в правильном порядке.
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OrderingData {
+    pub items: Vec<Item>,
+}
+
+impl OrderingData {
+    pub fn of(q: &Question) -> Self {
+        serde_json::from_value(q.data.clone()).unwrap_or_default()
+    }
+}
+
+/// Элементы в порядке, который видит ученик.
+pub fn arrange(items: Vec<Item>, order: Option<&Vec<String>>) -> Vec<Item> {
+    match order {
+        Some(ids) => ids.iter().filter_map(|id| items.iter().find(|i| &i.id == id).cloned()).collect(),
+        None => items,
+    }
+}
+
+/// Что телефону можно знать о настройках вопроса (без правильных ответов).
+/// `order` — порядок правых / элементов из попытки ученика.
+pub fn public_data(q: &Question, order: Option<&Vec<String>>) -> serde_json::Value {
+    match q.kind.as_str() {
+        "short" => serde_json::json!({ "numeric": ShortData::of(q).numeric }),
+        "matching" => {
+            let d = MatchingData::of(q);
+            serde_json::json!({ "left": d.lefts(), "right": arrange(d.rights(), order) })
+        }
+        "ordering" => serde_json::json!({ "items": arrange(OrderingData::of(q).items, order) }),
+        _ => serde_json::json!({}),
+    }
+}
+
+/// Порядок, в котором ученик видит варианты / правые / элементы.
+fn shown_order(q: &Question, shuffle_options: bool) -> Vec<String> {
+    match q.kind.as_str() {
+        // Правые и элементы перемешиваются всегда: иначе ответ виден по расположению.
+        "matching" => {
+            let mut ids: Vec<String> = MatchingData::of(q).rights().into_iter().map(|i| i.id).collect();
+            fastrand::shuffle(&mut ids);
+            ids
+        }
+        "ordering" => {
+            let correct: Vec<String> = OrderingData::of(q).items.into_iter().map(|i| i.id).collect();
+            let mut ids = correct.clone();
+            // Перемешать так, чтобы порядок не совпал с правильным.
+            for _ in 0..10 {
+                fastrand::shuffle(&mut ids);
+                if ids != correct {
+                    break;
+                }
+            }
+            ids
+        }
+        _ => {
+            let mut ids: Vec<String> = q.options.iter().map(|o| o.id.clone()).collect();
+            if shuffle_options {
+                fastrand::shuffle(&mut ids);
+            }
+            ids
+        }
+    }
+}
+
 fn question_problem(q: &Question) -> Option<&'static str> {
     if !QUESTION_KINDS.contains(&q.kind.as_str()) {
         return Some("неизвестный тип вопроса — обновите Тестор");
@@ -295,12 +409,40 @@ fn question_problem(q: &Question) -> Option<&'static str> {
     }
     let problem = match q.kind.as_str() {
         "short" => short_problem(&ShortData::of(q)),
+        "matching" => matching_problem(&MatchingData::of(q)),
+        "ordering" => ordering_problem(&OrderingData::of(q)),
         _ => choice_problem(q),
     };
     if problem.is_some() {
         problem
     } else if q.points <= 0.0 || !q.points.is_finite() {
         Some("баллы должны быть больше нуля")
+    } else {
+        None
+    }
+}
+
+fn blank(text: &str, image: &Option<String>) -> bool {
+    text.trim().is_empty() && image.is_none()
+}
+
+fn matching_problem(d: &MatchingData) -> Option<&'static str> {
+    if d.pairs.len() < 2 {
+        Some("нужно минимум 2 пары")
+    } else if d.pairs.iter().any(|p| blank(&p.left, &p.left_image_id) || blank(&p.right, &p.right_image_id)) {
+        Some("есть пустая сторона пары")
+    } else if d.extras.iter().any(|x| blank(&x.text, &x.image_id)) {
+        Some("есть пустой лишний вариант")
+    } else {
+        None
+    }
+}
+
+fn ordering_problem(d: &OrderingData) -> Option<&'static str> {
+    if d.items.len() < 2 {
+        Some("нужно минимум 2 элемента")
+    } else if d.items.iter().any(|i| blank(&i.text, &i.image_id)) {
+        Some("есть пустой элемент")
     } else {
         None
     }
@@ -344,6 +486,18 @@ pub fn grade_question(q: &Question, answer: &Answer) -> f64 {
             let d = ShortData::of(q);
             text_answer_matches(answer.text(), &d.answers, d.numeric, d.tolerance)
         }
+        "matching" => {
+            let d = MatchingData::of(q);
+            match answer {
+                Answer::Map(m) => d.pairs.iter().all(|p| m.get(&p.id) == Some(&p.id)),
+                _ => false,
+            }
+        }
+        "ordering" => {
+            let d = OrderingData::of(q);
+            let order: Vec<&str> = d.items.iter().map(|i| i.id.as_str()).collect();
+            answer.choice().iter().map(String::as_str).eq(order)
+        }
         _ => {
             // Выбор: выбранные варианты точно совпадают с правильными.
             let correct: HashSet<&str> = q.options.iter().filter(|o| o.correct).map(|o| o.id.as_str()).collect();
@@ -363,7 +517,7 @@ pub fn grade(doc: &TestDoc, answers: &HashMap<String, Answer>) -> f64 {
 }
 
 /// Форма ответа соответствует типу вопроса и вариантам.
-fn check_answer(q: &Question, answer: &Answer) -> AppResult<()> {
+pub(crate) fn check_answer(q: &Question, answer: &Answer) -> AppResult<()> {
     match (q.kind.as_str(), answer) {
         ("short", Answer::Text(t)) if t.chars().count() > MAX_TEXT_ANSWER => Err(AppError::new("Слишком длинный ответ")),
         ("short", Answer::Text(_)) => Ok(()),
@@ -376,6 +530,34 @@ fn check_answer(q: &Question, answer: &Answer) -> AppResult<()> {
                 return Err(AppError::new("В этом вопросе можно выбрать только один ответ"));
             }
             Ok(())
+        }
+        ("matching", Answer::Map(m)) => {
+            let d = MatchingData::of(q);
+            let rights: HashSet<String> = d.rights().into_iter().map(|i| i.id).collect();
+            let mut used = HashSet::new();
+            for (left, right) in m {
+                if right.is_empty() {
+                    continue; // пара ещё не выбрана
+                }
+                if !d.pairs.iter().any(|p| &p.id == left) || !rights.contains(right) {
+                    return Err(AppError::new("Нет такого варианта ответа"));
+                }
+                if !used.insert(right) {
+                    return Err(AppError::new("Этот вариант уже выбран для другой строки"));
+                }
+            }
+            Ok(())
+        }
+        ("ordering", Answer::Choice(ids)) => {
+            let mut a: Vec<&String> = ids.iter().collect();
+            let mut b: Vec<String> = OrderingData::of(q).items.into_iter().map(|i| i.id).collect();
+            a.sort();
+            b.sort();
+            if a.into_iter().eq(b.iter()) {
+                Ok(())
+            } else {
+                Err(AppError::new("Нужно расставить все элементы"))
+            }
         }
         _ => Err(AppError::new("Ответ не подходит к этому вопросу")),
     }
@@ -670,13 +852,7 @@ impl Journal {
         let option_order: HashMap<String, Vec<String>> = doc
             .questions
             .iter()
-            .map(|q| {
-                let mut ids: Vec<String> = q.options.iter().map(|o| o.id.clone()).collect();
-                if work.settings.shuffle_options {
-                    fastrand::shuffle(&mut ids);
-                }
-                (q.id.clone(), ids)
-            })
+            .map(|q| (q.id.clone(), shown_order(q, work.settings.shuffle_options)))
             .collect();
 
         self.conn().execute(
@@ -1165,7 +1341,7 @@ pub(crate) mod tests {
         })
         .contains("ровно два"));
         assert!(broken(&|d| d.questions[3].options[1].correct = true).contains("один правильный"));
-        assert!(broken(&|d| d.questions[0].kind = "matching".into()).contains("неизвестный тип"));
+        assert!(broken(&|d| d.questions[0].kind = "hologram".into()).contains("неизвестный тип"));
     }
 
     #[test]
@@ -1194,5 +1370,103 @@ pub(crate) mod tests {
         assert_eq!(j.save_answer(&w, &a, "q3", &Answer::Text("".into()), 12_000).unwrap_err().to_string(), "Введите ответ");
         j.save_answer(&w, &a, "q3", &Answer::Text("1".into()), 12_000).unwrap();
         assert!(j.save_answer(&w, &a, "q3", &Answer::Text("2".into()), 12_000).is_err());
+    }
+
+    pub fn matching_question() -> Question {
+        Question {
+            id: "m".into(),
+            kind: "matching".into(),
+            text: "Столицы".into(),
+            image_id: None,
+            points: 2.0,
+            data: serde_json::json!({
+                "pairs": [
+                    { "id": "p1", "left": "Франция", "right": "Париж" },
+                    { "id": "p2", "left": "Италия", "right": "Рим" }
+                ],
+                "extras": [{ "id": "x1", "text": "Лондон" }]
+            }),
+            options: vec![],
+        }
+    }
+
+    pub fn ordering_question() -> Question {
+        Question {
+            id: "o".into(),
+            kind: "ordering".into(),
+            text: "По возрастанию".into(),
+            image_id: None,
+            points: 1.0,
+            data: serde_json::json!({ "items": [
+                { "id": "i1", "text": "1/4" }, { "id": "i2", "text": "1/3" }, { "id": "i3", "text": "1/2" }
+            ] }),
+            options: vec![],
+        }
+    }
+
+    pub fn map(pairs: &[(&str, &str)]) -> Answer {
+        Answer::Map(pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect())
+    }
+
+    #[test]
+    fn matching_and_ordering_grading() {
+        let m = matching_question();
+        assert_eq!(grade_question(&m, &map(&[("p1", "p1"), ("p2", "p2")])), 2.0);
+        assert_eq!(grade_question(&m, &map(&[("p1", "p1"), ("p2", "x1")])), 0.0);
+        assert_eq!(grade_question(&m, &map(&[("p1", "p1")])), 0.0, "не все пары");
+        let o = ordering_question();
+        assert_eq!(grade_question(&o, &pick(&["i1", "i2", "i3"])), 1.0);
+        assert_eq!(grade_question(&o, &pick(&["i2", "i1", "i3"])), 0.0);
+    }
+
+    #[test]
+    fn matching_and_ordering_validation() {
+        let mut doc = sample_doc();
+        doc.questions = vec![matching_question(), ordering_question()];
+        assert!(validate_test(&doc).is_ok());
+        let mut bad = doc.clone();
+        bad.questions[0].data["pairs"].as_array_mut().unwrap().pop();
+        assert!(validate_test(&bad).unwrap_err().to_string().contains("минимум 2 пары"));
+        let mut bad = doc.clone();
+        bad.questions[0].data["pairs"][0]["right"] = serde_json::json!("");
+        assert!(validate_test(&bad).unwrap_err().to_string().contains("пустая"));
+        let mut bad = doc.clone();
+        bad.questions[1].data["items"] = serde_json::json!([{ "id": "i1", "text": "a" }]);
+        assert!(validate_test(&bad).unwrap_err().to_string().contains("минимум 2 элемента"));
+    }
+
+    #[test]
+    fn answer_shape_for_new_types() {
+        let m = matching_question();
+        assert!(check_answer(&m, &map(&[("p1", "x1")])).is_ok());
+        assert!(check_answer(&m, &map(&[("zz", "p1")])).is_err(), "нет такого левого");
+        assert!(check_answer(&m, &map(&[("p1", "zz")])).is_err(), "нет такого правого");
+        assert!(check_answer(&m, &map(&[("p1", "p2"), ("p2", "p2")])).is_err(), "правый занят дважды");
+        let o = ordering_question();
+        assert!(check_answer(&o, &pick(&["i3", "i1", "i2"])).is_ok());
+        assert!(check_answer(&o, &pick(&["i1", "i2"])).is_err(), "не все элементы");
+        assert!(check_answer(&o, &pick(&["i1", "i1", "i2"])).is_err());
+    }
+
+    #[test]
+    fn ordering_is_always_shuffled() {
+        let mut doc = sample_doc();
+        doc.questions = vec![ordering_question(), matching_question()];
+        for n in 0..20 {
+            let j = Journal::in_memory().unwrap();
+            let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+            let p = j
+                .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
+                .unwrap()
+                .participant;
+            let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+            let a = j.open_attempt(&w, &p.id, 11_000 + n).unwrap();
+            let o = &a.option_order["o"];
+            assert_ne!(o, &vec!["i1".to_string(), "i2".into(), "i3".into()]);
+            let mut sorted = o.clone();
+            sorted.sort();
+            assert_eq!(sorted, vec!["i1", "i2", "i3"]);
+            assert_eq!(a.option_order["m"].len(), 3);
+        }
     }
 }
