@@ -273,6 +273,8 @@ pub struct StudentWork {
     pub results: crate::works::ResultsPolicy,
     /// Можно сохранить разбор картинкой.
     pub allow_download: bool,
+    /// Работа сдана, но учитель ещё проверяет развёрнутые ответы.
+    pub pending_review: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -357,6 +359,10 @@ fn student_work(journal: &Journal, p: &Participant) -> AppResult<Option<StudentW
     let attempt = journal.attempt(&work.id, &p.id)?;
     let my_status = attempt.as_ref().map(|a| a.status);
     let results_available = attempt.as_ref().is_some_and(|a| crate::reports::results_available(&work, a));
+    let pending_review = match &attempt {
+        Some(a) if a.status != AttemptStatus::InProgress => journal.pending_review(&work, &a.id)?,
+        _ => false,
+    };
     Ok(Some(StudentWork {
         id: work.id,
         title: work.title,
@@ -366,6 +372,7 @@ fn student_work(journal: &Journal, p: &Participant) -> AppResult<Option<StudentW
         results_available,
         results: work.settings.results,
         allow_download: work.settings.allow_download,
+        pending_review,
     }))
 }
 

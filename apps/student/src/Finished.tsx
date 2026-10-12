@@ -1,7 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
-import { formatScore, type AttemptReport, type StudentWork } from "@testor/shared";
+import { formatScore, reviewLines, type AttemptReport, type StudentWork } from "@testor/shared";
 import { assetUrl, workResult } from "./api";
 import { Icon } from "./Icon";
+import { MathText } from "./MathText";
 
 /** S10–S12: работа сдана; результат и разбор — если учитель разрешил. */
 export function Finished({ work, name, token }: { work: StudentWork; name: string; token: string }) {
@@ -35,9 +36,11 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
     workResult(token)
       .then(setReport)
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [work.id, work.resultsAvailable, token]);
+  }, [work.id, work.resultsAvailable, work.pendingReview, token]);
 
-  if (!report) {
+  // Пока учитель проверяет развёрнутые ответы, оценки нет: она появится сама.
+  const waiting = work.pendingReview || !!report?.pendingReview;
+  if (!report || waiting) {
     const closed = work.myStatus === "closed";
     return (
       <div class="state">
@@ -53,7 +56,8 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
         <div class="rule" />
         <p class="lead">
           {closed ? "Работа сдана автоматически: засчитаны ответы, которые вы успели дать." : "Ответы приняты."}
-          {work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
+          {waiting && " Развёрнутые ответы проверяет учитель — результат появится здесь."}
+          {!waiting && work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
         </p>
         {error && <p class="error-text">{error}</p>}
         <p class="note small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
@@ -109,9 +113,21 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
                   {formatScore(q.earned)} / {formatScore(q.points)}
                 </span>
               </div>
-              {q.text && <div class="review-q">{q.text}</div>}
+              {q.text && <div class="review-q"><MathText text={q.text} /></div>}
               {q.imageId && <img class="q-img" src={assetUrl(report.workId, q.imageId)} alt="" loading="lazy" />}
               {!q.answered && <div class="note small">Нет ответа</div>}
+              {reviewLines(q).map((line, i) => (
+                <div
+                  key={i}
+                  class={`review-opt ${line.state === "plain" ? "" : line.state}${line.state === "wrong" || line.note?.startsWith("ваш") ? " chosen" : ""}`}
+                >
+                  <span class="ring" />
+                  <span>
+                    <MathText text={line.text} />
+                  </span>
+                  {line.note && <span class="opt-note">{line.note}</span>}
+                </div>
+              ))}
               {q.options.map((o) => {
                 // correct === null — учитель скрыл правильные ответы: судим по итогу вопроса.
                 const cls =
@@ -122,7 +138,7 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
                   <div key={o.id} class={`review-opt ${cls}${o.chosen ? " chosen" : ""}`}>
                     <span class="ring" />
                     <span>
-                      {o.text}
+                      <MathText text={o.text} />
                       {o.imageId && <img class="q-img" src={assetUrl(report.workId, o.imageId)} alt="" loading="lazy" />}
                     </span>
                     {note && <span class="opt-note">{note}</span>}

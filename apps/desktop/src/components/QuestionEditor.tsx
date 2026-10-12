@@ -1,8 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AnswerOption, Asset, Question, QuestionType } from "@testor/shared";
-import { changeType, imageFromClipboard, move, newOption, questionIssues, toggleCorrect } from "../model";
+import { useEffect, useState } from "react";
+import { QUESTION_TYPES, type AnswerOption, type Asset, type Question, type QuestionHistory, type QuestionType } from "@testor/shared";
+import { changeType, move, newOption, questionIssues, toggleCorrect } from "../model";
+import { useDragReorder } from "../useDragReorder";
+import { historyHint, historyPercent } from "../text";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
+import { MathTextInput } from "./MathTextInput";
+import { ClozeEditor } from "./ClozeEditor";
+import { EssayEditor } from "./EssayEditor";
+import { MatchingEditor } from "./MatchingEditor";
+import { OrderingEditor } from "./OrderingEditor";
+import { ShortAnswerEditor } from "./ShortAnswerEditor";
 
 interface Props {
   question: Question;
@@ -16,29 +24,25 @@ interface Props {
   onDelete: () => void;
   /** Поставить курсор в текст вопроса (для только что добавленного вопроса). */
   autoFocus?: boolean;
+  /** Как этот вопрос решали в прошлых работах. */
+  hint?: QuestionHistory;
 }
 
-export function QuestionEditor({ question: q, index, total, assets, onChange, addImage, onDuplicate, onDelete, autoFocus }: Props) {
+export function QuestionEditor({ question: q, index, total, assets, onChange, addImage, onDuplicate, onDelete, autoFocus, hint }: Props) {
   const [focusOption, setFocusOption] = useState<string | null>(null);
-  const textRef = useRef<HTMLTextAreaElement>(null);
   const issues = questionIssues(q);
+  // «Верно / неверно»: тексты вариантов фиксированы, учитель лишь отмечает верный.
+  const fixed = q.type === "truefalse";
 
   // Фокус на поле нового варианта после добавления (Enter) или удаления (Backspace).
   useEffect(() => {
     if (!focusOption) return;
-    document.querySelector<HTMLInputElement>(`[data-option="${focusOption}"]`)?.focus();
+    document.querySelector<HTMLElement>(`[data-option="${focusOption}"]`)?.focus();
     setFocusOption(null);
   }, [focusOption]);
 
-  // Поле текста растёт вместе с содержимым.
-  useLayoutEffect(() => {
-    const el = textRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + 2}px`;
-  }, [q.text, q.id]);
-
   const setOptions = (options: AnswerOption[]) => onChange({ ...q, options });
+  const drag = useDragReorder((from, to) => setOptions(move(q.options, from, to)));
   const patchOption = (id: string, patch: Partial<AnswerOption>) =>
     setOptions(q.options.map((o) => (o.id === id ? { ...o, ...patch } : o)));
 
@@ -61,116 +65,55 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
     if (id) apply(id);
   };
 
-  const pasteImage = (e: React.ClipboardEvent, apply: (id: string) => void) => {
-    const file = imageFromClipboard(e);
-    if (!file) return;
-    e.preventDefault();
-    pickImage(file, apply);
-  };
-
-  return (
-    <div className="qedit">
-      <div className="qedit-head">
-        <h2>
-          Вопрос {index + 1} <span className="of">из {total}</span>
-        </h2>
-        <div className="qedit-actions">
-          <button className="btn btn-ghost ink" onClick={onDuplicate} title="Создать копию вопроса">
-            <Icon name="copy" /> Дублировать
-          </button>
-          <button className="btn btn-ghost danger" onClick={onDelete}>
-            <Icon name="trash" /> Удалить
-          </button>
-        </div>
-      </div>
-
-      <div className="qedit-row">
-        <div className="seg" role="radiogroup" aria-label="Тип вопроса">
-          {(
-            [
-              ["single", "Один ответ"],
-              ["multiple", "Несколько ответов"],
-            ] as [QuestionType, string][]
-          ).map(([type, label]) => (
-            <button
-              key={type}
-              role="radio"
-              aria-checked={q.type === type}
-              className={q.type === type ? "on" : ""}
-              onClick={() => onChange(changeType(q, type))}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <label className="meta-field">
-          <span className="label">Баллы</span>
-          <input
-            className="input short num"
-            type="number"
-            min={0.5}
-            step={0.5}
-            value={Number.isFinite(q.points) ? q.points : ""}
-            onChange={(e) => onChange({ ...q, points: e.target.valueAsNumber })}
-          />
-        </label>
-      </div>
-
-      <textarea
-        ref={textRef}
-        className="input qtext-input"
-        placeholder="Текст вопроса"
-        rows={2}
-        value={q.text}
-        autoFocus={autoFocus}
-        onChange={(e) => onChange({ ...q, text: e.target.value })}
-        onPaste={(e) => pasteImage(e, (imageId) => onChange({ ...q, imageId }))}
-      />
-
-      <ImageSlot
-        asset={q.imageId ? assets[q.imageId] : undefined}
-        onPick={(file) => pickImage(file, (imageId) => onChange({ ...q, imageId }))}
-        onRemove={() => onChange({ ...q, imageId: null })}
-      />
-
+  const choiceBody = () => (
+    <>
       <div className="options-title">
         <span className="kicker">Варианты ответа</span>
-        <span className="hint">отметьте {q.type === "single" ? "правильный" : "все правильные"}</span>
+        <span className="hint">{q.type === "truefalse" ? "отметьте верное" : `отметьте ${q.type !== "multiple" ? "правильный" : "все правильные"}`}</span>
       </div>
 
       <div className="options">
         {q.options.map((o, i) => (
-          <div key={o.id} className="option">
+          <div key={o.id} className={`option ${drag.rowClass(i)}`} {...drag.rowProps(i)}>
+            {!fixed && (
+              <span className="drag-handle" title="Перетащить" {...drag.handleProps(i)}>
+                <Icon name="grip" size={14} />
+              </span>
+            )}
             <button
-              className={`${q.type === "single" ? "correct-mark radio" : "correct-mark"}${o.correct ? " on" : ""}`}
-              role={q.type === "single" ? "radio" : "checkbox"}
+              className={`${q.type !== "multiple" ? "correct-mark radio" : "correct-mark"}${o.correct ? " on" : ""}`}
+              role={q.type !== "multiple" ? "radio" : "checkbox"}
               aria-checked={o.correct}
               onClick={() => onChange(toggleCorrect(q, o.id))}
               title="Правильный ответ"
             >
-              {o.correct && (q.type === "single" ? <span className="dot" /> : <Icon name="check" size={12} stroke={2.2} />)}
+              {o.correct && (q.type !== "multiple" ? <span className="dot" /> : <Icon name="check" size={12} stroke={2.2} />)}
             </button>
             <div className="option-body">
-              <input
-                data-option={o.id}
-                className="option-text"
-                placeholder={`Вариант ${i + 1}`}
-                value={o.text}
-                onChange={(e) => patchOption(o.id, { text: e.target.value })}
-                onPaste={(e) => pasteImage(e, (imageId) => patchOption(o.id, { imageId }))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    const next = q.options[i + 1];
-                    if (next) setFocusOption(next.id);
-                    else addOptionAfter(i);
-                  } else if (e.key === "Backspace" && !o.text && !o.imageId && q.options.length > 1) {
-                    e.preventDefault();
-                    removeOption(i);
-                  }
-                }}
-              />
-              {o.imageId && (
+              {fixed ? (
+                <span className="option-text">{o.text}</span>
+              ) : (
+                <MathTextInput
+                  className="option-text"
+                  dataAttr={{ "data-option": o.id }}
+                  placeholder={`Вариант ${i + 1}`}
+                  value={o.text}
+                  onChange={(text) => patchOption(o.id, { text })}
+                  onPasteImage={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const next = q.options[i + 1];
+                      if (next) setFocusOption(next.id);
+                      else addOptionAfter(i);
+                    } else if (e.key === "Backspace" && !o.text && !o.imageId && q.options.length > 1) {
+                      e.preventDefault();
+                      removeOption(i);
+                    }
+                  }}
+                />
+              )}
+              {!fixed && o.imageId && (
                 <ImageSlot
                   compact
                   asset={assets[o.imageId]}
@@ -180,6 +123,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
               )}
             </div>
             <span className="option-note">{o.correct ? "верный" : ""}</span>
+            {!fixed && (
             <div className="option-tools">
               {!o.imageId && (
                 <ImageSlot
@@ -204,17 +148,110 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
                 <Icon name="x" />
               </button>
             </div>
+            )}
           </div>
         ))}
       </div>
+      {!fixed && (
       <div className="options-foot">
         <button className="btn btn-ghost" onClick={() => addOptionAfter(q.options.length - 1)}>
           <Icon name="plus" /> Вариант
         </button>
         <span className="small muted">
-          <kbd>Enter</kbd> — следующий вариант · <kbd>Backspace</kbd> в пустом — удалить · картинку можно вставить из буфера
+          <kbd>Enter</kbd> — следующий вариант · <kbd>Backspace</kbd> в пустом — удалить · картинку можно вставить из буфера · <kbd>Alt</kbd>+<kbd>=</kbd> — формула
         </span>
       </div>
+      )}
+    </>
+  );
+
+  return (
+    <div className="qedit">
+      <div className="qedit-head">
+        <h2>
+          Вопрос {index + 1} <span className="of">из {total}</span>
+        </h2>
+        <div className="qedit-actions">
+          <button className="btn btn-ghost ink" onClick={onDuplicate} title="Создать копию вопроса">
+            <Icon name="copy" /> Дублировать
+          </button>
+          <button className="btn btn-ghost danger" onClick={onDelete}>
+            <Icon name="trash" /> Удалить
+          </button>
+        </div>
+      </div>
+
+      {hint && (
+        <div className="q-hint small muted">
+          {historyHint(hint)}
+          {hint.changed && " · вопрос изменён после последней работы"}
+          {hint.answered >= 5 && historyPercent(hint) !== null && historyPercent(hint)! < 30 && (
+            <span className="warn-text"> · Мало кто решает: проверьте правильный ответ</span>
+          )}
+        </div>
+      )}
+
+      <div className="qedit-row">
+        <label className="meta-field">
+          <span className="label">Тип</span>
+          <select className="select" value={q.type} onChange={(e) => onChange(changeType(q, e.target.value as QuestionType))}>
+            {QUESTION_TYPES.map(({ type, label }) => (
+              <option key={type} value={type}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="meta-field">
+          <span className="label">Баллы</span>
+          <input
+            className="input short num"
+            type="number"
+            min={0.5}
+            step={0.5}
+            value={Number.isFinite(q.points) ? q.points : ""}
+            onChange={(e) => onChange({ ...q, points: e.target.valueAsNumber })}
+          />
+        </label>
+      </div>
+
+      {q.type !== "cloze" && (
+      <div className="qtext-row">
+        <MathTextInput
+          multiline
+          className="input qtext-input"
+          placeholder="Текст вопроса"
+          value={q.text}
+          autoFocus={autoFocus}
+          onChange={(text) => onChange({ ...q, text })}
+          onPasteImage={(file) => pickImage(file, (imageId) => onChange({ ...q, imageId }))}
+        >
+          <button className="btn btn-ghost sigma" title="Вставить формулу (Alt+=)">
+            ∑
+          </button>
+        </MathTextInput>
+      </div>
+      )}
+
+      <ImageSlot
+        asset={q.imageId ? assets[q.imageId] : undefined}
+        onPick={(file) => pickImage(file, (imageId) => onChange({ ...q, imageId }))}
+        onRemove={() => onChange({ ...q, imageId: null })}
+      />
+
+      {q.type === "short" ? (
+        <ShortAnswerEditor question={q} onChange={onChange} />
+      ) : q.type === "matching" ? (
+        <MatchingEditor question={q} assets={assets} onChange={onChange} addImage={addImage} />
+      ) : q.type === "essay" ? (
+        <EssayEditor question={q} onChange={onChange} />
+      ) : q.type === "cloze" ? (
+        <ClozeEditor question={q} onChange={onChange} />
+      ) : q.type === "ordering" ? (
+        <OrderingEditor question={q} assets={assets} onChange={onChange} addImage={addImage} />
+      ) : (
+        choiceBody()
+      )}
 
       {issues.length > 0 && (
         <div className="q-issues">

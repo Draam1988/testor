@@ -1,3 +1,6 @@
+mod answer;
+mod answer_check;
+mod drafts;
 mod error;
 mod history;
 mod journal;
@@ -72,6 +75,31 @@ fn test_save(app: AppHandle, path: String, doc: test_file::TestDoc) -> AppResult
     let saved = test_file::save(&PathBuf::from(&path), &doc, now_ms())?;
     recent::touch(&app, &path, &saved.title, now_ms())?;
     Ok(saved)
+}
+
+/// Папка черновиков: рядом с настройками программы.
+fn drafts_dir(app: &AppHandle) -> AppResult<PathBuf> {
+    Ok(app.path().app_data_dir()?.join("drafts"))
+}
+
+#[tauri::command]
+fn draft_save(app: AppHandle, draft: drafts::Draft) -> AppResult<()> {
+    drafts::save(&drafts_dir(&app)?, &draft)
+}
+
+#[tauri::command]
+fn draft_load(app: AppHandle, key: String) -> AppResult<Option<drafts::Draft>> {
+    drafts::load(&drafts_dir(&app)?, &key)
+}
+
+#[tauri::command]
+fn draft_remove(app: AppHandle, key: String) -> AppResult<()> {
+    drafts::remove(&drafts_dir(&app)?, &key)
+}
+
+#[tauri::command]
+fn drafts_new(app: AppHandle) -> AppResult<Vec<drafts::DraftInfo>> {
+    drafts::list_new(&drafts_dir(&app)?)
 }
 
 #[tauri::command]
@@ -280,6 +308,52 @@ fn work_release_results(j: State<Arc<journal::Journal>>, room: State<Arc<room::R
     Ok(())
 }
 
+/// Системный диалог печати окна (в WKWebView `window.print()` может не открыть диалог).
+#[tauri::command]
+fn print_window(window: tauri::WebviewWindow) -> AppResult<()> {
+    window.print()?;
+    Ok(())
+}
+
+/// Подсказки из журнала по вопросам теста, который уже проводился.
+#[tauri::command]
+fn question_history(
+    j: State<Arc<journal::Journal>>,
+    path: String,
+    doc: test_file::TestDoc,
+) -> AppResult<Vec<history::QuestionHistory>> {
+    history::question_history(&j, &path, &doc)
+}
+
+/// Очередь проверки развёрнутых ответов работы.
+#[tauri::command]
+fn review_queue(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<Vec<reports::ReviewItem>> {
+    let work = j.work(&work_id)?.ok_or_else(|| error::AppError::new("Работа не найдена"))?;
+    reports::review_queue(&j, &work)
+}
+
+/// Учитель оценивает (или снимает оценку — `score` = null) развёрнутый ответ.
+#[tauri::command]
+fn review_answer(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+    work_id: String,
+    participant_id: String,
+    question_id: String,
+    score: Option<f64>,
+    comment: Option<String>,
+) -> AppResult<()> {
+    let work = j.work(&work_id)?.ok_or_else(|| error::AppError::new("Работа не найдена"))?;
+    let attempt = j
+        .attempt(&work.id, &participant_id)?
+        .ok_or_else(|| error::AppError::new("У ученика нет работы"))?;
+    j.review_answer(&work, &attempt, &question_id, score, comment.as_deref(), now_ms())?;
+    // Телефоны перечитают состояние: результат мог стать готовым.
+    room.broadcast(room::RoomEvent::ResultsReleased);
+    room.notify_teacher();
+    Ok(())
+}
+
 #[tauri::command]
 fn work_stats(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<Vec<reports::QuestionStat>> {
     let work = j.work(&work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
@@ -420,6 +494,14 @@ pub fn run() {
             work_new_code,
             work_release_results,
             work_stats,
+            draft_save,
+            draft_load,
+            draft_remove,
+            drafts_new,
+            review_queue,
+            question_history,
+            print_window,
+            review_answer,
             attempt_detail,
             history_overview,
             history_work,

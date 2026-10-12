@@ -54,7 +54,7 @@ pub fn scan_dir(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Один и тот же файл может прийти разными путями — сравниваем канонические.
-fn canonical(p: &Path) -> PathBuf {
+pub(crate) fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 

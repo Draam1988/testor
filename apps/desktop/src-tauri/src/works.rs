@@ -3,6 +3,8 @@
 //! Правильные ответы живут только здесь: на телефон уходят вопросы без них,
 //! проверка — на стороне программы.
 
+use crate::answer::Answer;
+use crate::answer_check::{parse_number, passage_gap_ids, text_answer_matches};
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
 use crate::lessons::{Lesson, Participant};
@@ -204,6 +206,8 @@ pub struct AttemptProgress {
     pub score: Option<f64>,
     /// Оценка по шкале работы — когда работа проверена.
     pub grade: Option<u8>,
+    /// Есть развёрнутые ответы, которые учитель ещё не оценил.
+    pub pending_review: bool,
 }
 
 const WORK_COLUMNS: &str = "id, lesson_id, title, settings, question_count, max_score, started_at, deadline_at, \
@@ -260,20 +264,251 @@ pub fn validate_test(doc: &TestDoc) -> AppResult<()> {
     Ok(())
 }
 
+/// Типы вопросов, которые знает эта версия программы.
+pub const QUESTION_KINDS: &[&str] = &["single", "multiple", "truefalse", "short", "matching", "ordering", "cloze", "essay"];
+
+/// Самый длинный текстовый ответ (символов).
+const MAX_TEXT_ANSWER: usize = 200;
+
+/// Настройки краткого ответа (`data` вопроса типа "short").
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortData {
+    /// Верные записи ответа: «0,5», «1/2», «половина».
+    pub answers: Vec<String>,
+    /// Ответ обязан быть числом.
+    pub numeric: bool,
+    /// Допуск для числа: |ответ − верный| ≤ tolerance.
+    pub tolerance: Option<f64>,
+}
+
+impl ShortData {
+    pub fn of(q: &Question) -> Self {
+        serde_json::from_value(q.data.clone()).unwrap_or_default()
+    }
+}
+
+/// Настройки «развёрнутого ответа».
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EssayData {
+    pub max_length: Option<u32>,
+}
+
+impl EssayData {
+    /// Самая длинная допустимая запись: по умолчанию 2000 знаков, не больше 5000.
+    pub fn limit(q: &Question) -> usize {
+        let d: Self = serde_json::from_value(q.data.clone()).unwrap_or_default();
+        d.max_length.unwrap_or(2000).clamp(1, 5000) as usize
+    }
+}
+
+/// Оценка учителя за развёрнутый ответ.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub score: f64,
+    pub comment: Option<String>,
+    pub reviewed_at: u64,
+}
+
+/// Вопросы, которые проверяет учитель.
+pub fn essay_ids(doc: &TestDoc) -> Vec<String> {
+    doc.questions.iter().filter(|q| q.kind == "essay").map(|q| q.id.clone()).collect()
+}
+
+/// Элемент с текстом и картинкой (пары, лишние, элементы порядка).
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Item {
+    pub id: String,
+    pub text: String,
+    pub image_id: Option<String>,
+}
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Pair {
+    pub id: String,
+    pub left: String,
+    pub left_image_id: Option<String>,
+    pub right: String,
+    pub right_image_id: Option<String>,
+}
+
+/// Настройки «соответствия» (`data` вопроса).
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MatchingData {
+    pub pairs: Vec<Pair>,
+    pub extras: Vec<Item>,
+}
+
+impl MatchingData {
+    pub fn of(q: &Question) -> Self {
+        serde_json::from_value(q.data.clone()).unwrap_or_default()
+    }
+    /// Левые — в порядке учителя.
+    pub fn lefts(&self) -> Vec<Item> {
+        self.pairs
+            .iter()
+            .map(|p| Item { id: p.id.clone(), text: p.left.clone(), image_id: p.left_image_id.clone() })
+            .collect()
+    }
+    /// Правые: ответы пар (id пары) и лишние.
+    pub fn rights(&self) -> Vec<Item> {
+        self.pairs
+            .iter()
+            .map(|p| Item { id: p.id.clone(), text: p.right.clone(), image_id: p.right_image_id.clone() })
+            .chain(self.extras.iter().cloned())
+            .collect()
+    }
+}
+
+/// Настройки «порядка»: элементы в правильном порядке.
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OrderingData {
+    pub items: Vec<Item>,
+}
+
+impl OrderingData {
+    pub fn of(q: &Question) -> Self {
+        serde_json::from_value(q.data.clone()).unwrap_or_default()
+    }
+}
+
+/// Пропуск в тексте: ввод с верными записями или выбор из списка.
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Gap {
+    pub id: String,
+    /// "input" | "select"
+    pub kind: String,
+    pub answers: Vec<String>,
+    pub options: Vec<Item>,
+    pub correct: Option<String>,
+}
+
+/// Настройки «пропусков в тексте»: `passage` с метками `{{id}}` и настройки каждого пропуска.
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClozeData {
+    pub passage: String,
+    pub gaps: Vec<Gap>,
+}
+
+impl ClozeData {
+    pub fn of(q: &Question) -> Self {
+        serde_json::from_value(q.data.clone()).unwrap_or_default()
+    }
+    pub fn gap(&self, id: &str) -> Option<&Gap> {
+        self.gaps.iter().find(|g| g.id == id)
+    }
+    /// Пропуски в порядке появления в тексте.
+    pub fn ordered(&self) -> Vec<&Gap> {
+        passage_gap_ids(&self.passage).iter().filter_map(|id| self.gap(id)).collect()
+    }
+}
+
+/// Верен ли ответ в пропуске.
+pub fn gap_is_right(g: &Gap, value: &str) -> bool {
+    if g.kind == "select" {
+        !value.is_empty() && g.correct.as_deref() == Some(value)
+    } else {
+        text_answer_matches(value, &g.answers, false, None)
+    }
+}
+
+/// Ключ порядка вариантов пропуска с выбором в `option_order` попытки.
+pub fn gap_order_key(question_id: &str, gap_id: &str) -> String {
+    format!("{question_id}/{gap_id}")
+}
+
+/// Элементы в порядке, который видит ученик.
+pub fn arrange(items: Vec<Item>, order: Option<&Vec<String>>) -> Vec<Item> {
+    match order {
+        Some(ids) => ids.iter().filter_map(|id| items.iter().find(|i| &i.id == id).cloned()).collect(),
+        None => items,
+    }
+}
+
+/// Что телефону можно знать о настройках вопроса (без правильных ответов).
+/// `order` — порядок правых / элементов из попытки ученика.
+pub fn public_data(q: &Question, orders: &HashMap<String, Vec<String>>) -> serde_json::Value {
+    let order = orders.get(&q.id);
+    match q.kind.as_str() {
+        "cloze" => {
+            let d = ClozeData::of(q);
+            let gaps: Vec<serde_json::Value> = d
+                .gaps
+                .iter()
+                .map(|g| {
+                    let options = arrange(g.options.clone(), orders.get(&gap_order_key(&q.id, &g.id)));
+                    serde_json::json!({ "id": g.id, "kind": g.kind, "options": options })
+                })
+                .collect();
+            serde_json::json!({ "passage": d.passage, "gaps": gaps })
+        }
+        "short" => serde_json::json!({ "numeric": ShortData::of(q).numeric }),
+        "matching" => {
+            let d = MatchingData::of(q);
+            serde_json::json!({ "left": d.lefts(), "right": arrange(d.rights(), order) })
+        }
+        "ordering" => serde_json::json!({ "items": arrange(OrderingData::of(q).items, order) }),
+        _ => serde_json::json!({}),
+    }
+}
+
+/// Порядок, в котором ученик видит варианты / правые / элементы.
+fn shown_order(q: &Question, shuffle_options: bool) -> Vec<String> {
+    match q.kind.as_str() {
+        // Правые и элементы перемешиваются всегда: иначе ответ виден по расположению.
+        "matching" => {
+            let mut ids: Vec<String> = MatchingData::of(q).rights().into_iter().map(|i| i.id).collect();
+            fastrand::shuffle(&mut ids);
+            ids
+        }
+        "ordering" => {
+            let correct: Vec<String> = OrderingData::of(q).items.into_iter().map(|i| i.id).collect();
+            let mut ids = correct.clone();
+            // Перемешать так, чтобы порядок не совпал с правильным.
+            for _ in 0..10 {
+                fastrand::shuffle(&mut ids);
+                if ids != correct {
+                    break;
+                }
+            }
+            ids
+        }
+        _ => {
+            let mut ids: Vec<String> = q.options.iter().map(|o| o.id.clone()).collect();
+            if shuffle_options {
+                fastrand::shuffle(&mut ids);
+            }
+            ids
+        }
+    }
+}
+
 fn question_problem(q: &Question) -> Option<&'static str> {
-    let correct = q.options.iter().filter(|o| o.correct).count();
-    if q.kind != "single" && q.kind != "multiple" {
-        Some("неизвестный тип вопроса")
-    } else if q.text.trim().is_empty() && q.image_id.is_none() {
-        Some("нет текста вопроса")
-    } else if q.options.len() < 2 {
-        Some("нужно минимум 2 варианта ответа")
-    } else if q.options.iter().any(|o| o.text.trim().is_empty() && o.image_id.is_none()) {
-        Some("есть пустой вариант ответа")
-    } else if correct == 0 {
-        Some("не отмечен правильный ответ")
-    } else if q.kind == "single" && correct > 1 {
-        Some("отмечено несколько правильных, а тип — «один ответ»")
+    if !QUESTION_KINDS.contains(&q.kind.as_str()) {
+        return Some("неизвестный тип вопроса — обновите Тестор");
+    }
+    // У «пропусков» вопрос — текст с пропусками, задание может быть пустым.
+    if q.kind != "cloze" && q.text.trim().is_empty() && q.image_id.is_none() {
+        return Some("нет текста вопроса");
+    }
+    let problem = match q.kind.as_str() {
+        "cloze" => cloze_problem(&ClozeData::of(q)),
+        "essay" => None,
+        "short" => short_problem(&ShortData::of(q)),
+        "matching" => matching_problem(&MatchingData::of(q)),
+        "ordering" => ordering_problem(&OrderingData::of(q)),
+        _ => choice_problem(q),
+    };
+    if problem.is_some() {
+        problem
     } else if q.points <= 0.0 || !q.points.is_finite() {
         Some("баллы должны быть больше нуля")
     } else {
@@ -281,22 +516,208 @@ fn question_problem(q: &Question) -> Option<&'static str> {
     }
 }
 
-/// Баллы за вопрос: всё или ничего — выбранные варианты точно совпадают с правильными.
-pub fn grade_question(q: &Question, chosen: &[String]) -> f64 {
-    let correct: HashSet<&str> = q.options.iter().filter(|o| o.correct).map(|o| o.id.as_str()).collect();
-    let chosen: HashSet<&str> = chosen.iter().map(String::as_str).collect();
-    if !chosen.is_empty() && chosen == correct {
+fn cloze_problem(d: &ClozeData) -> Option<&'static str> {
+    let ids = passage_gap_ids(&d.passage);
+    if ids.is_empty() {
+        return Some("нет ни одного пропуска");
+    }
+    for id in &ids {
+        let Some(g) = d.gap(id) else {
+            return Some("пропуск без ответа");
+        };
+        if g.kind == "select" {
+            if g.options.len() < 2 {
+                return Some("у пропуска с выбором нужно минимум 2 варианта");
+            }
+            if g.options.iter().any(|o| blank(&o.text, &o.image_id)) {
+                return Some("есть пустой вариант пропуска");
+            }
+            if !g.correct.as_ref().is_some_and(|c| g.options.iter().any(|o| &o.id == c)) {
+                return Some("у пропуска не отмечен верный вариант");
+            }
+        } else if !g.answers.iter().any(|a| !a.trim().is_empty()) {
+            return Some("у пропуска не указан верный ответ");
+        }
+    }
+    None
+}
+
+fn blank(text: &str, image: &Option<String>) -> bool {
+    text.trim().is_empty() && image.is_none()
+}
+
+fn matching_problem(d: &MatchingData) -> Option<&'static str> {
+    if d.pairs.len() < 2 {
+        Some("нужно минимум 2 пары")
+    } else if d.pairs.iter().any(|p| blank(&p.left, &p.left_image_id) || blank(&p.right, &p.right_image_id)) {
+        Some("есть пустая сторона пары")
+    } else if d.extras.iter().any(|x| blank(&x.text, &x.image_id)) {
+        Some("есть пустой лишний вариант")
+    } else {
+        None
+    }
+}
+
+fn ordering_problem(d: &OrderingData) -> Option<&'static str> {
+    if d.items.len() < 2 {
+        Some("нужно минимум 2 элемента")
+    } else if d.items.iter().any(|i| blank(&i.text, &i.image_id)) {
+        Some("есть пустой элемент")
+    } else {
+        None
+    }
+}
+
+fn short_problem(d: &ShortData) -> Option<&'static str> {
+    let filled: Vec<&String> = d.answers.iter().filter(|a| !a.trim().is_empty()).collect();
+    if filled.is_empty() {
+        Some("не указан верный ответ")
+    } else if d.numeric && filled.iter().any(|a| parse_number(a).is_none()) {
+        Some("числовой ответ записан не числом")
+    } else {
+        None
+    }
+}
+
+/// Вопросы с вариантами: один ответ, несколько ответов, верно / неверно.
+fn choice_problem(q: &Question) -> Option<&'static str> {
+    let correct = q.options.iter().filter(|o| o.correct).count();
+    if q.kind == "truefalse" && q.options.len() != 2 {
+        Some("у «верно / неверно» должно быть ровно два варианта")
+    } else if q.options.len() < 2 {
+        Some("нужно минимум 2 варианта ответа")
+    } else if q.options.iter().any(|o| o.text.trim().is_empty() && o.image_id.is_none()) {
+        Some("есть пустой вариант ответа")
+    } else if correct == 0 {
+        Some("не отмечен правильный ответ")
+    } else if q.kind == "truefalse" && correct > 1 {
+        Some("отметьте один правильный вариант")
+    } else if q.kind == "single" && correct > 1 {
+        Some("отмечено несколько правильных, а тип — «один ответ»")
+    } else {
+        None
+    }
+}
+
+/// Баллы за вопрос: всё или ничего.
+pub fn grade_question(q: &Question, answer: &Answer) -> f64 {
+    let right = match q.kind.as_str() {
+        "short" => {
+            let d = ShortData::of(q);
+            text_answer_matches(answer.text(), &d.answers, d.numeric, d.tolerance)
+        }
+        "matching" => {
+            let d = MatchingData::of(q);
+            match answer {
+                Answer::Map(m) => d.pairs.iter().all(|p| m.get(&p.id) == Some(&p.id)),
+                _ => false,
+            }
+        }
+        "ordering" => {
+            let d = OrderingData::of(q);
+            let order: Vec<&str> = d.items.iter().map(|i| i.id.as_str()).collect();
+            answer.choice().iter().map(String::as_str).eq(order)
+        }
+        // Развёрнутый ответ проверяет учитель: автоматически — ноль.
+        "essay" => false,
+        "cloze" => {
+            let d = ClozeData::of(q);
+            let ids = passage_gap_ids(&d.passage);
+            match answer {
+                Answer::Map(m) if !ids.is_empty() => ids.iter().all(|id| {
+                    let (Some(g), Some(v)) = (d.gap(id), m.get(id)) else {
+                        return false;
+                    };
+                    gap_is_right(g, v)
+                }),
+                _ => false,
+            }
+        }
+        _ => {
+            // Выбор: выбранные варианты точно совпадают с правильными.
+            let correct: HashSet<&str> = q.options.iter().filter(|o| o.correct).map(|o| o.id.as_str()).collect();
+            let chosen: HashSet<&str> = answer.choice().iter().map(String::as_str).collect();
+            !chosen.is_empty() && chosen == correct
+        }
+    };
+    if right {
         q.points
     } else {
         0.0
     }
 }
 
-pub fn grade(doc: &TestDoc, answers: &HashMap<String, Vec<String>>) -> f64 {
-    doc.questions
-        .iter()
-        .map(|q| answers.get(&q.id).map_or(0.0, |a| grade_question(q, a)))
-        .sum()
+pub fn grade(doc: &TestDoc, answers: &HashMap<String, Answer>) -> f64 {
+    doc.questions.iter().map(|q| answers.get(&q.id).map_or(0.0, |a| grade_question(q, a))).sum()
+}
+
+/// Форма ответа соответствует типу вопроса и вариантам.
+pub(crate) fn check_answer(q: &Question, answer: &Answer) -> AppResult<()> {
+    match (q.kind.as_str(), answer) {
+        ("short", Answer::Text(t)) if t.chars().count() > MAX_TEXT_ANSWER => Err(AppError::new("Слишком длинный ответ")),
+        ("short", Answer::Text(_)) => Ok(()),
+        ("single" | "multiple" | "truefalse", Answer::Choice(ids)) => {
+            let unique: HashSet<&String> = ids.iter().collect();
+            if unique.len() != ids.len() || !ids.iter().all(|id| q.options.iter().any(|o| &o.id == id)) {
+                return Err(AppError::new("Нет такого варианта ответа"));
+            }
+            if q.kind != "multiple" && ids.len() > 1 {
+                return Err(AppError::new("В этом вопросе можно выбрать только один ответ"));
+            }
+            Ok(())
+        }
+        ("matching", Answer::Map(m)) => {
+            let d = MatchingData::of(q);
+            let rights: HashSet<String> = d.rights().into_iter().map(|i| i.id).collect();
+            let mut used = HashSet::new();
+            for (left, right) in m {
+                if right.is_empty() {
+                    continue; // пара ещё не выбрана
+                }
+                if !d.pairs.iter().any(|p| &p.id == left) || !rights.contains(right) {
+                    return Err(AppError::new("Нет такого варианта ответа"));
+                }
+                if !used.insert(right) {
+                    return Err(AppError::new("Этот вариант уже выбран для другой строки"));
+                }
+            }
+            Ok(())
+        }
+        ("essay", Answer::Text(t)) if t.chars().count() > EssayData::limit(q) => Err(AppError::new("Слишком длинный ответ")),
+        ("essay", Answer::Text(_)) => Ok(()),
+        ("cloze", Answer::Map(m)) => {
+            let d = ClozeData::of(q);
+            let ids = passage_gap_ids(&d.passage);
+            for (gap_id, v) in m {
+                if !ids.contains(gap_id) {
+                    return Err(AppError::new("Нет такого пропуска"));
+                }
+                let Some(g) = d.gap(gap_id) else {
+                    return Err(AppError::new("Нет такого пропуска"));
+                };
+                if g.kind == "select" {
+                    if !v.is_empty() && !g.options.iter().any(|o| &o.id == v) {
+                        return Err(AppError::new("Нет такого варианта ответа"));
+                    }
+                } else if v.chars().count() > 100 {
+                    return Err(AppError::new("Слишком длинный ответ"));
+                }
+            }
+            Ok(())
+        }
+        ("ordering", Answer::Choice(ids)) => {
+            let mut a: Vec<&String> = ids.iter().collect();
+            let mut b: Vec<String> = OrderingData::of(q).items.into_iter().map(|i| i.id).collect();
+            a.sort();
+            b.sort();
+            if a.into_iter().eq(b.iter()) {
+                Ok(())
+            } else {
+                Err(AppError::new("Нужно расставить все элементы"))
+            }
+        }
+        _ => Err(AppError::new("Ответ не подходит к этому вопросу")),
+    }
 }
 
 impl Journal {
@@ -588,12 +1009,17 @@ impl Journal {
         let option_order: HashMap<String, Vec<String>> = doc
             .questions
             .iter()
-            .map(|q| {
-                let mut ids: Vec<String> = q.options.iter().map(|o| o.id.clone()).collect();
-                if work.settings.shuffle_options {
-                    fastrand::shuffle(&mut ids);
+            .flat_map(|q| {
+                let mut entries = vec![(q.id.clone(), shown_order(q, work.settings.shuffle_options))];
+                if q.kind == "cloze" {
+                    // Варианты пропусков с выбором перемешиваются у каждого ученика свои.
+                    for g in ClozeData::of(q).gaps.iter().filter(|g| g.kind == "select") {
+                        let mut ids: Vec<String> = g.options.iter().map(|o| o.id.clone()).collect();
+                        fastrand::shuffle(&mut ids);
+                        entries.push((gap_order_key(&q.id, &g.id), ids));
+                    }
                 }
-                (q.id.clone(), ids)
+                entries
             })
             .collect();
 
@@ -614,25 +1040,26 @@ impl Journal {
             .ok_or_else(|| AppError::new("Не удалось начать работу"))
     }
 
-    pub fn answers(&self, attempt_id: &str) -> AppResult<HashMap<String, Vec<String>>> {
+    pub fn answers(&self, attempt_id: &str) -> AppResult<HashMap<String, Answer>> {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT question_id, option_ids FROM answers WHERE attempt_id = ?1")?;
         let rows = stmt.query_map(params![attempt_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut map = HashMap::new();
         for row in rows {
-            let (q, ids) = row?;
-            map.insert(q, serde_json::from_str(&ids).unwrap_or_default());
+            // Колонка исторически называется option_ids; в ней JSON ответа любого вида.
+            let (q, json) = row?;
+            map.insert(q, serde_json::from_str(&json).unwrap_or(Answer::Choice(Vec::new())));
         }
         Ok(map)
     }
 
-    /// Сохраняет ответ на вопрос. Пустой список — ответ снят.
+    /// Сохраняет ответ на вопрос. Пустой ответ — ответ снят.
     pub fn save_answer(
         &self,
         work: &Work,
         attempt: &Attempt,
         question_id: &str,
-        option_ids: &[String],
+        answer: &Answer,
         now: u64,
     ) -> AppResult<()> {
         if attempt.status != AttemptStatus::InProgress || work.ended_at.is_some() {
@@ -647,16 +1074,11 @@ impl Journal {
             .iter()
             .find(|q| q.id == question_id)
             .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
-        let unique: HashSet<&String> = option_ids.iter().collect();
-        if unique.len() != option_ids.len() || !option_ids.iter().all(|id| q.options.iter().any(|o| &o.id == id)) {
-            return Err(AppError::new("Нет такого варианта ответа"));
-        }
-        if q.kind == "single" && option_ids.len() > 1 {
-            return Err(AppError::new("В этом вопросе можно выбрать только один ответ"));
-        }
+        check_answer(q, answer)?;
         if work.settings.lock_answers {
-            if option_ids.is_empty() {
-                return Err(AppError::new("Выберите ответ"));
+            if answer.is_empty() {
+                let msg = if matches!(answer, Answer::Text(_)) { "Введите ответ" } else { "Выберите ответ" };
+                return Err(AppError::new(msg));
             }
             let exists = self
                 .conn()
@@ -672,7 +1094,7 @@ impl Journal {
             }
         }
 
-        if option_ids.is_empty() {
+        if answer.is_empty() {
             self.conn().execute(
                 "DELETE FROM answers WHERE attempt_id = ?1 AND question_id = ?2",
                 params![attempt.id, question_id],
@@ -681,7 +1103,7 @@ impl Journal {
             self.conn().execute(
                 "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = ?3, answered_at = ?4",
-                params![attempt.id, question_id, serde_json::to_string(option_ids)?, now as i64],
+                params![attempt.id, question_id, serde_json::to_string(answer)?, now as i64],
             )?;
         }
         Ok(())
@@ -697,7 +1119,7 @@ impl Journal {
     }
 
     fn finish_attempt(&self, attempt_id: &str, doc: &TestDoc, status: AttemptStatus, now: u64) -> AppResult<f64> {
-        let score = grade(doc, &self.answers(attempt_id)?);
+        let score = self.attempt_score(doc, attempt_id)?;
         self.conn().execute(
             "UPDATE attempts SET status = ?2, submitted_at = ?3, score = ?4 WHERE id = ?1 AND status = 'in_progress'",
             params![attempt_id, status.as_str(), now as i64, score],
@@ -707,25 +1129,133 @@ impl Journal {
 
     /// Прогресс всех учеников по работе.
     pub fn work_progress(&self, work: &Work) -> AppResult<Vec<AttemptProgress>> {
+        let essays = essay_ids(&*self.work_doc(&work.id)?);
+        let mut list = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT a.participant_id, a.status, a.score,
+                        (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id), a.id
+                 FROM attempts a WHERE a.work_id = ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![work.id], |r| {
+                    let score: Option<f64> = r.get(2)?;
+                    Ok((
+                        AttemptProgress {
+                            participant_id: r.get(0)?,
+                            status: AttemptStatus::parse(&r.get::<_, String>(1)?),
+                            grade: score.map(|s| work.settings.grade_scale.grade(percent(s, work.max_score))),
+                            score,
+                            answered: r.get(3)?,
+                            pending_review: false,
+                        },
+                        r.get::<_, String>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        if !essays.is_empty() {
+            for (p, attempt_id) in &mut list {
+                p.pending_review = self.has_pending(attempt_id, &essays)?;
+            }
+        }
+        Ok(list.into_iter().map(|(p, _)| p).collect())
+    }
+
+    /// Есть ли у попытки непроверенные развёрнутые ответы (пустой ответ проверки не требует).
+    fn has_pending(&self, attempt_id: &str, essays: &[String]) -> AppResult<bool> {
+        if essays.is_empty() {
+            return Ok(false);
+        }
+        let answers = self.answers(attempt_id)?;
+        let reviewed = self.reviews(attempt_id)?;
+        Ok(essays.iter().any(|q| answers.get(q).is_some_and(|a| !a.is_empty()) && !reviewed.contains_key(q)))
+    }
+
+    /// Непроверенные развёрнутые ответы попытки?
+    pub fn pending_review(&self, work: &Work, attempt_id: &str) -> AppResult<bool> {
+        let essays = essay_ids(&*self.work_doc(&work.id)?);
+        self.has_pending(attempt_id, &essays)
+    }
+
+    /// Оценки учителя по попытке: id вопроса → оценка.
+    pub fn reviews(&self, attempt_id: &str) -> AppResult<HashMap<String, Review>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT a.participant_id, a.status, a.score,
-                    (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id)
-             FROM attempts a WHERE a.work_id = ?1",
+            "SELECT question_id, manual_score, comment, reviewed_at FROM answers
+             WHERE attempt_id = ?1 AND manual_score IS NOT NULL",
         )?;
-        let list = stmt
-            .query_map(params![work.id], |r| {
-                let score: Option<f64> = r.get(2)?;
-                Ok(AttemptProgress {
-                    participant_id: r.get(0)?,
-                    status: AttemptStatus::parse(&r.get::<_, String>(1)?),
-                    grade: score.map(|s| work.settings.grade_scale.grade(percent(s, work.max_score))),
-                    score,
-                    answered: r.get(3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(list)
+        let rows = stmt.query_map(params![attempt_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Review {
+                    score: r.get(1)?,
+                    comment: r.get(2)?,
+                    reviewed_at: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+    }
+
+    /// Балл попытки: автопроверка + оценки учителя за развёрнутые ответы.
+    pub fn attempt_score(&self, doc: &TestDoc, attempt_id: &str) -> AppResult<f64> {
+        let auto = grade(doc, &self.answers(attempt_id)?);
+        let reviews = self.reviews(attempt_id)?;
+        let manual: f64 = doc
+            .questions
+            .iter()
+            .filter(|q| q.kind == "essay")
+            .filter_map(|q| reviews.get(&q.id).map(|r| r.score.min(q.points)))
+            .sum();
+        Ok(auto + manual)
+    }
+
+    /// Учитель ставит (или снимает — `score = None`) балл за развёрнутый ответ.
+    /// Пересчитывает балл попытки и возвращает его.
+    pub fn review_answer(
+        &self,
+        work: &Work,
+        attempt: &Attempt,
+        question_id: &str,
+        score: Option<f64>,
+        comment: Option<&str>,
+        now: u64,
+    ) -> AppResult<f64> {
+        let doc = self.work_doc(&work.id)?;
+        let q = doc
+            .questions
+            .iter()
+            .find(|q| q.id == question_id)
+            .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
+        if q.kind != "essay" {
+            return Err(AppError::new("Этот вопрос проверяется автоматически"));
+        }
+        if attempt.status == AttemptStatus::InProgress {
+            return Err(AppError::new("Ученик ещё пишет работу"));
+        }
+        if let Some(s) = score {
+            let halves = s * 2.0;
+            if !s.is_finite() || s < 0.0 || s > q.points || (halves - halves.round()).abs() > 1e-9 {
+                return Err(AppError::new(format!("Балл — от 0 до {} с шагом 0,5", crate::history::num(q.points))));
+            }
+        }
+        let has_answer = self.answers(&attempt.id)?.get(question_id).is_some_and(|a| !a.is_empty());
+        if !has_answer {
+            return Err(AppError::new("Ученик не ответил на этот вопрос"));
+        }
+        let comment = comment.map(str::trim).filter(|c| !c.is_empty()).map(|c| c.chars().take(1000).collect::<String>());
+        let reviewed_at = score.map(|_| now as i64);
+        let comment = score.and(comment);
+        self.conn().execute(
+            "UPDATE answers SET manual_score = ?3, comment = ?4, reviewed_at = ?5
+             WHERE attempt_id = ?1 AND question_id = ?2",
+            params![attempt.id, question_id, score, comment, reviewed_at],
+        )?;
+        let total = self.attempt_score(&doc, &attempt.id)?;
+        self.conn().execute("UPDATE attempts SET score = ?2 WHERE id = ?1", params![attempt.id, total])?;
+        Ok(total)
     }
 
     /// Учитель открывает результаты ученикам (политика «по кнопке»).
@@ -809,8 +1339,8 @@ pub(crate) mod tests {
         (j, w, p.id)
     }
 
-    fn ids(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
+    pub fn pick(v: &[&str]) -> Answer {
+        Answer::Choice(v.iter().map(|s| s.to_string()).collect())
     }
 
     #[test]
@@ -830,15 +1360,15 @@ pub(crate) mod tests {
     fn grading_is_all_or_nothing() {
         let doc = sample_doc();
         let q2 = &doc.questions[1];
-        assert_eq!(grade_question(q2, &ids(&["d", "f"])), 2.0);
-        assert_eq!(grade_question(q2, &ids(&["f", "d"])), 2.0);
-        assert_eq!(grade_question(q2, &ids(&["d"])), 0.0);
-        assert_eq!(grade_question(q2, &ids(&["d", "e", "f"])), 0.0);
-        assert_eq!(grade_question(q2, &[]), 0.0);
+        assert_eq!(grade_question(q2, &pick(&["d", "f"])), 2.0);
+        assert_eq!(grade_question(q2, &pick(&["f", "d"])), 2.0);
+        assert_eq!(grade_question(q2, &pick(&["d"])), 0.0);
+        assert_eq!(grade_question(q2, &pick(&["d", "e", "f"])), 0.0);
+        assert_eq!(grade_question(q2, &pick(&[])), 0.0);
 
         let mut answers = HashMap::new();
-        answers.insert("q1".to_string(), ids(&["a"]));
-        answers.insert("q2".to_string(), ids(&["d"]));
+        answers.insert("q1".to_string(), pick(&["a"]));
+        answers.insert("q2".to_string(), pick(&["d"]));
         assert_eq!(grade(&doc, &answers), 1.0);
     }
 
@@ -880,11 +1410,11 @@ pub(crate) mod tests {
         // Повторное открытие — та же попытка.
         assert_eq!(j.open_attempt(&w, &pid, 12_000).unwrap().id, a.id);
 
-        j.save_answer(&w, &a, "q1", &ids(&["b"]), 12_000).unwrap();
-        j.save_answer(&w, &a, "q1", &ids(&["a"]), 13_000).unwrap(); // передумал
-        j.save_answer(&w, &a, "q2", &ids(&["d", "f"]), 13_000).unwrap();
-        j.save_answer(&w, &a, "q2", &[], 14_000).unwrap(); // снял ответ
-        j.save_answer(&w, &a, "q2", &ids(&["f", "d"]), 15_000).unwrap();
+        j.save_answer(&w, &a, "q1", &pick(&["b"]), 12_000).unwrap();
+        j.save_answer(&w, &a, "q1", &pick(&["a"]), 13_000).unwrap(); // передумал
+        j.save_answer(&w, &a, "q2", &pick(&["d", "f"]), 13_000).unwrap();
+        j.save_answer(&w, &a, "q2", &pick(&[]), 14_000).unwrap(); // снял ответ
+        j.save_answer(&w, &a, "q2", &pick(&["f", "d"]), 15_000).unwrap();
 
         let progress = j.work_progress(&w).unwrap();
         assert_eq!(progress[0].answered, 2);
@@ -895,19 +1425,19 @@ pub(crate) mod tests {
         assert_eq!(a.status, AttemptStatus::Submitted);
         assert_eq!(a.score, Some(3.0));
         // После сдачи ответы не принимаются.
-        assert!(j.save_answer(&w, &a, "q1", &ids(&["b"]), 17_000).is_err());
+        assert!(j.save_answer(&w, &a, "q1", &pick(&["b"]), 17_000).is_err());
     }
 
     #[test]
     fn locked_answers_cannot_change() {
         let (j, w, pid) = setup(WorkSettings { lock_answers: true, ..Default::default() });
         let a = j.open_attempt(&w, &pid, 11_000).unwrap();
-        assert!(j.save_answer(&w, &a, "q1", &[], 12_000).is_err(), "пустой ответ не принимается");
-        j.save_answer(&w, &a, "q1", &ids(&["b"]), 12_000).unwrap();
-        let err = j.save_answer(&w, &a, "q1", &ids(&["a"]), 13_000).unwrap_err();
+        assert!(j.save_answer(&w, &a, "q1", &pick(&[]), 12_000).is_err(), "пустой ответ не принимается");
+        j.save_answer(&w, &a, "q1", &pick(&["b"]), 12_000).unwrap();
+        let err = j.save_answer(&w, &a, "q1", &pick(&["a"]), 13_000).unwrap_err();
         assert!(err.0.contains("изменить его нельзя"));
         // Засчитан первый (принятый) ответ.
-        assert_eq!(j.answers(&a.id).unwrap()["q1"], ids(&["b"]));
+        assert_eq!(j.answers(&a.id).unwrap()["q1"], pick(&["b"]));
         // Без запрета — перевыбор работает (по умолчанию).
         assert!(!WorkSettings::default().lock_answers);
         assert!(WorkSettings::default().allow_download);
@@ -917,23 +1447,23 @@ pub(crate) mod tests {
     fn invalid_answers_rejected() {
         let (j, w, pid) = setup(WorkSettings::default());
         let a = j.open_attempt(&w, &pid, 11_000).unwrap();
-        assert!(j.save_answer(&w, &a, "q1", &ids(&["a", "b"]), 12_000).is_err()); // один ответ
-        assert!(j.save_answer(&w, &a, "q1", &ids(&["zzz"]), 12_000).is_err());
-        assert!(j.save_answer(&w, &a, "q1", &ids(&["d"]), 12_000).is_err()); // вариант из другого вопроса
-        assert!(j.save_answer(&w, &a, "q9", &ids(&["a"]), 12_000).is_err());
-        assert!(j.save_answer(&w, &a, "q2", &ids(&["d", "d"]), 12_000).is_err());
+        assert!(j.save_answer(&w, &a, "q1", &pick(&["a", "b"]), 12_000).is_err()); // один ответ
+        assert!(j.save_answer(&w, &a, "q1", &pick(&["zzz"]), 12_000).is_err());
+        assert!(j.save_answer(&w, &a, "q1", &pick(&["d"]), 12_000).is_err()); // вариант из другого вопроса
+        assert!(j.save_answer(&w, &a, "q9", &pick(&["a"]), 12_000).is_err());
+        assert!(j.save_answer(&w, &a, "q2", &pick(&["d", "d"]), 12_000).is_err());
     }
 
     #[test]
     fn timer_closes_work_and_grades_saved_answers() {
         let (j, w, pid) = setup(WorkSettings { timer_minutes: Some(1), ..Default::default() });
         let a = j.open_attempt(&w, &pid, 11_000).unwrap();
-        j.save_answer(&w, &a, "q1", &ids(&["a"]), 20_000).unwrap();
+        j.save_answer(&w, &a, "q1", &pick(&["a"]), 20_000).unwrap();
         let deadline = w.deadline_at.unwrap();
 
         // В пределах запаса на задержку сети ответ ещё принимается.
-        j.save_answer(&w, &a, "q2", &ids(&["e"]), deadline + 1_000).unwrap();
-        assert!(j.save_answer(&w, &a, "q2", &ids(&["d", "f"]), deadline + DEADLINE_GRACE_MS + 1).is_err());
+        j.save_answer(&w, &a, "q2", &pick(&["e"]), deadline + 1_000).unwrap();
+        assert!(j.save_answer(&w, &a, "q2", &pick(&["d", "f"]), deadline + DEADLINE_GRACE_MS + 1).is_err());
 
         assert!(j.close_expired_works(deadline).unwrap().is_empty());
         assert_eq!(j.close_expired_works(deadline + DEADLINE_GRACE_MS + 1).unwrap(), std::slice::from_ref(&w.id));
@@ -1020,5 +1550,340 @@ pub(crate) mod tests {
         let (j, w, _) = setup(WorkSettings::default());
         j.end_lesson(&w.lesson_id, 20_000).unwrap();
         assert!(j.active_works().unwrap().is_empty());
+    }
+
+    /// Тест из `sample_doc` плюс краткий ответ q3 и «верно / неверно» q4.
+    pub fn sample_doc_all_types() -> TestDoc {
+        let mut doc = sample_doc();
+        let opt = |id: &str, text: &str, correct: bool| AnswerOption { id: id.into(), text: text.into(), image_id: None, correct };
+        doc.questions.push(Question {
+            id: "q3".into(),
+            kind: "short".into(),
+            text: "1/4 + 1/4 = ?".into(),
+            image_id: None,
+            points: 1.0,
+            data: serde_json::json!({ "answers": ["0,5", "половина"], "numeric": false }),
+            options: vec![],
+        });
+        doc.questions.push(Question {
+            id: "q4".into(),
+            kind: "truefalse".into(),
+            text: "1/2 > 1/3".into(),
+            image_id: None,
+            points: 1.0,
+            data: serde_json::json!({}),
+            options: vec![opt("t", "Верно", true), opt("f", "Неверно", false)],
+        });
+        doc
+    }
+
+    /// Урок + работа по `sample_doc_all_types`.
+    pub fn setup_all_types(settings: WorkSettings) -> (Journal, Work, String) {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &sample_doc_all_types(), None, &settings, None, 10_000).unwrap();
+        (j, w, p.id)
+    }
+
+    #[test]
+    fn grading_by_type() {
+        let doc = sample_doc_all_types();
+        let (q3, q4) = (&doc.questions[2], &doc.questions[3]);
+        assert_eq!(grade_question(q3, &Answer::Text("1/2".into())), 1.0);
+        assert_eq!(grade_question(q3, &Answer::Text("Половина".into())), 1.0);
+        assert_eq!(grade_question(q3, &Answer::Text("0,25".into())), 0.0);
+        assert_eq!(grade_question(q3, &pick(&["a"])), 0.0, "выбор вместо текста — неверно");
+        assert_eq!(grade_question(q4, &pick(&["t"])), 1.0);
+        assert_eq!(grade_question(q4, &pick(&["f"])), 0.0);
+    }
+
+    #[test]
+    fn validation_by_type() {
+        assert!(validate_test(&sample_doc_all_types()).is_ok());
+        let broken = |f: &dyn Fn(&mut TestDoc)| {
+            let mut d = sample_doc_all_types();
+            f(&mut d);
+            validate_test(&d).unwrap_err().to_string()
+        };
+        assert!(broken(&|d| d.questions[2].data = serde_json::json!({ "answers": ["  "] })).contains("не указан верный ответ"));
+        assert!(broken(&|d| d.questions[2].data = serde_json::json!({ "answers": ["abc"], "numeric": true }))
+            .contains("не числом"));
+        assert!(broken(&|d| {
+            d.questions[3].options.pop();
+        })
+        .contains("ровно два"));
+        assert!(broken(&|d| d.questions[3].options[1].correct = true).contains("один правильный"));
+        assert!(broken(&|d| d.questions[0].kind = "hologram".into()).contains("неизвестный тип"));
+    }
+
+    #[test]
+    fn text_answers_are_saved_and_graded() {
+        let (j, w, pid) = setup_all_types(WorkSettings::default());
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        j.save_answer(&w, &a, "q3", &Answer::Text("1/2".into()), 12_000).unwrap();
+        j.save_answer(&w, &a, "q4", &pick(&["t"]), 12_000).unwrap();
+        assert_eq!(j.answers(&a.id).unwrap()["q3"], Answer::Text("1/2".into()));
+        // форма ответа должна соответствовать типу
+        assert!(j.save_answer(&w, &a, "q3", &pick(&["a"]), 12_000).is_err());
+        assert!(j.save_answer(&w, &a, "q1", &Answer::Text("a".into()), 12_000).is_err());
+        assert!(j.save_answer(&w, &a, "q4", &pick(&["t", "f"]), 12_000).is_err());
+        assert!(j.save_answer(&w, &a, "q3", &Answer::Text("9".repeat(201)), 12_000).is_err());
+        // пустой текст снимает ответ
+        j.save_answer(&w, &a, "q3", &Answer::Text(" ".into()), 12_500).unwrap();
+        assert!(!j.answers(&a.id).unwrap().contains_key("q3"));
+        j.save_answer(&w, &a, "q3", &Answer::Text("0.5".into()), 13_000).unwrap();
+        assert_eq!(j.submit_attempt(&w, &a, 14_000).unwrap(), 2.0);
+    }
+
+    #[test]
+    fn locked_text_answer() {
+        let (j, w, pid) = setup_all_types(WorkSettings { lock_answers: true, ..Default::default() });
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        assert_eq!(j.save_answer(&w, &a, "q3", &Answer::Text("".into()), 12_000).unwrap_err().to_string(), "Введите ответ");
+        j.save_answer(&w, &a, "q3", &Answer::Text("1".into()), 12_000).unwrap();
+        assert!(j.save_answer(&w, &a, "q3", &Answer::Text("2".into()), 12_000).is_err());
+    }
+
+    pub fn matching_question() -> Question {
+        Question {
+            id: "m".into(),
+            kind: "matching".into(),
+            text: "Столицы".into(),
+            image_id: None,
+            points: 2.0,
+            data: serde_json::json!({
+                "pairs": [
+                    { "id": "p1", "left": "Франция", "right": "Париж" },
+                    { "id": "p2", "left": "Италия", "right": "Рим" }
+                ],
+                "extras": [{ "id": "x1", "text": "Лондон" }]
+            }),
+            options: vec![],
+        }
+    }
+
+    pub fn ordering_question() -> Question {
+        Question {
+            id: "o".into(),
+            kind: "ordering".into(),
+            text: "По возрастанию".into(),
+            image_id: None,
+            points: 1.0,
+            data: serde_json::json!({ "items": [
+                { "id": "i1", "text": "1/4" }, { "id": "i2", "text": "1/3" }, { "id": "i3", "text": "1/2" }
+            ] }),
+            options: vec![],
+        }
+    }
+
+    pub fn map(pairs: &[(&str, &str)]) -> Answer {
+        Answer::Map(pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect())
+    }
+
+    #[test]
+    fn matching_and_ordering_grading() {
+        let m = matching_question();
+        assert_eq!(grade_question(&m, &map(&[("p1", "p1"), ("p2", "p2")])), 2.0);
+        assert_eq!(grade_question(&m, &map(&[("p1", "p1"), ("p2", "x1")])), 0.0);
+        assert_eq!(grade_question(&m, &map(&[("p1", "p1")])), 0.0, "не все пары");
+        let o = ordering_question();
+        assert_eq!(grade_question(&o, &pick(&["i1", "i2", "i3"])), 1.0);
+        assert_eq!(grade_question(&o, &pick(&["i2", "i1", "i3"])), 0.0);
+    }
+
+    #[test]
+    fn matching_and_ordering_validation() {
+        let mut doc = sample_doc();
+        doc.questions = vec![matching_question(), ordering_question()];
+        assert!(validate_test(&doc).is_ok());
+        let mut bad = doc.clone();
+        bad.questions[0].data["pairs"].as_array_mut().unwrap().pop();
+        assert!(validate_test(&bad).unwrap_err().to_string().contains("минимум 2 пары"));
+        let mut bad = doc.clone();
+        bad.questions[0].data["pairs"][0]["right"] = serde_json::json!("");
+        assert!(validate_test(&bad).unwrap_err().to_string().contains("пустая"));
+        let mut bad = doc.clone();
+        bad.questions[1].data["items"] = serde_json::json!([{ "id": "i1", "text": "a" }]);
+        assert!(validate_test(&bad).unwrap_err().to_string().contains("минимум 2 элемента"));
+    }
+
+    #[test]
+    fn answer_shape_for_new_types() {
+        let m = matching_question();
+        assert!(check_answer(&m, &map(&[("p1", "x1")])).is_ok());
+        assert!(check_answer(&m, &map(&[("zz", "p1")])).is_err(), "нет такого левого");
+        assert!(check_answer(&m, &map(&[("p1", "zz")])).is_err(), "нет такого правого");
+        assert!(check_answer(&m, &map(&[("p1", "p2"), ("p2", "p2")])).is_err(), "правый занят дважды");
+        let o = ordering_question();
+        assert!(check_answer(&o, &pick(&["i3", "i1", "i2"])).is_ok());
+        assert!(check_answer(&o, &pick(&["i1", "i2"])).is_err(), "не все элементы");
+        assert!(check_answer(&o, &pick(&["i1", "i1", "i2"])).is_err());
+    }
+
+    #[test]
+    fn ordering_is_always_shuffled() {
+        let mut doc = sample_doc();
+        doc.questions = vec![ordering_question(), matching_question()];
+        for n in 0..20 {
+            let j = Journal::in_memory().unwrap();
+            let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+            let p = j
+                .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
+                .unwrap()
+                .participant;
+            let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+            let a = j.open_attempt(&w, &p.id, 11_000 + n).unwrap();
+            let o = &a.option_order["o"];
+            assert_ne!(o, &vec!["i1".to_string(), "i2".into(), "i3".into()]);
+            let mut sorted = o.clone();
+            sorted.sort();
+            assert_eq!(sorted, vec!["i1", "i2", "i3"]);
+            assert_eq!(a.option_order["m"].len(), 3);
+        }
+    }
+
+    pub fn cloze_question() -> Question {
+        Question {
+            id: "c".into(),
+            kind: "cloze".into(),
+            text: "Вставьте пропущенные слова".into(),
+            image_id: None,
+            points: 2.0,
+            data: serde_json::json!({
+                "passage": "Столица Франции — {{g1}}, а 2+2={{g2}}",
+                "gaps": [
+                    { "id": "g1", "kind": "input", "answers": ["Париж", "Paris"], "options": [], "correct": null },
+                    { "id": "g2", "kind": "select", "answers": [],
+                      "options": [{ "id": "o1", "text": "4" }, { "id": "o2", "text": "5" }], "correct": "o1" }
+                ]
+            }),
+            options: vec![],
+        }
+    }
+
+    #[test]
+    fn cloze_grading_validation_and_shape() {
+        let c = cloze_question();
+        assert_eq!(grade_question(&c, &map(&[("g1", "париж"), ("g2", "o1")])), 2.0);
+        assert_eq!(grade_question(&c, &map(&[("g1", " Paris. "), ("g2", "o1")])), 2.0);
+        assert_eq!(grade_question(&c, &map(&[("g1", "Лондон"), ("g2", "o1")])), 0.0);
+        assert_eq!(grade_question(&c, &map(&[("g1", "Париж")])), 0.0, "не все пропуски");
+        assert_eq!(grade_question(&c, &map(&[("g1", "Париж"), ("g2", "o2")])), 0.0);
+
+        assert!(check_answer(&c, &map(&[("g1", "x"), ("g2", "")])).is_ok());
+        assert!(check_answer(&c, &map(&[("zz", "x")])).is_err());
+        assert!(check_answer(&c, &map(&[("g2", "o9")])).is_err());
+        assert!(check_answer(&c, &map(&[("g1", &"я".repeat(101))])).is_err());
+        assert!(check_answer(&c, &pick(&["a"])).is_err());
+
+        let mut doc = sample_doc();
+        doc.questions = vec![c];
+        assert!(validate_test(&doc).is_ok());
+        let msg = |f: &dyn Fn(&mut TestDoc)| {
+            let mut d = doc.clone();
+            f(&mut d);
+            validate_test(&d).unwrap_err().to_string()
+        };
+        assert!(msg(&|d| d.questions[0].data["passage"] = serde_json::json!("Нет пропусков")).contains("нет ни одного пропуска"));
+        assert!(msg(&|d| d.questions[0].data["passage"] = serde_json::json!("{{g1}} {{g3}}")).contains("пропуск без ответа"));
+        assert!(msg(&|d| d.questions[0].data["gaps"][0]["answers"] = serde_json::json!([" "])).contains("не указан верный ответ"));
+        assert!(msg(&|d| d.questions[0].data["gaps"][1]["correct"] = serde_json::json!("zz")).contains("не отмечен верный вариант"));
+        assert!(msg(&|d| {
+            d.questions[0].data["gaps"][1]["options"].as_array_mut().unwrap().pop();
+        })
+        .contains("минимум 2 варианта"));
+    }
+
+    #[test]
+    fn cloze_gap_options_are_shuffled_per_attempt() {
+        let mut doc = sample_doc();
+        doc.questions = vec![cloze_question()];
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+        let mut ids = a.option_order["c/g2"].clone();
+        ids.sort();
+        assert_eq!(ids, vec!["o1", "o2"]);
+        let shown = public_data(&doc.questions[0], &a.option_order);
+        assert!(!shown.to_string().contains("Париж"));
+        assert!(!shown.to_string().contains("correct"));
+        assert_eq!(shown["gaps"][1]["options"].as_array().unwrap().len(), 2);
+    }
+
+    pub fn essay_question() -> Question {
+        Question {
+            id: "e".into(),
+            kind: "essay".into(),
+            text: "Опишите свой день".into(),
+            image_id: None,
+            points: 3.0,
+            data: serde_json::json!({ "maxLength": 50 }),
+            options: vec![],
+        }
+    }
+
+    #[test]
+    fn essay_shape_and_review_flow() {
+        let e = essay_question();
+        assert_eq!(grade_question(&e, &Answer::Text("Много слов".into())), 0.0, "автоматически — ноль");
+        assert!(check_answer(&e, &Answer::Text("коротко".into())).is_ok());
+        assert!(check_answer(&e, &Answer::Text("я".repeat(51))).is_err());
+        assert!(check_answer(&e, &pick(&["a"])).is_err());
+
+        let mut doc = sample_doc();
+        doc.questions.push(e);
+        assert!(validate_test(&doc).is_ok());
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let mk = |name: &str| {
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) }, 1_000)
+                .unwrap()
+                .participant
+        };
+        let (ivan, petr) = (mk("Иванов Иван"), mk("Петров Пётр"));
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+
+        let a = j.open_attempt(&w, &ivan.id, 11_000).unwrap();
+        j.save_answer(&w, &a, "q1", &pick(&["a"]), 12_000).unwrap();
+        j.save_answer(&w, &a, "e", &Answer::Text("Утром школа".into()), 12_000).unwrap();
+        // пока ученик пишет, оценивать нельзя
+        assert!(j.review_answer(&w, &a, "e", Some(1.0), None, 13_000).is_err());
+        assert_eq!(j.submit_attempt(&w, &a, 13_000).unwrap(), 1.0);
+        let a = j.attempt(&w.id, &ivan.id).unwrap().unwrap();
+        assert!(j.pending_review(&w, &a.id).unwrap());
+
+        // границы и шаг
+        assert!(j.review_answer(&w, &a, "e", Some(3.5), None, 14_000).is_err());
+        assert!(j.review_answer(&w, &a, "e", Some(-1.0), None, 14_000).is_err());
+        assert!(j.review_answer(&w, &a, "e", Some(1.3), None, 14_000).is_err());
+        assert!(j.review_answer(&w, &a, "q1", Some(1.0), None, 14_000).unwrap_err().to_string().contains("автоматически"));
+
+        // 1 автоматический + 1,5 учителя
+        assert_eq!(j.review_answer(&w, &a, "e", Some(1.5), Some(" хорошо "), 14_000).unwrap(), 2.5);
+        let r = &j.reviews(&a.id).unwrap()["e"];
+        assert_eq!((r.score, r.comment.as_deref()), (1.5, Some("хорошо")));
+        assert!(!j.pending_review(&w, &a.id).unwrap());
+        assert_eq!(j.attempt(&w.id, &ivan.id).unwrap().unwrap().score, Some(2.5));
+        assert_eq!(j.work_progress(&w).unwrap().iter().find(|p| p.participant_id == ivan.id).unwrap().score, Some(2.5));
+
+        // снять оценку
+        assert_eq!(j.review_answer(&w, &a, "e", None, None, 15_000).unwrap(), 1.0);
+        assert!(j.pending_review(&w, &a.id).unwrap());
+
+        // пустой ответ проверки не требует и оценить его нельзя
+        let b = j.open_attempt(&w, &petr.id, 11_000).unwrap();
+        j.submit_attempt(&w, &b, 13_000).unwrap();
+        let b = j.attempt(&w.id, &petr.id).unwrap().unwrap();
+        assert!(!j.pending_review(&w, &b.id).unwrap());
+        assert!(j.review_answer(&w, &b, "e", Some(1.0), None, 14_000).unwrap_err().to_string().contains("не ответил"));
     }
 }

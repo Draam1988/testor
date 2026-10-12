@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import type { LibraryItem, TestDoc } from "@testor/shared";
-import { libraryList, testOpen, testsDir } from "../api";
+import type { DraftInfo, LibraryItem, TestDoc } from "@testor/shared";
+import { draftLoad, draftRemove, draftsNew, libraryList, testOpen, testsDir } from "../api";
 import { LaunchWork } from "../components/LaunchWork";
+import { PrintView } from "../print/PrintView";
 import { Icon } from "../components/Icon";
 import { LibraryFilterBar, Level } from "../components/LibraryFilterBar";
 import { filterLibrary, recallFilters, rememberFilters, usageText, type LibraryFilters } from "../library";
@@ -10,6 +11,8 @@ import { filterLibrary, recallFilters, rememberFilters, usageText, type LibraryF
 interface Props {
   onNew: () => void;
   onOpen: (doc: TestDoc, path: string) => void;
+  /** Открыть черновик ещё не сохранённого теста. */
+  onOpenDraft: (doc: TestDoc, draftKey: string) => void;
   /** Тест раздан — перейти к уроку. */
   onDistributed: () => void;
 }
@@ -17,20 +20,28 @@ interface Props {
 const FILTERS_KEY = "library";
 
 /** Вкладка «Тесты»: библиотека всех тестов с фильтрами. */
-export function Home({ onNew, onOpen, onDistributed }: Props) {
+export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
+  const [drafts, setDrafts] = useState<DraftInfo[]>([]);
   const [items, setItems] = useState<LibraryItem[] | null>(null);
   const [filters, setFilters] = useState<LibraryFilters>(() => recallFilters(FILTERS_KEY));
   const [folder, setFolder] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [distribute, setDistribute] = useState<{ doc: TestDoc; path: string } | null>(null);
+  const [printDoc, setPrintDoc] = useState<TestDoc | null>(null);
 
   const load = () =>
     libraryList()
       .then(setItems)
       .catch((e) => setError(String(e)));
 
+  const loadDrafts = () =>
+    draftsNew()
+      .then(setDrafts)
+      .catch(() => {});
+
   useEffect(() => {
     load();
+    loadDrafts();
     testsDir().then(setFolder).catch(() => {});
   }, []);
 
@@ -88,6 +99,37 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
         </div>
       )}
 
+      {drafts.length > 0 && (
+        <div className="drafts">
+          <div className="kicker">Черновики</div>
+          {drafts.map((d) => (
+            <div key={d.key} className="draft-row">
+              <button
+                className="link"
+                onClick={async () => {
+                  const draft = await draftLoad(d.key).catch(() => null);
+                  if (draft) onOpenDraft(draft.doc, d.key);
+                  else loadDrafts();
+                }}
+              >
+                {d.title.trim() || "Без названия"}
+              </button>
+              <span className="small muted">черновик от {new Date(d.savedAt).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</span>
+              <button
+                className="btn btn-icon"
+                title="Удалить черновик"
+                onClick={async () => {
+                  await draftRemove(d.key).catch(() => {});
+                  loadDrafts();
+                }}
+              >
+                <Icon name="x" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {items && items.length > 0 && <LibraryFilterBar items={items} filters={filters} onChange={setFilters} />}
 
       {items === null ? null : items.length === 0 ? (
@@ -114,6 +156,7 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
               <Level difficulty={i.difficulty} />
               <span className="num">{i.questionCount}</span>
               <span className={i.usage.count ? "lib-usage" : "lib-usage new"}>{usageText(i)}</span>
+              <span className="lib-actions">
               <button
                 className="btn btn-primary"
                 onClick={(e) => {
@@ -124,6 +167,21 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
               >
                 Раздать
               </button>
+              <button
+                className="btn btn-ghost"
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  try {
+                    setPrintDoc(await testOpen(i.path));
+                  } catch (err) {
+                    setError(`Не удалось открыть «${fileName(i.path)}»: ${err}`);
+                  }
+                }}
+                title="Печать теста и ключа ответов"
+              >
+                Печать…
+              </button>
+              </span>
             </div>
           ))}
           {shown.length === 0 && <p className="empty-note">Под выбранные фильтры тестов нет.</p>}
@@ -135,6 +193,7 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
           <span className="italic">{folder}</span>
         </div>
       )}
+      {printDoc && <PrintView doc={printDoc} onClose={() => setPrintDoc(null)} />}
       {distribute && (
         <LaunchWork
           doc={distribute.doc}

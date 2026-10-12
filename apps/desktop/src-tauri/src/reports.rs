@@ -1,8 +1,14 @@
 //! Разбор результатов: попытка ученика по вопросам и сводка по работе.
 
+use crate::answer::Answer;
+use crate::answer_check::{normalize_text, text_answer_matches};
 use crate::error::AppResult;
-use crate::journal::Journal;
-use crate::works::{grade_question, percent, Attempt, AttemptStatus, ResultsPolicy, Work};
+use crate::journal::{sort_key, Journal};
+use crate::test_file::Question;
+use crate::works::{
+    gap_is_right, grade_question, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
+    Review, ShortData, Work,
+};
 use serde::Serialize;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -30,6 +36,17 @@ pub struct QuestionReport {
     pub earned: f64,
     pub answered: bool,
     pub is_correct: bool,
+    /// Ответ ученика как есть; None — без ответа.
+    pub given: Option<Answer>,
+    /// Верный ответ для типов без вариантов (краткий ответ — список допустимых записей).
+    /// None — скрыт от ученика или у типа есть варианты (там правильность — в `options`).
+    pub key: Option<serde_json::Value>,
+    /// Состав вопроса, как его видел ученик (соответствие, порядок); None — у типа есть варианты.
+    pub parts: Option<serde_json::Value>,
+    /// Оценка учителя за развёрнутый ответ.
+    pub review: Option<Review>,
+    /// Развёрнутый ответ ждёт проверки.
+    pub pending: bool,
     pub options: Vec<OptionReport>,
 }
 
@@ -44,6 +61,8 @@ pub struct AttemptReport {
     pub max_score: f64,
     pub percent: f64,
     pub grade: u8,
+    /// Есть развёрнутые ответы, которые учитель ещё не оценил.
+    pub pending_review: bool,
     pub questions: Vec<QuestionReport>,
 }
 
@@ -57,14 +76,21 @@ pub fn attempt_report(
 ) -> AppResult<AttemptReport> {
     let doc = journal.work_doc(&work.id)?;
     let answers = journal.answers(&attempt.id)?;
+    let reviews = journal.reviews(&attempt.id)?;
     let questions: Vec<QuestionReport> = attempt
         .question_order
         .iter()
         .filter_map(|qid| doc.questions.iter().find(|q| &q.id == qid))
         .enumerate()
         .map(|(i, q)| {
-            let chosen = answers.get(&q.id).cloned().unwrap_or_default();
-            let earned = grade_question(q, &chosen);
+            let given = answers.get(&q.id).filter(|a| !a.is_empty()).cloned();
+            let empty = Answer::Choice(Vec::new());
+            let review = reviews.get(&q.id).filter(|_| q.kind == "essay").cloned();
+            let earned = match (&review, q.kind.as_str()) {
+                (Some(r), "essay") => r.score.min(q.points),
+                _ => grade_question(q, given.as_ref().unwrap_or(&empty)),
+            };
+            let key = if reveal_correct { answer_key(q) } else { None };
             let order = attempt.option_order.get(&q.id);
             let options = match order {
                 Some(ids) => ids.iter().filter_map(|id| q.options.iter().find(|o| &o.id == id)).collect(),
@@ -78,15 +104,39 @@ pub fn attempt_report(
                 image_id: q.image_id.clone(),
                 points: q.points,
                 earned,
-                answered: !chosen.is_empty(),
+                answered: given.is_some(),
                 is_correct: earned > 0.0,
+                review: review.clone(),
+                pending: q.kind == "essay" && given.is_some() && review.is_none(),
+                given: given.clone(),
+                key,
+                parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze").then(|| {
+                    let mut parts = public_data(q, &attempt.option_order);
+                    // Какие пропуски верны — только если учитель показывает правильные ответы.
+                    if reveal_correct && q.kind == "cloze" {
+                        let d = ClozeData::of(q);
+                        let results: serde_json::Map<String, serde_json::Value> = d
+                            .ordered()
+                            .into_iter()
+                            .map(|g| {
+                                let v = match &given {
+                                    Some(Answer::Map(m)) => m.get(&g.id).map(String::as_str).unwrap_or(""),
+                                    _ => "",
+                                };
+                                (g.id.clone(), serde_json::Value::Bool(gap_is_right(g, v)))
+                            })
+                            .collect();
+                        parts["results"] = serde_json::Value::Object(results);
+                    }
+                    parts
+                }),
                 options: options
                     .into_iter()
                     .map(|o| OptionReport {
                         id: o.id.clone(),
                         text: o.text.clone(),
                         image_id: o.image_id.clone(),
-                        chosen: chosen.contains(&o.id),
+                        chosen: given.as_ref().is_some_and(|g| g.choice().contains(&o.id)),
                         correct: reveal_correct.then_some(o.correct),
                     })
                     .collect(),
@@ -94,6 +144,7 @@ pub fn attempt_report(
         })
         .collect();
     let score: f64 = questions.iter().map(|q| q.earned).sum();
+    let pending_review = questions.iter().any(|q| q.pending);
     let pct = percent(score, work.max_score);
     Ok(AttemptReport {
         work_id: work.id.clone(),
@@ -104,8 +155,45 @@ pub fn attempt_report(
         max_score: work.max_score,
         percent: pct,
         grade: work.settings.grade_scale.grade(pct),
+        pending_review,
         questions,
     })
+}
+
+/// Верный ответ вопроса без вариантов — для разбора.
+fn answer_key(q: &Question) -> Option<serde_json::Value> {
+    match q.kind.as_str() {
+        "short" => {
+            let answers: Vec<String> = ShortData::of(q).answers.into_iter().filter(|a| !a.trim().is_empty()).collect();
+            Some(serde_json::json!(answers))
+        }
+        "matching" => {
+            let key: serde_json::Map<String, serde_json::Value> = MatchingData::of(q)
+                .pairs
+                .into_iter()
+                .map(|p| (p.id.clone(), serde_json::Value::String(p.id)))
+                .collect();
+            Some(serde_json::Value::Object(key))
+        }
+        "ordering" => {
+            let ids: Vec<String> = OrderingData::of(q).items.into_iter().map(|i| i.id).collect();
+            Some(serde_json::json!(ids))
+        }
+        "cloze" => {
+            let d = ClozeData::of(q);
+            let mut key = serde_json::Map::new();
+            for g in d.ordered() {
+                let text = if g.kind == "select" {
+                    g.options.iter().find(|o| Some(&o.id) == g.correct.as_ref()).map(|o| o.text.clone()).unwrap_or_default()
+                } else {
+                    g.answers.iter().filter(|a| !a.trim().is_empty()).cloned().collect::<Vec<_>>().join(" · ")
+                };
+                key.insert(g.id.clone(), serde_json::Value::String(text));
+            }
+            Some(serde_json::Value::Object(key))
+        }
+        _ => None,
+    }
 }
 
 /// Может ли ученик уже видеть свой результат.
@@ -130,6 +218,14 @@ pub struct OptionStat {
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct WrongAnswer {
+    /// Как написал первый ученик с таким ответом.
+    pub text: String,
+    pub count: u32,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct QuestionStat {
     /// Номер в исходном тесте.
     pub number: u32,
@@ -141,6 +237,11 @@ pub struct QuestionStat {
     pub answered: u32,
     pub correct: u32,
     pub options: Vec<OptionStat>,
+    /// Самые частые неверные текстовые ответы (не больше 5); у вопросов с вариантами пусто.
+    pub wrong_answers: Vec<WrongAnswer>,
+    /// Развёрнутый ответ: сколько ответов оценено учителем и средний балл.
+    pub reviewed: u32,
+    pub avg_score: Option<f64>,
 }
 
 /// Сводка по вопросам: сколько ответили верно, какие варианты выбирали.
@@ -151,13 +252,23 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
         .iter()
         .map(|a| journal.answers(&a.id))
         .collect::<AppResult<Vec<_>>>()?;
+    let all_reviews = attempts
+        .iter()
+        .map(|a| journal.reviews(&a.id))
+        .collect::<AppResult<Vec<_>>>()?;
 
     Ok(doc
         .questions
         .iter()
         .enumerate()
         .map(|(i, q)| {
-            let chosen_lists: Vec<&Vec<String>> = all_answers.iter().filter_map(|a| a.get(&q.id)).collect();
+            let chosen_lists: Vec<&Answer> = all_answers.iter().filter_map(|a| a.get(&q.id)).collect();
+            let essay = q.kind == "essay";
+            let scores: Vec<f64> = if essay {
+                all_reviews.iter().filter_map(|r| r.get(&q.id)).map(|r| r.score.min(q.points)).collect()
+            } else {
+                Vec::new()
+            };
             QuestionStat {
                 number: i as u32 + 1,
                 id: q.id.clone(),
@@ -165,7 +276,13 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
                 points: q.points,
                 attempts: attempts.len() as u32,
                 answered: chosen_lists.len() as u32,
-                correct: chosen_lists.iter().filter(|c| grade_question(q, c) > 0.0).count() as u32,
+                correct: if essay {
+                    scores.iter().filter(|s| **s >= q.points).count() as u32
+                } else {
+                    chosen_lists.iter().filter(|c| grade_question(q, c) > 0.0).count() as u32
+                },
+                reviewed: scores.len() as u32,
+                avg_score: (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64),
                 options: q
                     .options
                     .iter()
@@ -173,30 +290,146 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
                         id: o.id.clone(),
                         text: o.text.clone(),
                         correct: o.correct,
-                        chosen: chosen_lists.iter().filter(|c| c.contains(&o.id)).count() as u32,
+                        chosen: chosen_lists.iter().filter(|c| c.choice().contains(&o.id)).count() as u32,
                     })
                     .collect(),
+                wrong_answers: wrong_answers(q, &chosen_lists),
             }
         })
         .collect())
 }
 
+/// Самые частые неверные ответы: одинаковые считаются вместе.
+/// Краткий ответ — текст (без учёта регистра), соответствие — неверные пары, порядок — расстановка целиком.
+fn wrong_answers(q: &Question, answers: &[&Answer]) -> Vec<WrongAnswer> {
+    let mut groups: Vec<(String, WrongAnswer)> = Vec::new();
+    let mut add = |key: String, text: String| match groups.iter_mut().find(|(k, _)| *k == key) {
+        Some((_, g)) => g.count += 1,
+        None => groups.push((key, WrongAnswer { text, count: 1 })),
+    };
+    for a in answers.iter().filter(|a| grade_question(q, a) == 0.0) {
+        match q.kind.as_str() {
+            "short" => {
+                let key = normalize_text(a.text());
+                if !key.is_empty() {
+                    add(key, a.text().trim().to_string());
+                }
+            }
+            "matching" => {
+                let d = MatchingData::of(q);
+                let rights = d.rights();
+                if let Answer::Map(m) = a {
+                    for p in &d.pairs {
+                        let chosen = m.get(&p.id).map(String::as_str).unwrap_or("");
+                        if chosen.is_empty() || chosen == p.id {
+                            continue;
+                        }
+                        if let Some(r) = rights.iter().find(|r| r.id == chosen) {
+                            add(format!("{}→{}", p.id, r.id), format!("{} → {}", p.left, r.text));
+                        }
+                    }
+                }
+            }
+            "cloze" => {
+                let d = ClozeData::of(q);
+                if let Answer::Map(m) = a {
+                    for (n, g) in d.ordered().into_iter().enumerate() {
+                        let v = m.get(&g.id).map(String::as_str).unwrap_or("");
+                        if v.trim().is_empty() {
+                            continue;
+                        }
+                        let (right, shown) = if g.kind == "select" {
+                            let opt = g.options.iter().find(|o| o.id == v);
+                            (g.correct.as_deref() == Some(v), opt.map(|o| o.text.clone()).unwrap_or_default())
+                        } else {
+                            (text_answer_matches(v, &g.answers, false, None), v.trim().to_string())
+                        };
+                        if !right && !shown.is_empty() {
+                            add(format!("{}:{}", g.id, normalize_text(&shown)), format!("Пропуск {}: {}", n + 1, shown));
+                        }
+                    }
+                }
+            }
+            "ordering" => {
+                let items = OrderingData::of(q).items;
+                let nums: Vec<String> = a
+                    .choice()
+                    .iter()
+                    .filter_map(|id| items.iter().position(|i| &i.id == id))
+                    .map(|n| (n + 1).to_string())
+                    .collect();
+                if !nums.is_empty() {
+                    let text = nums.join(", ");
+                    add(text.clone(), text);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut list: Vec<WrongAnswer> = groups.into_iter().map(|(_, g)| g).collect();
+    list.sort_by_key(|a| std::cmp::Reverse(a.count));
+    list.truncate(5);
+    list
+}
+
+/// Один развёрнутый ответ в очереди проверки.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewItem {
+    pub participant_id: String,
+    pub name: String,
+    pub question_id: String,
+    /// Номер вопроса в исходном тесте.
+    pub number: u32,
+    pub question_text: String,
+    pub points: f64,
+    pub answer: String,
+    pub review: Option<Review>,
+}
+
+/// Очередь проверки: сданные развёрнутые ответы работы — по вопросам, ученики по алфавиту.
+pub fn review_queue(journal: &Journal, work: &Work) -> AppResult<Vec<ReviewItem>> {
+    let doc = journal.work_doc(&work.id)?;
+    let mut items = Vec::new();
+    for attempt in journal.attempts(&work.id)? {
+        if attempt.status == AttemptStatus::InProgress {
+            continue;
+        }
+        let Some(p) = journal.participant(&attempt.participant_id)? else { continue };
+        let answers = journal.answers(&attempt.id)?;
+        let reviews = journal.reviews(&attempt.id)?;
+        for (i, q) in doc.questions.iter().enumerate().filter(|(_, q)| q.kind == "essay") {
+            let Some(a) = answers.get(&q.id).filter(|a| !a.is_empty()) else { continue };
+            items.push(ReviewItem {
+                participant_id: p.id.clone(),
+                name: p.name.clone(),
+                question_id: q.id.clone(),
+                number: i as u32 + 1,
+                question_text: q.text.clone(),
+                points: q.points,
+                answer: a.text().to_string(),
+                review: reviews.get(&q.id).cloned(),
+            });
+        }
+    }
+    items.sort_by(|a, b| a.number.cmp(&b.number).then_with(|| sort_key(&a.name).cmp(&sort_key(&b.name))));
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::works::tests::setup;
+    use crate::works::tests::{setup, setup_all_types};
     use crate::works::WorkSettings;
 
-    fn ids(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
-    }
+    use crate::works::tests::pick;
 
     #[test]
     fn report_marks_answers_and_hides_correct_when_asked() {
         let (j, w, pid) = setup(WorkSettings::default());
         let a = j.open_attempt(&w, &pid, 11_000).unwrap();
-        j.save_answer(&w, &a, "q1", &ids(&["a"]), 12_000).unwrap();
-        j.save_answer(&w, &a, "q2", &ids(&["d"]), 12_000).unwrap();
+        j.save_answer(&w, &a, "q1", &pick(&["a"]), 12_000).unwrap();
+        j.save_answer(&w, &a, "q2", &pick(&["d"]), 12_000).unwrap();
         j.submit_attempt(&w, &a, 13_000).unwrap();
         let a = j.attempt(&w.id, &pid).unwrap().unwrap();
 
@@ -238,10 +471,137 @@ mod tests {
     fn stats_count_correct_and_choices() {
         let (j, w, pid) = setup(WorkSettings::default());
         let a = j.open_attempt(&w, &pid, 11_000).unwrap();
-        j.save_answer(&w, &a, "q1", &ids(&["b"]), 12_000).unwrap();
+        j.save_answer(&w, &a, "q1", &pick(&["b"]), 12_000).unwrap();
         let stats = question_stats(&j, &w).unwrap();
         assert_eq!((stats[0].attempts, stats[0].answered, stats[0].correct), (1, 1, 0));
         assert_eq!(stats[0].options.iter().find(|o| o.id == "b").unwrap().chosen, 1);
         assert_eq!(stats[1].answered, 0);
+    }
+
+    #[test]
+    fn short_answer_report_and_stats() {
+        let (j, w, pid) = setup_all_types(WorkSettings::default());
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        j.save_answer(&w, &a, "q3", &Answer::Text("0,25".into()), 12_000).unwrap();
+        j.submit_attempt(&w, &a, 13_000).unwrap();
+        let a = j.attempt(&w.id, &pid).unwrap().unwrap();
+
+        let hidden = attempt_report(&j, &w, &a, "Иванов", false).unwrap();
+        let q3 = hidden.questions.iter().find(|q| q.id == "q3").unwrap();
+        assert_eq!(q3.given, Some(Answer::Text("0,25".into())));
+        assert!(q3.answered && !q3.is_correct);
+        assert_eq!(q3.key, None, "правильный ответ скрыт");
+
+        let full = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        let q3 = full.questions.iter().find(|q| q.id == "q3").unwrap();
+        assert_eq!(q3.key, Some(serde_json::json!(["0,5", "половина"])));
+
+        let stats = question_stats(&j, &w).unwrap();
+        let s3 = stats.iter().find(|s| s.id == "q3").unwrap();
+        assert_eq!(s3.wrong_answers, vec![WrongAnswer { text: "0,25".into(), count: 1 }]);
+    }
+
+    #[test]
+    fn matching_and_ordering_report() {
+        use crate::works::tests::{map, matching_question, ordering_question, sample_doc};
+        let mut doc = sample_doc();
+        doc.questions = vec![matching_question(), ordering_question()];
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(
+                &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) },
+                1_000,
+            )
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+        j.save_answer(&w, &a, "m", &map(&[("p1", "p1"), ("p2", "x1")]), 12_000).unwrap();
+        j.save_answer(&w, &a, "o", &pick(&["i2", "i1", "i3"]), 12_000).unwrap();
+        j.submit_attempt(&w, &a, 13_000).unwrap();
+        let a = j.attempt(&w.id, &p.id).unwrap().unwrap();
+
+        let r = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        let m = r.questions.iter().find(|q| q.id == "m").unwrap();
+        assert!(!m.is_correct);
+        assert_eq!(m.key, Some(serde_json::json!({ "p1": "p1", "p2": "p2" })));
+        assert_eq!(m.parts.as_ref().unwrap()["right"].as_array().unwrap().len(), 3);
+        let hidden = attempt_report(&j, &w, &a, "Иванов", false).unwrap();
+        assert_eq!(hidden.questions.iter().find(|q| q.id == "m").unwrap().key, None);
+
+        let stats = question_stats(&j, &w).unwrap();
+        assert_eq!(stats[0].wrong_answers, vec![WrongAnswer { text: "Италия → Лондон".into(), count: 1 }]);
+        assert_eq!(stats[1].wrong_answers, vec![WrongAnswer { text: "2, 1, 3".into(), count: 1 }]);
+    }
+
+    #[test]
+    fn cloze_report_and_stats() {
+        use crate::works::tests::{cloze_question, map, sample_doc};
+        let mut doc = sample_doc();
+        doc.questions = vec![cloze_question()];
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(
+                &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) },
+                1_000,
+            )
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+        j.save_answer(&w, &a, "c", &map(&[("g1", "Лондон"), ("g2", "o2")]), 12_000).unwrap();
+        j.submit_attempt(&w, &a, 13_000).unwrap();
+        let a = j.attempt(&w.id, &p.id).unwrap().unwrap();
+        let r = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        let c = &r.questions[0];
+        assert!(!c.is_correct);
+        assert_eq!(c.key, Some(serde_json::json!({ "g1": "Париж · Paris", "g2": "4" })));
+        assert_eq!(c.parts.as_ref().unwrap()["results"], serde_json::json!({ "g1": false, "g2": false }));
+        let stats = question_stats(&j, &w).unwrap();
+        let texts: Vec<&str> = stats[0].wrong_answers.iter().map(|w| w.text.as_str()).collect();
+        assert!(texts.contains(&"Пропуск 1: Лондон") && texts.contains(&"Пропуск 2: 5"), "{texts:?}");
+    }
+
+    #[test]
+    fn essay_report_queue_and_stats() {
+        use crate::works::tests::{essay_question, sample_doc};
+        let mut doc = sample_doc();
+        doc.questions = vec![essay_question()];
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let mk = |name: &str| {
+            j.join_lesson(
+                &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) },
+                1_000,
+            )
+            .unwrap()
+            .participant
+        };
+        let (petrov, ivanov) = (mk("Петров Пётр"), mk("Иванов Иван"));
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        for (p, text) in [(&petrov, "Ответ Петрова"), (&ivanov, "Ответ Иванова")] {
+            let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+            j.save_answer(&w, &a, "e", &Answer::Text(text.into()), 12_000).unwrap();
+            j.submit_attempt(&w, &a, 13_000).unwrap();
+        }
+        let queue = review_queue(&j, &w).unwrap();
+        assert_eq!(queue.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), vec!["Иванов Иван", "Петров Пётр"]);
+        assert_eq!(queue[0].answer, "Ответ Иванова");
+
+        let a = j.attempt(&w.id, &ivanov.id).unwrap().unwrap();
+        let before = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        assert!(before.pending_review && before.questions[0].pending);
+
+        j.review_answer(&w, &a, "e", Some(3.0), Some("отлично"), 14_000).unwrap();
+        let a = j.attempt(&w.id, &ivanov.id).unwrap().unwrap();
+        let after = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        assert!(!after.pending_review);
+        assert_eq!((after.score, after.questions[0].is_correct), (3.0, true));
+        assert_eq!(after.questions[0].review.as_ref().unwrap().comment.as_deref(), Some("отлично"));
+
+        let stats = question_stats(&j, &w).unwrap();
+        assert_eq!((stats[0].reviewed, stats[0].correct, stats[0].avg_score), (1, 1, Some(3.0)));
     }
 }

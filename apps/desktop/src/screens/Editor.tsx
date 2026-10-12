@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import type { Difficulty, Question, TestDoc } from "@testor/shared";
-import { libraryList, testSave, testsDir } from "../api";
+import type { Difficulty, Question, QuestionHistory, TestDoc } from "@testor/shared";
+import { draftLoad, draftRemove, draftSave, libraryList, questionHistory, testSave, testsDir } from "../api";
 import { Icon } from "../components/Icon";
 import { count, POINTS, QUESTIONS } from "../text";
 import { optionsOf } from "../library";
 import { useDialog } from "../components/Dialog";
 import { Preview } from "../components/Preview";
+import { PrintView } from "../print/PrintView";
 import { QuestionEditor } from "../components/QuestionEditor";
 import { QuestionList } from "../components/QuestionList";
 import { QuickInput } from "../components/QuickInput";
 import { LaunchWork } from "../components/LaunchWork";
+import { History, singleStringChange } from "../history";
 import {
   duplicateQuestion,
   imageToAsset,
@@ -26,16 +28,19 @@ import {
 interface Props {
   initialDoc: TestDoc;
   initialPath: string | null;
+  /** Ключ черновика, если тест открыт из списка черновиков. */
+  initialDraftKey?: string;
   onClose: () => void;
   /** Тест раздан — редактор закрывается, открывается урок. */
   onDistributed: () => void;
 }
 
-export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Props) {
+export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDistributed }: Props) {
   const [doc, setDoc] = useState(initialDoc);
   const [path, setPath] = useState(initialPath);
   const [selectedId, setSelectedId] = useState(initialDoc.questions[0]?.id ?? "");
   const [preview, setPreview] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [addedId, setAddedId] = useState<string | null>(null);
   const [quickInput, setQuickInput] = useState(false);
   const [distributing, setDistributing] = useState(false);
@@ -56,16 +61,61 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
   const [savedRev, setSavedRev] = useState(0);
   const dirty = rev !== savedRev;
 
-  const update = (fn: (d: TestDoc) => TestDoc) => {
-    setDoc(fn);
+  // Текущий документ и история правок (отмена / повтор). docRef обновляется сразу, до перерисовки.
+  const docRef = useRef(doc);
+  const history = useRef(new History<TestDoc>(initialDoc));
+
+  /** Любая правка теста; `group` — ключ поля: набор текста в нём объединяется в один шаг отмены. */
+  const update = (fn: (d: TestDoc) => TestDoc, group?: string) => {
+    const next = fn(docRef.current);
+    docRef.current = next;
+    history.current.push(next, { group });
+    setDoc(next);
     setRev((r) => r + 1);
   };
+
+  /** Отмена / повтор: после них выбранный вопрос приводится в порядок. */
+  const travel = (redo: boolean) => {
+    const before = docRef.current;
+    const value = redo ? history.current.redo() : history.current.undo();
+    if (!value) return;
+    docRef.current = value;
+    setDoc(value);
+    setRev((r) => r + 1);
+    const had = new Set(before.questions.map((q) => q.id));
+    const appeared = value.questions.find((q) => !had.has(q.id));
+    if (appeared) setSelectedId(appeared.id);
+    else if (!value.questions.some((q) => q.id === selectedId)) {
+      const i = Math.min(Math.max(0, before.questions.findIndex((q) => q.id === selectedId)), value.questions.length - 1);
+      setSelectedId(value.questions[i]?.id ?? "");
+    }
+  };
+
+  // Подсказки из журнала: как решали вопросы в прошлых работах с этим файлом.
+  const [hints, setHints] = useState<Record<string, QuestionHistory>>({});
+  const loadHints = useCallback((p: string | null) => {
+    if (!p) return;
+    questionHistory(p, docRef.current)
+      .then((list) => setHints(Object.fromEntries(list.map((h) => [h.questionId, h]))))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    loadHints(initialPath);
+  }, []);
+
+  // ── Черновик: автосохранение правок на случай сбоя ──────────────────────
+  /** Ключ черновика: путь файла, пока тест не сохранён — "new:…". */
+  const draftKey = useRef(initialPath ?? initialDraftKey ?? `new:${uid()}`);
+  const lastDraftRev = useRef(0);
 
   const index = Math.max(0, doc.questions.findIndex((q) => q.id === selectedId));
   const question = doc.questions[index];
 
-  const setQuestion = (q: Question) =>
-    update((d) => ({ ...d, questions: d.questions.map((x) => (x.id === q.id ? q : x)) }));
+  const setQuestion = (q: Question) => {
+    const prev = docRef.current.questions.find((x) => x.id === q.id);
+    const path = prev ? singleStringChange(prev, q) : null;
+    update((d) => ({ ...d, questions: d.questions.map((x) => (x.id === q.id ? q : x)) }), path ? `${q.id}${path}` : undefined);
+  };
 
   const addQuestion = () => {
     // Новый вопрос того же типа, что и текущий — удобно при наборе однотипных.
@@ -130,8 +180,6 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
 
   // ── Сохранение ─────────────────────────────────────────────────────────
 
-  const docRef = useRef(doc);
-  docRef.current = doc;
   const revRef = useRef(rev);
   revRef.current = rev;
   const savedRevRef = useRef(savedRev);
@@ -159,10 +207,20 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
       const startedRev = revRef.current;
       try {
         const saved = await testSave(target, docRef.current);
-        setDoc((d) => ({ ...d, createdAt: saved.createdAt, updatedAt: saved.updatedAt }));
+        // Метаданные файла меняются без шага истории.
+        const stamped = { ...docRef.current, createdAt: saved.createdAt, updatedAt: saved.updatedAt };
+        docRef.current = stamped;
+        history.current.replace(stamped);
+        setDoc(stamped);
         setPath(target);
+        // Файл сохранён — черновик больше не нужен (и черновик нового теста тоже).
+        const oldKey = draftKey.current;
+        draftKey.current = target;
+        draftRemove(oldKey).catch(() => {});
+        draftRemove(target).catch(() => {});
         setSavedRev(startedRev);
         setError(null);
+        loadHints(target);
         return true;
       } catch (e) {
         setError(`Не удалось сохранить: ${e}`);
@@ -187,20 +245,78 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
       ],
     });
     if (choice === "save") return save();
+    // Учитель сам отказался от правок — черновик тоже не нужен.
+    if (choice === "discard") draftRemove(draftKey.current).catch(() => {});
     return choice === "discard";
   }, [ask, save]);
 
-  // Горячие клавиши: Cmd/Ctrl+S — сохранить, +Shift — сохранить как.
+  // Горячие клавиши: Cmd/Ctrl+S — сохранить, +Shift — сохранить как; Cmd/Ctrl+Z — отмена, +Shift / Ctrl+Y — повтор.
+  const travelRef = useRef(travel);
+  travelRef.current = travel;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "s") {
         e.preventDefault();
         save(e.shiftKey);
+      } else if (key === "z" || key === "y") {
+        // Редактор формулы (MathLive) ведёт свою отмену.
+        if ((e.target as HTMLElement | null)?.closest?.(".formula-pop")) return;
+        // Перехватываем и в полях ввода: иначе отмена поля и история теста разойдутся.
+        e.preventDefault();
+        travelRef.current(key === "y" || e.shiftKey);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [save]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (revRef.current === savedRevRef.current || revRef.current === lastDraftRev.current) return;
+      lastDraftRev.current = revRef.current;
+      const d = docRef.current;
+      draftSave({ key: draftKey.current, title: d.title, savedAt: Date.now(), doc: d }).catch(() => {});
+    }, 5000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // При открытии файла: есть свежий черновик — предложить восстановить.
+  useEffect(() => {
+    if (!initialPath) return;
+    let alive = true;
+    draftLoad(initialPath)
+      .then(async (draft) => {
+        if (!alive || !draft || draft.savedAt <= initialDoc.updatedAt) {
+          if (draft && alive) draftRemove(initialPath).catch(() => {});
+          return;
+        }
+        const when = new Date(draft.savedAt).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+        const choice = await ask({
+          title: "Восстановить несохранённые изменения?",
+          text: `Есть изменения от ${when}, которые не были сохранены.`,
+          buttons: [
+            { id: "drop", label: "Удалить черновик" },
+            { id: "restore", label: "Восстановить", kind: "primary" },
+          ],
+        });
+        if (!alive) return;
+        if (choice === "restore") {
+          docRef.current = draft.doc;
+          history.current = new History<TestDoc>(draft.doc);
+          setDoc(draft.doc);
+          setSelectedId(draft.doc.questions[0]?.id ?? "");
+          setRev((r) => r + 1);
+        } else {
+          draftRemove(initialPath).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Закрытие окна с несохранёнными изменениями.
   useEffect(() => {
@@ -258,13 +374,22 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
           placeholder="Название теста"
           value={doc.title}
           autoFocus={!doc.title}
-          onChange={(e) => update((d) => ({ ...d, title: e.target.value }))}
+          onChange={(e) => update((d) => ({ ...d, title: e.target.value }), "title")}
         />
         <span className="muted editor-stats">
           {count(doc.questions.length, QUESTIONS)} · {count(totalPoints(doc), POINTS)}
         </span>
         <span className={dirty ? "save-status dirty" : "save-status"}>{saving ? "· сохраняю…" : dirty ? "· не сохранено" : path ? "" : "· новый тест"}</span>
         <div className="editor-actions">
+          <button className="btn btn-icon" onClick={() => travel(false)} disabled={!history.current.canUndo} title="Отменить (Cmd/Ctrl+Z)">
+            <Icon name="undo" />
+          </button>
+          <button className="btn btn-icon" onClick={() => travel(true)} disabled={!history.current.canRedo} title="Повторить (Cmd/Ctrl+Shift+Z)">
+            <Icon name="redo" />
+          </button>
+          <button className="btn btn-ghost ink" onClick={() => setPrinting(true)} title="Печать теста и ключа ответов">
+            Печать…
+          </button>
           <button className="btn btn-ghost ink" onClick={() => setPreview(true)}>
             <Icon name="eye" /> Предпросмотр
           </button>
@@ -289,7 +414,7 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
             list="subjects"
             placeholder="например, Математика"
             value={doc.subject}
-            onChange={(e) => update((d) => ({ ...d, subject: e.target.value }))}
+            onChange={(e) => update((d) => ({ ...d, subject: e.target.value }), "subject")}
           />
         </label>
         <label className="meta-field">
@@ -300,7 +425,7 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
             list="grades"
             placeholder="5"
             value={doc.gradeLevel}
-            onChange={(e) => update((d) => ({ ...d, gradeLevel: e.target.value }))}
+            onChange={(e) => update((d) => ({ ...d, gradeLevel: e.target.value }), "grade")}
           />
         </label>
         <div className="meta-field">
@@ -358,6 +483,7 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
           questions={doc.questions}
           selectedId={question?.id ?? ""}
           onSelect={setSelectedId}
+          hints={hints}
           onReorder={(from, to) => update((d) => ({ ...d, questions: move(d.questions, from, to) }))}
           onAdd={addQuestion}
           onQuickInput={() => setQuickInput(true)}
@@ -374,6 +500,7 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
             onDuplicate={duplicate}
             onDelete={remove}
             autoFocus={question.id === addedId}
+            hint={hints[question.id]}
           />
         )}
       </div>
@@ -390,6 +517,7 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
         />
       )}
       {quickInput && <QuickInput onAdd={addParsed} onClose={() => setQuickInput(false)} />}
+      {printing && <PrintView doc={doc} onClose={() => setPrinting(false)} />}
       {preview && <Preview doc={doc} startIndex={index} onClose={() => setPreview(false)} />}
       {dialog}
     </div>

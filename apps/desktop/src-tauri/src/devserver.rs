@@ -231,6 +231,33 @@ fn demo_test() -> TestDoc {
         vec![opt("g", "1/2", true), opt("h", "1/3", false), opt("i", "2/3", false)],
     );
     with_image.image_id = Some("pie".into());
+    let mut short = q("q5", "short", "Запишите 1/4 + 1/4 десятичной дробью", 1.0, vec![]);
+    short.data = serde_json::json!({ "answers": ["0,5"], "numeric": true });
+    let true_false = q("q6", "truefalse", "1/2 больше 1/3", 1.0, vec![opt("t", "Верно", true), opt("f", "Неверно", false)]);
+    let mut matching = q("q7", "matching", "Сопоставьте страны и столицы", 1.0, vec![]);
+    matching.data = serde_json::json!({
+        "pairs": [
+            { "id": "p1", "left": "Франция", "right": "Париж" },
+            { "id": "p2", "left": "Италия", "right": "Рим" },
+            { "id": "p3", "left": "Испания", "right": "Мадрид" }
+        ],
+        "extras": [{ "id": "x1", "text": "Лондон" }]
+    });
+    let mut ordering = q("q8", "ordering", "Расставьте дроби по возрастанию", 1.0, vec![]);
+    ordering.data = serde_json::json!({ "items": [
+        { "id": "i1", "text": "$\\frac{1}{4}$" }, { "id": "i2", "text": "$\\frac{1}{3}$" }, { "id": "i3", "text": "$\\frac{1}{2}$" }
+    ] });
+    let mut cloze = q("q9", "cloze", "Вставьте пропущенные слова", 1.0, vec![]);
+    cloze.data = serde_json::json!({
+        "passage": "Столица Франции — {{g1}}, а 2+2={{g2}}.",
+        "gaps": [
+            { "id": "g1", "kind": "input", "answers": ["Париж", "Paris"], "options": [], "correct": null },
+            { "id": "g2", "kind": "select", "answers": [],
+              "options": [{ "id": "o1", "text": "4" }, { "id": "o2", "text": "5" }, { "id": "o3", "text": "22" }], "correct": "o1" }
+        ]
+    });
+    let mut essay = q("q10", "essay", "Объясните, как сложить дроби с разными знаменателями", 3.0, vec![]);
+    essay.data = serde_json::json!({ "maxLength": 1000 });
     TestDoc {
         title: "Дроби — демо".into(),
         subject: "Математика".into(),
@@ -241,7 +268,7 @@ fn demo_test() -> TestDoc {
         updated_at: 0,
         settings: serde_json::json!({}),
         questions: vec![
-            q("q1", "single", "Чему равно 1/2 + 1/4?", 1.0, vec![opt("a", "3/4", true), opt("b", "2/6", false), opt("c", "1/6", false)]),
+            q("q1", "single", "Чему равно $\\frac{1}{2}+\\frac{1}{4}$?", 1.0, vec![opt("a", "$\\frac{3}{4}$", true), opt("b", "2/6", false), opt("c", "1/6", false)]),
             q(
                 "q2",
                 "multiple",
@@ -251,6 +278,12 @@ fn demo_test() -> TestDoc {
             ),
             with_image,
             q("q4", "single", "Какая дробь больше?", 1.0, vec![opt("l", "3/4", true), opt("m", "2/3", false)]),
+            short,
+            true_false,
+            matching,
+            ordering,
+            cloze,
+            essay,
         ],
         assets,
     }

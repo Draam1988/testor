@@ -2,10 +2,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AddStudentsResult,
+  Draft,
+  DraftInfo,
   AttemptReport,
   LessonSummary,
   LibraryItem,
+  QuestionHistory,
   QuestionStat,
+  ReviewItem,
   WorkResults,
   Lesson,
   LessonMode,
@@ -25,6 +29,13 @@ export const qrSvg = (text: string) => invoke<string>("qr_svg", { text });
 // Тесты
 export const testOpen = (path: string) => invoke<TestDoc>("test_open", { path });
 export const testSave = (path: string, doc: TestDoc) => invoke<TestDoc>("test_save", { path, doc });
+export const questionHistory = (path: string, doc: TestDoc) => invoke<QuestionHistory[]>("question_history", { path, doc });
+
+// Черновики
+export const draftSave = (draft: Draft) => invoke<void>("draft_save", { draft });
+export const draftLoad = (key: string) => invoke<Draft | null>("draft_load", { key });
+export const draftRemove = (key: string) => invoke<void>("draft_remove", { key });
+export const draftsNew = () => invoke<DraftInfo[]>("drafts_new");
 export const recentList = () => invoke<RecentTest[]>("recent_list");
 export const recentRemove = (path: string) => invoke<void>("recent_remove", { path });
 export const testsDir = () => invoke<string>("tests_dir");
@@ -62,6 +73,9 @@ export const workExtend = (workId: string, minutes: number) => invoke<void>("wor
 export const workNewCode = (workId: string) => invoke<string>("work_new_code", { workId });
 export const workReleaseResults = (workId: string) => invoke<void>("work_release_results", { workId });
 export const workStats = (workId: string) => invoke<QuestionStat[]>("work_stats", { workId });
+export const reviewQueue = (workId: string) => invoke<ReviewItem[]>("review_queue", { workId });
+export const reviewAnswer = (workId: string, participantId: string, questionId: string, score: number | null, comment: string | null) =>
+  invoke<void>("review_answer", { workId, participantId, questionId, score, comment });
 export const attemptDetail = (workId: string, participantId: string) =>
   invoke<AttemptReport>("attempt_detail", { workId, participantId });
 

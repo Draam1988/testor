@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { PublicQuestion, WorkPayload } from "@testor/shared";
+import {
+  answerIsEmpty,
+  passageGapIds,
+  type Answer,
+  type ClozeParts,
+  type MatchingParts,
+  type PublicQuestion,
+  type WorkPayload,
+} from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
 import { Icon } from "./Icon";
+import { MathText } from "./MathText";
+import { QuestionInput } from "./QuestionInput";
 
 /** Как часто повторять отправку неотправленных ответов. */
 const FLUSH_MS = 2000;
@@ -17,7 +27,7 @@ interface Props {
   onFinished: () => void;
 }
 
-type Answers = Record<string, string[]>;
+type Answers = Record<string, Answer>;
 
 // Неотправленные ответы переживают перезагрузку страницы и обрыв связи.
 const pendingKey = (workId: string) => `testor.pending.${workId}`;
@@ -89,10 +99,10 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
     const run = async () => {
       do {
         again.current = false;
-        for (const [qid, ids] of Object.entries(pending.current)) {
-          await workAnswer(token, qid, ids);
+        for (const [qid, ans] of Object.entries(pending.current)) {
+          await workAnswer(token, qid, ans);
           // Пока отправляли, ученик мог снова изменить ответ — тогда он остаётся в очереди.
-          if (pending.current[qid] === ids) delete pending.current[qid];
+          if (pending.current[qid] === ans) delete pending.current[qid];
           savePending(w.workId, pending.current);
           setPendingCount(Object.keys(pending.current).length);
         }
@@ -134,41 +144,58 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
 
   const q = work.questions[index];
   const total = work.questions.length;
-  const answeredCount = work.questions.filter((x) => answers[x.id]?.length).length;
+  const answeredCount = work.questions.filter((x) => !answerIsEmpty(answers[x.id])).length;
 
   const locked = work.lockAnswers;
-  const isCommitted = (qid: string) => locked && !!answers[qid]?.length;
-  /** Что показано выбранным: принятый ответ или (при запрете перевыбора) черновик. */
-  const selected = (qid: string) => (locked && !answers[qid]?.length ? drafts[qid] : answers[qid]) ?? [];
-
-  const send = (qid: string, ids: string[]) => {
-    setAnswers((a) => ({ ...a, [qid]: ids }));
-    pending.current = { ...pending.current, [qid]: ids };
+  const isCommitted = (qid: string) => locked && !answerIsEmpty(answers[qid]);
+  /** Что показано: принятый ответ или (при запрете перевыбора) черновик. */
+  const shown = (qid: string) => (locked && answerIsEmpty(answers[qid]) ? drafts[qid] : answers[qid]);
+  /** Ответ в очередь. Текст (`now = false`) уходит периодической отправкой, а не на каждую букву. */
+  const send = (qid: string, answer: Answer, now = true) => {
+    setAnswers((a) => ({ ...a, [qid]: answer }));
+    pending.current = { ...pending.current, [qid]: answer };
     savePending(work.workId, pending.current);
     setPendingCount(Object.keys(pending.current).length);
-    flush();
+    if (now) flush();
   };
 
-  const choose = (question: PublicQuestion, optionId: string) => {
-    if (isCommitted(question.id)) return;
-    const current = selected(question.id);
-    const next =
-      question.type === "single"
-        ? [optionId]
-        : current.includes(optionId)
-          ? current.filter((id) => id !== optionId)
-          : [...current, optionId];
-    if (locked) setDrafts({ ...drafts, [question.id]: next });
-    else send(question.id, next);
+  /** Ввод ответа: черновик (запрет перевыбора) или сразу в очередь. */
+  const change = (qid: string, answer: Answer, now = true) => {
+    if (isCommitted(qid)) return;
+    if (locked) setDrafts({ ...drafts, [qid]: answer });
+    else send(qid, answer, now);
+  };
+
+  /** «Ответить» доступна, когда ответ полный: у соответствия выбраны все строки. */
+  const canCommit = (question: PublicQuestion) => {
+    const draft = drafts[question.id];
+    if (answerIsEmpty(draft)) return false;
+    if (question.type === "matching") {
+      const left = (question.data as unknown as MatchingParts).left;
+      const map = (draft ?? {}) as Record<string, string>;
+      return left.every((l) => !!map[l.id]);
+    }
+    if (question.type === "cloze") {
+      const map = (draft ?? {}) as Record<string, string>;
+      const ids = passageGapIds((question.data as unknown as ClozeParts).passage);
+      return ids.every((id) => !!map[id]?.trim());
+    }
+    return true;
+  };
+
+  /** Переход между вопросами: неотправленный текст уходит сразу. */
+  const go = (i: number) => {
+    flush();
+    setIndex(i);
   };
 
   /** «Ответить» (запрет перевыбора): закрепить черновик и перейти к следующему неотвеченному. */
   const commit = () => {
-    const ids = drafts[q.id];
-    if (!ids?.length) return;
-    send(q.id, ids);
-    const nextOpen = work.questions.findIndex((x, i) => i > index && !answers[x.id]?.length);
-    if (nextOpen >= 0) setIndex(nextOpen);
+    const draft = drafts[q.id];
+    if (!canCommit(q)) return;
+    send(q.id, draft);
+    const nextOpen = work.questions.findIndex((x, i) => i > index && answerIsEmpty(answers[x.id]));
+    if (nextOpen >= 0) go(nextOpen);
   };
 
   const submit = async () => {
@@ -189,7 +216,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
 
   const image = (id: string | null) => (id ? <img class="q-img" src={assetUrl(work.workId, id)} alt="" loading="lazy" /> : null);
 
-  const unanswered = work.questions.map((x, i) => (answers[x.id]?.length ? 0 : i + 1)).filter(Boolean);
+  const unanswered = work.questions.map((x, i) => (!answerIsEmpty(answers[x.id]) ? 0 : i + 1)).filter(Boolean);
   const isLast = index === total - 1;
 
   return (
@@ -209,9 +236,9 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
           {work.questions.map((x, i) => (
             <button
               key={x.id}
-              class={i === index ? "cur" : answers[x.id]?.length ? "done" : ""}
-              onClick={() => setIndex(i)}
-              aria-label={`Вопрос ${i + 1}${answers[x.id]?.length ? ", отвечен" : ""}`}
+              class={i === index ? "cur" : !answerIsEmpty(answers[x.id]) ? "done" : ""}
+              onClick={() => go(i)}
+              aria-label={`Вопрос ${i + 1}${!answerIsEmpty(answers[x.id]) ? ", отвечен" : ""}`}
             >
               {i + 1}
             </button>
@@ -223,33 +250,21 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         <div class="kicker">
           Вопрос {index + 1} из {total}
         </div>
-        {q.text && <h2>{q.text}</h2>}
+        {q.text && (
+          <h2>
+            <MathText text={q.text} />
+          </h2>
+        )}
         {image(q.imageId)}
-        <div class="note">{q.type === "single" ? "Выберите один ответ" : "Выберите все верные ответы"}</div>
-        <div class="options">
-          {q.options.map((o, i) => {
-            const on = selected(q.id).includes(o.id);
-            return (
-              <button
-                key={o.id}
-                class={`opt${on ? " on" : ""}${isCommitted(q.id) ? " locked" : ""}`}
-                aria-disabled={isCommitted(q.id)}
-                role={q.type === "single" ? "radio" : "checkbox"}
-                aria-checked={on}
-                onClick={() => choose(q, o.id)}
-              >
-                <span class={q.type === "single" ? "mark radio" : "mark"}>
-                  {on && (q.type === "single" ? <span class="dot" /> : <Icon name="check" size={13} stroke={2.2} />)}
-                </span>
-                <span class="opt-body">
-                  {o.text}
-                  {image(o.imageId)}
-                </span>
-                <span class="opt-letter">{LETTERS[i] ?? ""}</span>
-              </button>
-            );
-          })}
-        </div>
+        <div class="note">{HINT[q.type]}</div>
+        <QuestionInput
+          q={q}
+          workId={work.workId}
+          value={shown(q.id)}
+          locked={isCommitted(q.id)}
+          onChange={(answer, now) => change(q.id, answer, now)}
+          onBlur={() => !locked && flush()}
+        />
       </div>
 
       {isCommitted(q.id) && (
@@ -271,11 +286,11 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
           )}
         </div>
         <div class="nav-row">
-          <button class="btn btn-secondary" disabled={index === 0} onClick={() => setIndex(index - 1)}>
+          <button class="btn btn-secondary" disabled={index === 0} onClick={() => go(index - 1)}>
             <Icon name="back" size={18} /> Назад
           </button>
           {locked && !isCommitted(q.id) ? (
-            <button class="btn btn-primary" disabled={!drafts[q.id]?.length} onClick={commit}>
+            <button class="btn btn-primary" disabled={!canCommit(q)} onClick={commit}>
               Ответить <Icon name="check" size={18} />
             </button>
           ) : isLast ? (
@@ -283,7 +298,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
               Сдать работу
             </button>
           ) : (
-            <button class="btn btn-primary" onClick={() => setIndex(index + 1)}>
+            <button class="btn btn-primary" onClick={() => go(index + 1)}>
               Далее <Icon name="arrow" size={18} />
             </button>
           )}
@@ -336,8 +351,16 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   );
 }
 
-/** Буквы вариантов ответа. */
-const LETTERS = "АБВГДЕЖЗИКЛМН";
+const HINT: Record<PublicQuestion["type"], string> = {
+  cloze: "Заполните пропуски",
+  essay: "Напишите развёрнутый ответ",
+  matching: "Сопоставьте: для каждой строки выберите букву",
+  ordering: "Расставьте по порядку кнопками ↑ ↓",
+  single: "Выберите один ответ",
+  truefalse: "Выберите один ответ",
+  multiple: "Выберите все верные ответы",
+  short: "Введите ответ",
+};
 
 /** Обратный отсчёт по времени программы учителя. */
 function Timer({ deadlineAt, clockOffset }: { deadlineAt: number | null; clockOffset: number }) {

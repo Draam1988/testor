@@ -43,7 +43,7 @@ pub struct TestDoc {
 #[serde(rename_all = "camelCase")]
 pub struct Question {
     pub id: String,
-    /// "single" | "multiple"; новые типы добавляются без смены схемы.
+    /// "single" | "multiple" | "truefalse" | "short"; новые типы — без смены схемы.
     #[serde(rename = "type")]
     pub kind: String,
     pub text: String,
@@ -99,6 +99,24 @@ CREATE TABLE options (
 CREATE TABLE assets (id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL);
 ";
 
+/// Картинки в настройках типа: любые строковые поля, имя которых оканчивается на `imageId`.
+fn collect_image_ids(v: &serde_json::Value, out: &mut HashSet<String>) {
+    match v {
+        serde_json::Value::Object(map) => {
+            for (k, x) in map {
+                match x {
+                    serde_json::Value::String(id) if k.ends_with("imageId") || k.ends_with("ImageId") => {
+                        out.insert(id.clone());
+                    }
+                    _ => collect_image_ids(x, out),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|x| collect_image_ids(x, out)),
+        _ => {}
+    }
+}
+
 /// Сохраняет тест. Пишет во временный файл рядом и атомарно переименовывает,
 /// чтобы сбой посреди записи не испортил существующий файл.
 pub fn save(path: &Path, doc: &TestDoc, now: u64) -> AppResult<TestDoc> {
@@ -108,16 +126,13 @@ pub fn save(path: &Path, doc: &TestDoc, now: u64) -> AppResult<TestDoc> {
     }
     doc.updated_at = now;
 
-    let used: HashSet<&str> = doc
-        .questions
-        .iter()
-        .flat_map(|q| {
-            std::iter::once(q.image_id.as_deref())
-                .chain(q.options.iter().map(|o| o.image_id.as_deref()))
-        })
-        .flatten()
-        .collect();
-    doc.assets.retain(|id, _| used.contains(id.as_str()));
+    let mut used: HashSet<String> = HashSet::new();
+    for q in &doc.questions {
+        used.extend(q.image_id.clone());
+        used.extend(q.options.iter().filter_map(|o| o.image_id.clone()));
+        collect_image_ids(&q.data, &mut used);
+    }
+    doc.assets.retain(|id, _| used.contains(id));
 
     let tmp = tmp_path(path);
     let _ = std::fs::remove_file(&tmp);
@@ -439,5 +454,16 @@ mod tests {
         assert_eq!(load(&other_db).unwrap_err().0, "Это не файл теста Тестора");
 
         assert_eq!(load(&dir.path().join("missing.test")).unwrap_err().0, "Файл не найден");
+    }
+
+    #[test]
+    fn images_inside_data_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.test");
+        let mut doc = sample();
+        doc.questions[0].data = serde_json::json!({ "pairs": [{ "id": "p1", "left": "", "leftImageId": "img2", "right": "x" }] });
+        doc.assets.insert("img2".into(), Asset { mime: "image/png".into(), data: "AAAA".into() });
+        save(&path, &doc, 1).unwrap();
+        assert!(load(&path).unwrap().assets.contains_key("img2"));
     }
 }

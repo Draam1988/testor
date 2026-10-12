@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { formatScore, type AttemptReport } from "@testor/shared";
-import { attemptDetail } from "../api";
+import { formatScore, reviewLines, type AttemptReport } from "@testor/shared";
+import { attemptDetail, reviewAnswer } from "../api";
 import { useAssetUrl } from "../serverUrl";
 import { count, POINTS } from "../text";
 import { Icon } from "./Icon";
+import { MathText } from "./MathText";
 
 const STATUS: Record<AttemptReport["status"], string> = {
   in_progress: "ещё отвечает",
@@ -25,10 +26,13 @@ export function AttemptDetail({
   const [error, setError] = useState<string | null>(null);
   const assetUrl = useAssetUrl();
 
-  useEffect(() => {
+  const load = () =>
     attemptDetail(workId, participantId)
       .then(setReport)
       .catch((e) => setError(String(e)));
+
+  useEffect(() => {
+    load();
   }, [workId, participantId]);
 
   useEffect(() => {
@@ -75,8 +79,33 @@ export function AttemptDetail({
                     {!q.answered && " · без ответа"}
                   </span>
                 </div>
-                {q.text && <div className="panel-q-text">{q.text}</div>}
+                {q.text && <div className="panel-q-text"><MathText text={q.text} /></div>}
                 {q.imageId && assetUrl && <img className="panel-img" src={assetUrl(report.workId, q.imageId)} alt="" />}
+                {q.type === "essay" && q.answered && report.status !== "in_progress" && (
+                  <EssayMark
+                    key={`${q.id}-${q.review?.score ?? "none"}`}
+                    max={q.points}
+                    score={q.review?.score ?? null}
+                    comment={q.review?.comment ?? ""}
+                    onSave={async (score, comment) => {
+                      try {
+                        await reviewAnswer(workId, participantId, q.id, score, comment || null);
+                        await load();
+                      } catch (e) {
+                        setError(String(e));
+                      }
+                    }}
+                  />
+                )}
+                {reviewLines(q).map((line, i) => (
+                  <div key={i} className={`panel-opt ${line.state === "right" ? "ok-text" : line.state === "wrong" ? "bad-text" : "muted"}`}>
+                    <span className={line.note?.startsWith("ваш") || line.state === "wrong" ? "ring filled" : "ring"} />
+                    <span>
+                      <MathText text={line.text} />
+                    </span>
+                    {line.note && <span className="panel-note">{line.note}</span>}
+                  </div>
+                ))}
                 {q.options.map((o) => {
                   const cls = o.correct ? "ok-text" : o.chosen ? "bad-text" : "muted";
                   const note = o.chosen && o.correct ? "выбран · верный" : o.correct ? "верный" : o.chosen ? "выбран" : "";
@@ -84,7 +113,7 @@ export function AttemptDetail({
                     <div key={o.id} className={`panel-opt ${cls}`}>
                       <span className={o.chosen ? "ring filled" : "ring"} />
                       <span>
-                        {o.text}
+                        <MathText text={o.text} />
                         {o.imageId && assetUrl && <img className="panel-img small" src={assetUrl(report.workId, o.imageId)} alt="" />}
                       </span>
                       {note && <span className="panel-note">{note}</span>}
@@ -97,5 +126,40 @@ export function AttemptDetail({
         )}
       </aside>
     </>
+  );
+}
+
+/** Оценка развёрнутого ответа на месте: балл и комментарий. */
+function EssayMark({
+  max,
+  score,
+  comment,
+  onSave,
+}: {
+  max: number;
+  score: number | null;
+  comment: string;
+  onSave: (score: number | null, comment: string) => void;
+}) {
+  const [value, setValue] = useState(score === null ? "" : String(score).replace(".", ","));
+  const [text, setText] = useState(comment);
+  const n = value.trim() === "" ? null : Number(value.replace(",", "."));
+  const ok = n !== null && Number.isFinite(n) && n >= 0 && n <= max && Math.abs(n * 2 - Math.round(n * 2)) < 1e-9;
+  return (
+    <div className="essay-mark">
+      <label className="meta-field">
+        <span className="label">Балл из {formatScore(max)}</span>
+        <input className="input short num" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} />
+      </label>
+      <input className="input" placeholder="Комментарий" value={text} onChange={(e) => setText(e.target.value)} />
+      <button className="btn btn-secondary" disabled={!ok} onClick={() => onSave(n, text.trim())}>
+        Сохранить
+      </button>
+      {score !== null && (
+        <button className="btn btn-ghost" onClick={() => onSave(null, "")}>
+          Снять
+        </button>
+      )}
+    </div>
   );
 }

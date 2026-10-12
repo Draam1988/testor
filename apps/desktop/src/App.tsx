@@ -16,6 +16,8 @@ interface EditorState {
   doc: TestDoc;
   path: string | null;
   key: number;
+  /** Ключ черновика ещё не сохранённого теста ("new:…"). */
+  draftKey?: string;
 }
 
 export function App() {
@@ -86,6 +88,7 @@ export function App() {
         key={editor.key}
         initialDoc={editor.doc}
         initialPath={editor.path}
+        initialDraftKey={editor.draftKey}
         onClose={() => setEditor(null)}
         onDistributed={() => {
           setEditor(null);
@@ -109,6 +112,7 @@ export function App() {
           <Home
             onNew={() => setEditor({ doc: newTest(), path: null, key: Date.now() })}
             onOpen={(doc, path) => setEditor({ doc, path, key: Date.now() })}
+            onOpenDraft={(doc, draftKey) => setEditor({ doc, path: null, key: Date.now(), draftKey })}
             onDistributed={() => setSection("lesson")}
           />
         )}

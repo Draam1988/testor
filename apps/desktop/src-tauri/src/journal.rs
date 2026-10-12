@@ -85,6 +85,10 @@ ALTER TABLE lessons ADD COLUMN join_code TEXT NOT NULL DEFAULT '';
 ALTER TABLE works ADD COLUMN assignees TEXT;
 ", "
 ALTER TABLE works ADD COLUMN join_code TEXT NOT NULL DEFAULT '';
+", "
+ALTER TABLE answers ADD COLUMN manual_score REAL;
+ALTER TABLE answers ADD COLUMN comment TEXT;
+ALTER TABLE answers ADD COLUMN reviewed_at INTEGER;
 "];
 
 pub struct Journal {
@@ -414,6 +418,20 @@ mod tests {
         // Новые таблицы работают.
         let lesson = j.start_lesson(crate::lessons::LessonMode::Named, Some("c1"), 2).unwrap();
         assert_eq!(lesson.class_name.as_deref(), Some("5А"));
+    }
+
+    #[test]
+    fn answers_table_gets_review_columns() {
+        let j = Journal::in_memory().unwrap();
+        let n: i64 = j
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('answers') WHERE name IN ('manual_score', 'comment', 'reviewed_at')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 3);
     }
 
     #[test]

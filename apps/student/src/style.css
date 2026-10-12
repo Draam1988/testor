@@ -155,6 +155,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .opt-body { flex: 1; min-width: 0; font-family: var(--font-heading); font-size: 24px; font-weight: 600; line-height: 1.2; font-variant-numeric: lining-nums tabular-nums; overflow-wrap: anywhere; }
 .opt-body .q-img { margin-top: 6px; }
 .opt-letter { margin-left: auto; font-size: 11px; letter-spacing: 0.12em; color: var(--n500); flex: none; }
+.short-input { width: 100%; height: 58px; padding: 0 16px; border-radius: 4px; border: 1px solid var(--divider); background: transparent; font-family: var(--font-heading); font-size: 24px; font-weight: 600; font-variant-numeric: lining-nums tabular-nums; color: var(--text); }
+.short-input:focus { outline: none; border-color: var(--accent); background: var(--accent-a07); }
+.short-input.locked { color: var(--n600); }
 
 .work-foot { position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column; gap: 12px; padding: 16px 24px calc(20px + env(safe-area-inset-bottom)); border-top: 1px solid var(--divider); background: var(--bg); }
 .sync { display: flex; justify-content: center; align-items: center; gap: 6px; font-size: 12px; font-style: italic; color: var(--n600); text-align: center; }
@@ -217,3 +220,43 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .opt.locked { cursor: default; }
 .opt.locked:not(.on) { opacity: 0.55; }
 .locked-note { display: flex; justify-content: center; align-items: center; gap: 6px; padding: 0 24px 12px; color: var(--ok); }
+
+.math svg { display: inline-block; vertical-align: middle; max-width: 100%; }
+.math { white-space: nowrap; }
+.math svg { font-size: 1.15em; }
+
+/* ── Соответствие и порядок ───────────────────────────────────── */
+.matching { display: flex; flex-direction: column; gap: 14px; }
+.match-rights { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--divider); border-radius: 4px; }
+.match-right { display: flex; gap: 12px; align-items: baseline; font-family: var(--font-heading); font-size: 22px; font-weight: 600; line-height: 1.2; }
+.match-right.used { color: var(--n500); }
+.match-letter { flex: none; width: 22px; font-size: 13px; letter-spacing: 0.1em; color: var(--n600); font-family: var(--font-body); }
+.match-text { min-width: 0; overflow-wrap: anywhere; }
+.match-row { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--divider); }
+.match-left { display: flex; gap: 12px; align-items: baseline; font-family: var(--font-heading); font-size: 24px; font-weight: 600; line-height: 1.2; }
+.match-num { flex: none; width: 22px; font-size: 14px; color: var(--n600); font-family: var(--font-body); }
+.match-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.match-pick { width: 44px; height: 44px; border-radius: 4px; border: 1px solid var(--divider); background: transparent; font-family: var(--font-heading); font-size: 20px; font-weight: 600; color: var(--text); }
+.match-pick.on { border-color: var(--accent); background: var(--accent-a07); color: var(--accent-700); }
+.match-pick.busy { color: var(--n500); }
+.ordering { display: flex; flex-direction: column; gap: 8px; }
+.order-item { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 6px 8px 6px 14px; border: 1px solid var(--divider); border-radius: 4px; }
+.order-num { flex: none; width: 20px; font-size: 14px; color: var(--n600); }
+.order-text { flex: 1; min-width: 0; font-family: var(--font-heading); font-size: 24px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.order-btns { display: flex; gap: 6px; flex: none; }
+.order-btn { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--divider); border-radius: 4px; background: transparent; color: var(--text); }
+.order-btn:disabled { opacity: 0.35; }
+.order-save { margin-top: 6px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* ── Пропуски в тексте ────────────────────────────────────────── */
+.cloze { font-family: var(--font-heading); font-size: 24px; font-weight: 600; line-height: 2.1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gap-input, .gap-select { font-family: var(--font-heading); font-size: 20px; font-weight: 600; height: 40px; padding: 0 8px; margin: 0 4px; border: 0; border-bottom: 1.5px solid var(--n500); border-radius: 0; background: var(--accent-a07); color: var(--text); vertical-align: baseline; max-width: 100%; }
+.gap-input:focus, .gap-select:focus { outline: none; border-bottom-color: var(--accent); }
+.gap-input.locked, .gap-select.locked { color: var(--n600); }
+
+/* ── Развёрнутый ответ ────────────────────────────────────────── */
+.essay-input { width: 100%; min-height: 160px; padding: 12px 14px; border-radius: 4px; border: 1px solid var(--divider); background: transparent; font-family: var(--font-body); font-size: 17px; line-height: 1.45; color: var(--text); resize: vertical; }
+.essay-input:focus { outline: none; border-color: var(--accent); background: var(--accent-a07); }
+.essay-input.locked { color: var(--n600); }
+.essay-count { margin-top: 4px; text-align: right; font-size: 12px; color: var(--n500); }

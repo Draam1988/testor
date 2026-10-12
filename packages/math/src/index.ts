@@ -1,0 +1,41 @@
+// Показ формул: LaTeX → SVG (MathJax). Контуры вместо шрифтов — одинаково везде, без интернета,
+// и годится для рисования на canvas (разбор картинкой) и печати.
+import { mathjax } from "mathjax-full/js/mathjax.js";
+import { TeX } from "mathjax-full/js/input/tex.js";
+import { SVG } from "mathjax-full/js/output/svg.js";
+import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
+import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
+import "mathjax-full/js/input/tex/base/BaseConfiguration.js";
+import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
+import "mathjax-full/js/input/tex/noundefined/NoUndefinedConfiguration.js";
+import { splitMath } from "@testor/shared";
+
+const adaptor = liteAdaptor();
+RegisterHTMLHandler(adaptor);
+const doc = mathjax.document("", {
+  InputJax: new TeX({ packages: ["base", "ams", "noundefined"] }),
+  // fontCache: "none" — каждый SVG самодостаточен (нужно для canvas и копирования в печать).
+  OutputJax: new SVG({ fontCache: "none" }),
+});
+
+const cache = new Map<string, string>();
+
+/** SVG формулы; размеры — в ex, цвет — currentColor (наследует цвет текста). */
+export function latexToSvg(latex: string): string {
+  let svg = cache.get(latex);
+  if (!svg) {
+    const node = doc.convert(latex, { display: false });
+    svg = adaptor.innerHTML(node); // node — <mjx-container>, внутри — <svg>
+    cache.set(latex, svg);
+  }
+  return svg;
+}
+
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Текст с формулами → HTML: текст экранирован, формулы — <span class="math"><svg…></span>. */
+export function mathTextToHtml(text: string): string {
+  return splitMath(text)
+    .map((p) => (p.kind === "text" ? escapeHtml(p.value) : `<span class="math">${latexToSvg(p.value)}</span>`))
+    .join("");
+}

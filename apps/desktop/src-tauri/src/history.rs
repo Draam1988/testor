@@ -4,6 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::journal::{sort_key, Journal};
 use crate::lessons::{Lesson, LessonMode};
 use crate::reports::attempt_report;
+use crate::test_file::TestDoc;
 use crate::works::{percent, AttemptStatus, Work};
 use serde::Serialize;
 use std::path::Path;
@@ -16,6 +17,8 @@ pub struct WorkSummary {
     pub participants: u32,
     /// Сколько сдали или были закрыты по времени.
     pub finished: u32,
+    /// Сколько работ ждут проверки развёрнутых ответов.
+    pub pending: u32,
     pub avg_percent: Option<f64>,
 }
 
@@ -43,6 +46,7 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
                     Ok(WorkSummary {
                         participants: progress.len() as u32,
                         finished: progress.iter().filter(|p| p.status != AttemptStatus::InProgress).count() as u32,
+                        pending: progress.iter().filter(|p| p.pending_review).count() as u32,
                         avg_percent: avg,
                         work,
                     })
@@ -63,6 +67,8 @@ pub struct ResultRow {
     pub score: Option<f64>,
     pub percent: Option<f64>,
     pub grade: Option<u8>,
+    /// Есть развёрнутые ответы, которые ещё не оценены.
+    pub pending_review: bool,
     /// Баллы за каждый вопрос в порядке исходного теста.
     pub per_question: Vec<f64>,
 }
@@ -99,6 +105,7 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
             score: finished.then_some(report.score),
             percent: finished.then_some(report.percent),
             grade: finished.then_some(report.grade),
+            pending_review: finished && report.pending_review,
             per_question: doc
                 .questions
                 .iter()
@@ -135,6 +142,14 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
 // ── Очистка журнала ─────────────────────────────────────────────────────────
 
 impl Journal {
+    /// Работы, запущенные из файла: (id работы, путь файла).
+    pub fn work_ids_by_source(&self) -> AppResult<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT id, source_path FROM works WHERE source_path IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Удалить работу со всеми попытками и ответами. Идущую работу удалить нельзя.
     pub fn delete_work(&self, work_id: &str) -> AppResult<()> {
         if self.work(work_id)?.is_some_and(|w| w.ended_at.is_none()) {
@@ -202,6 +217,79 @@ const STATUS_TEXT: [(AttemptStatus, &str); 3] = [
     (AttemptStatus::Closed, "время вышло"),
 ];
 
+/// Подсказка по вопросу теста из журнала прошлых работ.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionHistory {
+    pub question_id: String,
+    /// В скольких работах был этот вопрос.
+    pub works: u32,
+    /// Сколько учеников ответили и сколько — верно (по всем работам).
+    pub answered: u32,
+    pub correct: u32,
+    pub last_at: u64,
+    pub last_class: Option<String>,
+    /// Вопрос в файле отличается от того, что был в последней работе.
+    pub changed: bool,
+}
+
+/// По прошлым работам с этим файлом теста (путь сравнивается в каноническом виде).
+pub fn question_history(journal: &Journal, path: &str, current: &TestDoc) -> AppResult<Vec<QuestionHistory>> {
+    let wanted = crate::library::canonical(Path::new(path));
+    let mut works: Vec<Work> = journal
+        .work_ids_by_source()?
+        .into_iter()
+        .filter(|(_, src)| crate::library::canonical(Path::new(src)) == wanted)
+        .filter_map(|(id, _)| journal.work(&id).ok().flatten())
+        .collect();
+    works.sort_by_key(|w| w.started_at);
+    let Some(last) = works.last().cloned() else { return Ok(Vec::new()) };
+    let last_doc = journal.work_doc(&last.id)?;
+    let last_class = journal.lesson(&last.lesson_id)?.and_then(|l| l.class_name);
+
+    let mut list: Vec<QuestionHistory> = Vec::new();
+    for work in &works {
+        for stat in crate::reports::question_stats(journal, work)? {
+            if stat.answered == 0 {
+                continue;
+            }
+            match list.iter_mut().find(|h| h.question_id == stat.id) {
+                Some(h) => {
+                    h.works += 1;
+                    h.answered += stat.answered;
+                    h.correct += stat.correct;
+                }
+                None => list.push(QuestionHistory {
+                    question_id: stat.id,
+                    works: 1,
+                    answered: stat.answered,
+                    correct: stat.correct,
+                    last_at: last.started_at,
+                    last_class: last_class.clone(),
+                    changed: false,
+                }),
+            }
+        }
+    }
+    // Изменён ли вопрос с последней работы: сравнение без учёта баллов.
+    for h in &mut list {
+        let was = last_doc.questions.iter().find(|q| q.id == h.question_id);
+        let now = current.questions.iter().find(|q| q.id == h.question_id);
+        h.changed = match (was, now) {
+            (Some(a), Some(b)) => {
+                let (mut a, mut b) = (a.clone(), b.clone());
+                a.points = 0.0;
+                b.points = 0.0;
+                a != b
+            }
+            _ => false,
+        };
+    }
+    // Вопросов, которых больше нет в файле, показывать некуда.
+    list.retain(|h| current.questions.iter().any(|q| q.id == h.question_id));
+    Ok(list)
+}
+
 fn status_text(s: AttemptStatus) -> &'static str {
     STATUS_TEXT.iter().find(|(x, _)| *x == s).map_or("", |(_, t)| t)
 }
@@ -232,6 +320,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     let head_c = head.clone().set_align(FormatAlign::Center);
     let int = Format::new().set_num_format("0");
     let dec = Format::new().set_num_format("0.##");
+    let dec_italic = Format::new().set_num_format("0.##").set_italic();
     let center = Format::new().set_align(FormatAlign::Center);
     let muted = Format::new().set_font_color(Color::RGB(0x9b9797)).set_italic();
     let warn = Format::new().set_font_color(Color::RGB(0x9a6d1f));
@@ -261,14 +350,16 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     for (i, x) in r.rows.iter().enumerate() {
         ws.write_number_with_format(row, 0, (i + 1) as f64, &int)?;
         ws.write_string(row, 1, &x.name)?;
-        let st = status_text(x.status);
+        let st = if x.pending_review { "не проверено" } else { status_text(x.status) };
         match x.status {
+            _ if x.pending_review => ws.write_string_with_format(row, 2, st, &warn)?,
             AttemptStatus::Closed => ws.write_string_with_format(row, 2, st, &warn)?,
             AttemptStatus::InProgress => ws.write_string_with_format(row, 2, st, &muted)?,
             AttemptStatus::Submitted => ws.write_string(row, 2, st)?,
         };
         if let Some(score) = x.score {
-            ws.write_number_with_format(row, 3, score, &dec)?;
+            // Пока не проверено — балл предварительный: курсивом.
+            ws.write_number_with_format(row, 3, score, if x.pending_review { &dec_italic } else { &dec })?;
         }
         if let Some(p) = x.percent {
             ws.write_number_with_format(row, 4, p.round(), &int)?;
@@ -332,7 +423,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     Ok(())
 }
 
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     if v.fract() == 0.0 {
         format!("{}", v as i64)
     } else {
@@ -367,8 +458,8 @@ mod tests {
         let w = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 10).unwrap();
 
         let a = j.open_attempt(&w, &petrova, 11).unwrap();
-        j.save_answer(&w, &a, "q1", &["a".into()], 12).unwrap();
-        j.save_answer(&w, &a, "q2", &["d".into(), "f".into()], 12).unwrap();
+        j.save_answer(&w, &a, "q1", &crate::works::tests::pick(&["a"]), 12).unwrap();
+        j.save_answer(&w, &a, "q2", &crate::works::tests::pick(&["d", "f"]), 12).unwrap();
         j.submit_attempt(&w, &a, 13).unwrap();
         j.open_attempt(&w, &ivanov, 11).unwrap(); // открыл и не сдал
         j.end_work(&w.id, 20).unwrap();
@@ -419,7 +510,7 @@ mod tests {
             .participant;
         let w = j.start_work(&old.id, &sample_doc(), None, &WorkSettings::default(), None, 1_100).unwrap();
         let a = j.open_attempt(&w, &p.id, 1_200).unwrap();
-        j.save_answer(&w, &a, "q1", &["a".into()], 1_300).unwrap();
+        j.save_answer(&w, &a, "q1", &crate::works::tests::pick(&["a"]), 1_300).unwrap();
         j.end_work(&w.id, 1_400).unwrap();
         j.end_lesson(&old.id, 1_500).unwrap();
         // Новый, идущий урок с идущей работой.
@@ -442,5 +533,44 @@ mod tests {
     fn number_format() {
         assert_eq!(num(2.0), "2");
         assert_eq!(num(1.5), "1,5");
+    }
+
+    #[test]
+    fn question_history_sums_works_and_marks_changed() {
+        use crate::works::tests::{pick, sample_doc};
+        use crate::works::WorkSettings;
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let mut doc = sample_doc();
+        for n in 0..2u64 {
+            let p = j
+                .join_lesson(
+                    &crate::lessons::JoinRequest {
+                        lesson_id: l.id.clone(),
+                        student_id: None,
+                        name: Some(format!("Ученик {n}")),
+                        code: Some(l.join_code.clone()),
+                    },
+                    2,
+                )
+                .unwrap()
+                .participant;
+            let w = j
+                .start_work(&l.id, &doc, Some("/tests/a.test"), &WorkSettings::default(), None, 10 + n)
+                .unwrap();
+            let a = j.open_attempt(&w, &p.id, 11).unwrap();
+            // Первая работа: q1 верно; вторая: q1 неверно.
+            j.save_answer(&w, &a, "q1", &pick(if n == 0 { &["a"] } else { &["b"] }), 12).unwrap();
+            j.submit_attempt(&w, &a, 13).unwrap();
+            j.end_work(&w.id, 14).unwrap();
+        }
+        let h = question_history(&j, "/tests/a.test", &doc).unwrap();
+        let q1 = h.iter().find(|x| x.question_id == "q1").unwrap();
+        assert_eq!((q1.works, q1.answered, q1.correct, q1.changed), (2, 2, 1, false));
+        assert!(question_history(&j, "/tests/other.test", &doc).unwrap().is_empty());
+
+        doc.questions[0].text = "Другой текст".into();
+        let h = question_history(&j, "/tests/a.test", &doc).unwrap();
+        assert!(h.iter().find(|x| x.question_id == "q1").unwrap().changed);
     }
 }

@@ -33,14 +33,190 @@ export interface DeviceConnected {
 
 // ── Тест (содержимое файла .test) ─────────────────────────────────────────
 
-/** Тип вопроса. Этап 1: один или несколько правильных вариантов. */
-export type QuestionType = "single" | "multiple";
+/** Тип вопроса. */
+export type QuestionType = "single" | "multiple" | "truefalse" | "short" | "matching" | "ordering" | "cloze" | "essay";
+
+/** Подписи типов в выпадающем списке — в этом порядке. */
+export const QUESTION_TYPES: { type: QuestionType; label: string }[] = [
+  { type: "single", label: "Один ответ" },
+  { type: "multiple", label: "Несколько ответов" },
+  { type: "truefalse", label: "Верно / неверно" },
+  { type: "short", label: "Краткий ответ" },
+  { type: "matching", label: "Соответствие" },
+  { type: "ordering", label: "Порядок" },
+  { type: "cloze", label: "Пропуски в тексте" },
+  { type: "essay", label: "Развёрнутый ответ" },
+];
+
+/** Настройки «краткого ответа» (Question.data). */
+export interface ShortAnswerData {
+  /** Верные записи: «0,5», «1/2», «половина». */
+  answers: string[];
+  /** Ответ обязан быть числом. */
+  numeric: boolean;
+  /** Допуск для числа; null — без допуска. */
+  tolerance: number | null;
+}
+
+export function shortData(q: { data: Record<string, unknown> }): ShortAnswerData {
+  const d = q.data;
+  return {
+    answers: Array.isArray(d.answers) ? d.answers.map(String) : [],
+    numeric: d.numeric === true,
+    tolerance: typeof d.tolerance === "number" ? d.tolerance : null,
+  };
+}
+
+export interface PartItem {
+  id: string;
+  text: string;
+  imageId: string | null;
+}
+export interface MatchingPair {
+  id: string;
+  left: string;
+  leftImageId: string | null;
+  right: string;
+  rightImageId: string | null;
+}
+/** Настройки «соответствия» (Question.data): правый у пары имеет id пары, лишние — свои. */
+export interface MatchingData {
+  pairs: MatchingPair[];
+  extras: PartItem[];
+}
+/** Настройки «порядка»: элементы в правильном порядке. */
+export interface OrderingData {
+  items: PartItem[];
+}
+/** Что видит телефон (правые и элементы — перемешаны). */
+export interface MatchingParts {
+  left: PartItem[];
+  right: PartItem[];
+}
+export interface OrderingParts {
+  items: PartItem[];
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const imgId = (v: unknown) => (typeof v === "string" && v ? v : null);
+const partItem = (v: unknown): PartItem => {
+  const o = (v ?? {}) as Record<string, unknown>;
+  return { id: str(o.id), text: str(o.text), imageId: imgId(o.imageId) };
+};
+
+export function matchingData(q: { data: Record<string, unknown> }): MatchingData {
+  const pairs = Array.isArray(q.data.pairs) ? q.data.pairs : [];
+  const extras = Array.isArray(q.data.extras) ? q.data.extras : [];
+  return {
+    pairs: pairs.map((p) => {
+      const o = (p ?? {}) as Record<string, unknown>;
+      return {
+        id: str(o.id),
+        left: str(o.left),
+        leftImageId: imgId(o.leftImageId),
+        right: str(o.right),
+        rightImageId: imgId(o.rightImageId),
+      };
+    }),
+    extras: extras.map(partItem),
+  };
+}
+
+export function orderingData(q: { data: Record<string, unknown> }): OrderingData {
+  return { items: Array.isArray(q.data.items) ? q.data.items.map(partItem) : [] };
+}
+
+/** Пропуск в тексте: ввод (верные записи) или выбор из списка. */
+export interface ClozeGap {
+  id: string;
+  kind: "input" | "select";
+  answers: string[];
+  options: PartItem[];
+  /** id верного варианта у пропуска с выбором. */
+  correct: string | null;
+}
+/** Настройки «пропусков»: passage с метками {{id}} и настройки каждого пропуска. */
+export interface ClozeData {
+  passage: string;
+  gaps: ClozeGap[];
+}
+/** Настройки «развёрнутого ответа». */
+export interface EssayData {
+  maxLength: number;
+}
+export function essayData(q: { data: Record<string, unknown> }): EssayData {
+  const n = typeof q.data.maxLength === "number" ? q.data.maxLength : 2000;
+  return { maxLength: Math.min(5000, Math.max(1, Math.round(n))) };
+}
+
+/** Что видит телефон: без верных ответов. */
+export interface ClozeParts {
+  passage: string;
+  gaps: { id: string; kind: "input" | "select"; options: PartItem[] }[];
+}
+
+export function clozeData(q: { data: Record<string, unknown> }): ClozeData {
+  const gaps = Array.isArray(q.data.gaps) ? q.data.gaps : [];
+  return {
+    passage: str(q.data.passage),
+    gaps: gaps.map((g) => {
+      const o = (g ?? {}) as Record<string, unknown>;
+      return {
+        id: str(o.id),
+        kind: o.kind === "select" ? "select" : "input",
+        answers: Array.isArray(o.answers) ? o.answers.map(String) : [],
+        options: Array.isArray(o.options) ? o.options.map(partItem) : [],
+        correct: typeof o.correct === "string" ? o.correct : null,
+      };
+    }),
+  };
+}
+
+/** Ответ ученика: id вариантов | текст | словарь (соответствие, пропуски — следующие этапы). */
+export type Answer = string[] | string | Record<string, string>;
+
+export function answerIsEmpty(a: Answer | undefined | null): boolean {
+  if (a == null) return true;
+  if (Array.isArray(a)) return a.length === 0;
+  if (typeof a === "string") return !a.trim();
+  return Object.values(a).every((v) => !v.trim());
+}
+
+/** Выбранные варианты (пусто для текстовых ответов). */
+export const answerChoice = (a: Answer | undefined | null): string[] => (Array.isArray(a) ? a : []);
+/** Текст ответа (пусто для выбора). */
+export const answerText = (a: Answer | undefined | null): string => (typeof a === "string" ? a : "");
 
 export interface AnswerOption {
   id: string;
   text: string;
   imageId: string | null;
   correct: boolean;
+}
+
+/** Подсказка по вопросу теста из журнала прошлых работ (команда `question_history`). */
+export interface QuestionHistory {
+  questionId: string;
+  works: number;
+  answered: number;
+  correct: number;
+  lastAt: number;
+  lastClass: string | null;
+  changed: boolean;
+}
+
+/** Черновик теста: автосохранение несохранённых правок. */
+export interface Draft {
+  /** Путь файла теста или "new:<uuid>" для ещё не сохранённого. */
+  key: string;
+  title: string;
+  savedAt: number;
+  doc: TestDoc;
+}
+export interface DraftInfo {
+  key: string;
+  title: string;
+  savedAt: number;
 }
 
 export interface Question {
@@ -255,6 +431,25 @@ export interface Work {
 /** in_progress — отвечает; submitted — сдал сам; closed — закрыта по таймеру или учителем. */
 export type AttemptStatus = "in_progress" | "submitted" | "closed";
 
+/** Оценка учителя за развёрнутый ответ. */
+export interface Review {
+  score: number;
+  comment: string | null;
+  reviewedAt: number;
+}
+
+/** Один развёрнутый ответ в очереди проверки (команда `review_queue`). */
+export interface ReviewItem {
+  participantId: string;
+  name: string;
+  questionId: string;
+  number: number;
+  questionText: string;
+  points: number;
+  answer: string;
+  review: Review | null;
+}
+
 export interface AttemptProgress {
   participantId: string;
   status: AttemptStatus;
@@ -262,6 +457,8 @@ export interface AttemptProgress {
   score: number | null;
   /** Оценка — когда работа проверена. */
   grade: number | null;
+  /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
+  pendingReview: boolean;
 }
 
 /** Работа глазами ученика (в StudentState). */
@@ -276,6 +473,8 @@ export interface StudentWork {
   results: ResultsPolicy;
   /** Можно сохранить разбор картинкой. */
   allowDownload: boolean;
+  /** Работа сдана, но учитель ещё проверяет развёрнутые ответы. */
+  pendingReview: boolean;
 }
 
 /** Вопрос для телефона — без отметок правильных ответов. */
@@ -285,6 +484,8 @@ export interface PublicQuestion {
   text: string;
   imageId: string | null;
   points: number;
+  /** Данные типа без правильных ответов: краткий ответ — { numeric }. */
+  data: Record<string, unknown>;
   options: { id: string; text: string; imageId: string | null }[];
 }
 
@@ -297,8 +498,8 @@ export interface WorkPayload {
   deadlineAt: number | null;
   serverNow: number;
   questions: PublicQuestion[];
-  /** Сохранённые ответы: id вопроса → id выбранных вариантов. */
-  answers: Record<string, string[]>;
+  /** Сохранённые ответы: id вопроса → ответ. */
+  answers: Record<string, Answer>;
 }
 
 // ── Результаты ────────────────────────────────────────────────────────────
@@ -313,6 +514,8 @@ export interface AttemptReport {
   maxScore: number;
   percent: number;
   grade: number;
+  /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
+  pendingReview: boolean;
   questions: QuestionReport[];
 }
 
@@ -327,6 +530,16 @@ export interface QuestionReport {
   earned: number;
   answered: boolean;
   isCorrect: boolean;
+  /** Ответ ученика как есть; null — без ответа. */
+  given: Answer | null;
+  /** Верные записи краткого ответа; null — скрыто или у вопроса есть варианты. */
+  key: string[] | Record<string, string> | null;
+  /** Состав вопроса, как его видел ученик (соответствие, порядок). */
+  parts: MatchingParts | OrderingParts | ClozeParts | null;
+  /** Оценка учителя за развёрнутый ответ. */
+  review: Review | null;
+  /** Развёрнутый ответ ждёт проверки. */
+  pending: boolean;
   options: {
     id: string;
     text: string;
@@ -346,7 +559,12 @@ export interface QuestionStat {
   attempts: number;
   answered: number;
   correct: number;
-  options: { id: string; text: string; correct: boolean; chosen: number }[];
+  options: { id: string; text: string; correct: boolean; chosen: number   /** Развёрнутый ответ: сколько ответов оценено и средний балл. */
+  reviewed: number;
+  avgScore: number | null;
+}[];
+  /** Частые неверные текстовые ответы. */
+  wrongAnswers: { text: string; count: number }[];
 }
 
 export const formatScore = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(".", ","));
@@ -360,6 +578,8 @@ export interface WorkSummary {
   /** Сколько сдали или были закрыты по времени. */
   finished: number;
   avgPercent: number | null;
+  /** Сколько учеников ждут проверки развёрнутых ответов. */
+  pending: number;
 }
 
 export interface LessonSummary {
@@ -376,6 +596,7 @@ export interface ResultRow {
   percent: number | null;
   grade: number | null;
   /** Баллы за каждый вопрос в порядке исходного теста. */
+  pendingReview: boolean;
   perQuestion: number[];
 }
 
@@ -407,3 +628,6 @@ export interface LibraryItem {
   updatedAt: number;
   usage: TestUsage;
 }
+export * from "./math";
+export * from "./review";
+export * from "./cloze";

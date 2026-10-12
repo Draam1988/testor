@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { QuestionStat } from "@testor/shared";
 import { workStats } from "../api";
+import { MathText } from "./MathText";
 
 /**
  * Сводка по вопросам: доля верных; по клику — какие варианты выбирали.
@@ -29,7 +30,7 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
           <div key={q.id} className="qstat">
             <button className="qstat-row" onClick={() => setOpen(open === q.id ? null : q.id)} aria-expanded={open === q.id}>
               <span className="qstat-num">{q.number}</span>
-              <span className="qstat-text">{q.text || "Вопрос с картинкой"}</span>
+              <span className="qstat-text">{q.text ? <MathText text={q.text} /> : "Вопрос с картинкой"}</span>
               {!stacked && bar}
               <span className="qstat-val num">{pct === null ? "нет ответов" : `${q.correct} из ${q.answered}`}</span>
             </button>
@@ -39,9 +40,16 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
                 {q.options.map((o) => (
                   <div key={o.id} className={o.correct ? "ok-text" : ""}>
                     <span>
-                      {o.text || "картинка"} {o.correct && <i className="small">верный</i>}
+                      {o.text ? <MathText text={o.text} /> : "картинка"} {o.correct && <i className="small">верный</i>}
                     </span>
                     <span className="num">выбрали {o.chosen}</span>
+                  </div>
+                ))}
+                {q.wrongAnswers.length > 0 && <div className="kicker" style={{ marginTop: 6 }}>Частые ошибки</div>}
+                {q.wrongAnswers.map((w) => (
+                  <div key={w.text} className="bad-text">
+                    <span>{w.text}</span>
+                    <span className="num">{w.count}</span>
                   </div>
                 ))}
                 {q.attempts > q.answered && (

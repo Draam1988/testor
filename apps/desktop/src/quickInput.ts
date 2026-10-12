@@ -13,10 +13,24 @@
 //   в) 5/10
 //   Ответ: а, в                       ← или так: буквы/номера правильных вариантов
 //
+//   3. Сколько будет 1/4 + 1/4?       ← без вариантов, но со строкой «Ответ» — краткий ответ
+//   Ответ: 0,5; 1/2                   ← допустимые записи через «;» (запятая — десятичный знак)
+//
+//   5. Сопоставьте столицы            ← все строки вида «слева = справа» — соответствие
+//   Франция = Париж
+//   Италия = Рим
+//   = Лондон                          ← строка «= …» — лишний вариант справа
+//
+//   6. Столица — [[Париж|Paris]], а 2+2 = [[*4|5|22]].   ← [[…]] — пропуски: ввод или (со *) выбор
+//
+//   4. 1/2 больше 1/3                 ← варианты «Верно» / «Неверно» — вопрос «верно / неверно»
+//   *Верно
+//   Неверно
+//
 // Несколько правильных → вопрос «несколько ответов».
 
 import type { Question } from "@testor/shared";
-import { newOption, newQuestion } from "./model";
+import { CLOZE_TASK, looksNumeric, newGap, newOption, newPair, newPartItem, newQuestion } from "./model";
 
 export interface ParsedQuestion {
   question: Question;
@@ -94,6 +108,9 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
   });
   if (!lines.length) return null;
 
+  // [[…]] в тексте — пропуски.
+  if (lines.some((l) => l.includes("[["))) return parseCloze(lines);
+
   // Где начинаются варианты: первая строка с маркером «а)», «-», «1)» (кроме первой строки) —
   // тогда текст вопроса может занимать несколько строк. Без маркеров — со второй строки.
   const hasMarker = (l: string) => OPTION_MARKER.test(l.replace(CORRECT_MARK, ""));
@@ -109,6 +126,20 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     questionText = questionText.slice(0, pts.index);
   }
   q.text = questionText.trim();
+
+  // «Ответ: развёрнутый» без вариантов — развёрнутый ответ.
+  if (lines.length === 1 && (answerSpec as string | null)?.trim().toLowerCase().startsWith("развёрнут")) {
+    const essay = { ...newQuestion("essay"), id: q.id, text: q.text, points: q.points };
+    return { question: essay, warnings: [] };
+  }
+
+  // Только текст вопроса и строка «Ответ» — краткий ответ.
+  if (lines.length === 1 && answerSpec !== null) {
+    const answers = (answerSpec as string).split(";").map((a) => a.trim()).filter(Boolean);
+    const short = { ...newQuestion("short"), id: q.id, text: q.text, points: q.points };
+    short.data = { answers, numeric: answers.length > 0 && answers.every(looksNumeric), tolerance: null };
+    return { question: short, warnings: answers.length ? [] : ["Не указан верный ответ"] };
+  }
 
   const optionKeys: string[] = [];
   q.options = lines.slice(firstOption).map((line) => {
@@ -133,15 +164,84 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     return { ...newOption(), text: rest.trim(), correct };
   });
 
+  // Все строки «слева = справа» — соответствие; «= текст» — лишний вариант справа.
+  if (q.options.length >= 2 && q.options.every((o) => o.text.startsWith("= ") || o.text.includes(" = "))) {
+    const pairs = [];
+    const extras = [];
+    for (const o of q.options) {
+      if (o.text.startsWith("= ")) extras.push({ ...newPartItem(), text: o.text.slice(2).trim() });
+      else {
+        const at = o.text.indexOf(" = ");
+        pairs.push({ ...newPair(), left: o.text.slice(0, at).trim(), right: o.text.slice(at + 3).trim() });
+      }
+    }
+    if (pairs.length >= 2) {
+      const m = { ...newQuestion("matching"), id: q.id, text: q.text, points: q.points };
+      m.data = { pairs, extras };
+      return { question: m, warnings: [] };
+    }
+  }
+
+  // «Верно» / «Неверно» — вопрос «верно / неверно»; «Ответ: верно» отмечает вариант по тексту.
+  const isTrueFalse =
+    q.options.length === 2 && q.options.map((o) => o.text.trim().toLowerCase()).join("|") === "верно|неверно";
+  if (isTrueFalse) {
+    q.type = "truefalse";
+    const spec = (answerSpec as string | null)?.trim().toLowerCase();
+    if (spec === "верно" || spec === "неверно") {
+      q.options.forEach((o) => (o.correct = o.text.trim().toLowerCase() === spec));
+      answerSpec = null;
+    }
+  }
+
   if (answerSpec !== null) applyAnswerSpec(q, optionKeys, answerSpec, warnings);
 
   const correctCount = q.options.filter((o) => o.correct).length;
-  if (correctCount > 1) q.type = "multiple";
+  if (correctCount > 1 && q.type === "single") q.type = "multiple";
   if (q.options.length < 2) warnings.push("Меньше двух вариантов ответа");
   if (correctCount === 0) warnings.push("Не отмечен правильный ответ");
   if (!q.text) warnings.push("Нет текста вопроса");
 
   return { question: q, warnings };
+}
+
+/** Блок с пропусками: задание — первая строка без [[…]] (иначе стандартное), остальное — текст. */
+function parseCloze(lines: string[]): ParsedQuestion {
+  const taskFirst = !lines[0].includes("[[");
+  const task = taskFirst ? lines[0].replace(QUESTION_NUM, "").trim() : CLOZE_TASK;
+  let body = (taskFirst ? lines.slice(1) : lines).join("\n");
+  if (!taskFirst) body = body.replace(QUESTION_NUM, "");
+  const q = newQuestion("cloze");
+  q.text = task || CLOZE_TASK;
+
+  const pts = POINTS.exec(body);
+  if (pts) {
+    q.points = Number((pts[1] ?? pts[2]).replace(",", "."));
+    body = body.slice(0, pts.index);
+  }
+
+  const gaps = [];
+  const re = /\[\[(.+?)\]\]/g;
+  let passage = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(body))) {
+    const alts = m[1].split("|").map((a) => a.trim()).filter(Boolean);
+    const correctAt = alts.findIndex((a) => a.startsWith("*"));
+    let gap;
+    if (correctAt >= 0) {
+      const options = alts.map((a) => ({ ...newPartItem(), text: a.replace(/^\*\s*/, "") }));
+      gap = newGap({ kind: "select", answers: [], options, correct: options[correctAt].id });
+    } else {
+      gap = newGap({ answers: alts });
+    }
+    gaps.push(gap);
+    passage += body.slice(last, m.index) + `{{${gap.id}}}`;
+    last = m.index + m[0].length;
+  }
+  passage += body.slice(last);
+  q.data = { passage: passage.trim(), gaps };
+  return { question: q, warnings: gaps.length ? [] : ["Нет ни одного пропуска"] };
 }
 
 /** «а, в» / «1 3» / «B» → отметить соответствующие варианты правильными. */

@@ -4,6 +4,7 @@ import type { RecentTest, SchoolClass, Student, TestDoc } from "@testor/shared";
 
 const files = new Map<string, TestDoc>();
 let recent: RecentTest[] = [];
+const drafts = new Map<string, any>();
 let callbackId = 0;
 const classes: (SchoolClass & { archived?: boolean })[] = [];
 const students: (Student & { archived?: boolean })[] = [];
@@ -154,6 +155,19 @@ const handlers: Record<string, (args: any) => unknown> = {
   work_release_results: () => {
     if (work) work.resultsReleasedAt = Date.now();
   },
+  draft_save: ({ draft }) => void drafts.set(draft.key, draft),
+  draft_load: ({ key }) => drafts.get(key) ?? null,
+  draft_remove: ({ key }) => void drafts.delete(key),
+  drafts_new: () =>
+    [...drafts.values()]
+      .filter((d) => d.key.startsWith("new:"))
+      .map(({ key, title, savedAt }) => ({ key, title, savedAt })),
+  question_history: () => [],
+  review_queue: () => [
+    { participantId: "p2", name: "Петрова Анна", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Приводим к общему знаменателю,\nпотом складываем числители.", review: null },
+    { participantId: "p1", name: "Иванов Иван", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Складываем верх и низ.", review: { score: 1, comment: "Неверно", reviewedAt: 1 } },
+  ],
+  review_answer: () => null,
   work_stats: () =>
     work.doc.questions.map((q: any, i: number) => ({
       number: i + 1,
@@ -164,6 +178,9 @@ const handlers: Record<string, (args: any) => unknown> = {
       answered: 2,
       correct: i % 2 ? 0 : 2,
       options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, correct: o.correct, chosen: k === 0 ? 2 : 0 })),
+      wrongAnswers: q.type === "short" ? [{ text: "0,25", count: 2 }] : [],
+      reviewed: 0,
+      avgScore: null,
     })),
   attempt_detail: ({ participantId }) => {
     const p = participants.find((p) => p.id === participantId);
@@ -186,6 +203,11 @@ const handlers: Record<string, (args: any) => unknown> = {
         earned: i === 0 ? q.points : 0,
         answered: true,
         isCorrect: i === 0,
+        review: null,
+        pending: false,
+        parts: null,
+        given: q.type === "short" ? "0,25" : null,
+        key: q.type === "short" ? q.data?.answers ?? [] : null,
         options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, imageId: null, chosen: k === 0, correct: o.correct })),
       })),
     };
@@ -241,7 +263,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     questionPoints: work.doc.questions.map((q: any) => q.points),
     rows: [
       { participantId: participants[0]?.id ?? "p1", name: "Иванов Иван", status: "submitted", answered: 2, score: 3, percent: 100, grade: 5, perQuestion: [1, 2] },
-      { participantId: "p2", name: "Петрова Анна", status: "closed", answered: 1, score: 1, percent: 33.3, grade: 2, perQuestion: [1, 0] },
+      { participantId: "p2", name: "Петрова Анна", status: "closed", answered: 1, score: 1, percent: 33.3, grade: 2, perQuestion: [1, 0], pendingReview: true },
       { participantId: "p3", name: "Сидоров Олег", status: "in_progress", answered: 1, score: null, percent: null, grade: null, perQuestion: [0, 0] },
     ],
     absent: ["Абрамов Пётр"],

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { clozeData, matchingData } from "@testor/shared";
 import { parseQuickInput } from "./quickInput";
 
 const summary = (text: string) =>
@@ -102,5 +103,80 @@ ANSWER: B`);
 
   it("пустой текст — нет вопросов", () => {
     expect(parseQuickInput("  \n\n ")).toEqual([]);
+  });
+
+  it("краткий ответ: строка «Ответ» без вариантов", () => {
+    const [p] = parseQuickInput(`Сколько будет 1/4 + 1/4?
+Ответ: 0,5; 1/2`);
+    expect(p.question.type).toBe("short");
+    expect(p.question.data).toEqual({ answers: ["0,5", "1/2"], numeric: true, tolerance: null });
+    expect(p.warnings).toEqual([]);
+  });
+
+  it("краткий ответ словом", () => {
+    const [p] = parseQuickInput(`Столица Франции?
+Ответ: Париж`);
+    expect(p.question.data).toEqual({ answers: ["Париж"], numeric: false, tolerance: null });
+  });
+
+  it("верно / неверно", () => {
+    const [p] = parseQuickInput(`1/2 больше 1/3
+*Верно
+Неверно`);
+    expect(p.question.type).toBe("truefalse");
+    expect(p.question.options.map((o) => [o.text, o.correct])).toEqual([["Верно", true], ["Неверно", false]]);
+    const [q] = parseQuickInput(`1/2 меньше 1/3
+Верно
+Неверно
+Ответ: неверно`);
+    expect(q.question.options.map((o) => o.correct)).toEqual([false, true]);
+    expect(q.warnings).toEqual([]);
+  });
+
+  it("формулы $…$ сохраняются как есть", () => {
+    const [p] = parseQuickInput(`Чему равно $\\frac{1}{2}+\\frac{1}{4}$?
+*$\\frac{3}{4}$
+$\\frac{2}{6}$`);
+    expect(p.question.text).toBe("Чему равно $\\frac{1}{2}+\\frac{1}{4}$?");
+    expect(p.question.options.map((o) => o.text)).toEqual(["$\\frac{3}{4}$", "$\\frac{2}{6}$"]);
+  });
+
+  it("соответствие через «=»", () => {
+    const [p] = parseQuickInput(`Сопоставьте столицы
+Франция = Париж
+Италия = Рим
+= Лондон`);
+    expect(p.question.type).toBe("matching");
+    expect(matchingData(p.question).pairs.map((x) => [x.left, x.right])).toEqual([["Франция", "Париж"], ["Италия", "Рим"]]);
+    expect(matchingData(p.question).extras.map((x) => x.text)).toEqual(["Лондон"]);
+    expect(p.warnings).toEqual([]);
+  });
+
+  it("пропуски [[…]]", () => {
+    const [p] = parseQuickInput(`Столица Франции — [[Париж|Paris]], а 2 + 2 = [[*4|5|22]].`);
+    const d = clozeData(p.question);
+    expect(p.question.type).toBe("cloze");
+    expect(d.gaps.map((g) => [g.kind, g.answers, g.options.map((o) => o.text)])).toEqual([
+      ["input", ["Париж", "Paris"], []],
+      ["select", [], ["4", "5", "22"]],
+    ]);
+    expect(d.gaps[1].correct).toBe(d.gaps[1].options[0].id);
+    expect(d.passage).toMatch(/^Столица Франции — \{\{[\w-]+\}\}, а 2 \+ 2 = \{\{[\w-]+\}\}\.$/);
+    expect(p.question.text).toBe("Вставьте пропущенные слова");
+  });
+
+  it("пропуски: задание отдельной строкой", () => {
+    const [p] = parseQuickInput(`Вставьте слово
+Река [[Волга]] впадает в [[Каспийское]] море.`);
+    expect(p.question.text).toBe("Вставьте слово");
+    expect(clozeData(p.question).gaps).toHaveLength(2);
+  });
+
+  it("развёрнутый ответ", () => {
+    const [p] = parseQuickInput(`Опишите свой день (3 балла)
+Ответ: развёрнутый`);
+    expect(p.question.type).toBe("essay");
+    expect(p.question.points).toBe(3);
+    expect(p.warnings).toEqual([]);
   });
 });

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::answer::Answer;
 use crate::error::AppError;
 use crate::journal::Journal;
 use crate::lessons::{JoinRequest, Participant};
@@ -228,6 +229,8 @@ struct PublicQuestion {
     text: String,
     image_id: Option<String>,
     points: f64,
+    /// Данные типа без правильных ответов: краткий ответ — { numeric }.
+    data: serde_json::Value,
     options: Vec<PublicOption>,
 }
 
@@ -249,7 +252,7 @@ struct WorkPayload {
     deadline_at: Option<u64>,
     server_now: u64,
     questions: Vec<PublicQuestion>,
-    answers: HashMap<String, Vec<String>>,
+    answers: HashMap<String, Answer>,
 }
 
 /// Ученик открывает работу: создаётся (или продолжается) его попытка.
@@ -278,6 +281,7 @@ async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResul
                 text: q.text.clone(),
                 image_id: q.image_id.clone(),
                 points: q.points,
+                data: crate::works::public_data(q, &attempt.option_order),
                 options: options
                     .into_iter()
                     .map(|o| PublicOption { id: o.id.clone(), text: o.text.clone(), image_id: o.image_id.clone() })
@@ -301,7 +305,9 @@ async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResul
 #[serde(rename_all = "camelCase")]
 struct AnswerRequest {
     question_id: String,
-    option_ids: Vec<String>,
+    /// Ответ любого вида; `optionIds` — прежнее имя поля (страница, открытая до обновления).
+    #[serde(alias = "optionIds")]
+    answer: Answer,
 }
 
 async fn work_answer(
@@ -314,7 +320,7 @@ async fn work_answer(
         .journal
         .attempt(&work.id, &participant.id)?
         .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа не открыта".into()))?;
-    ctx.journal.save_answer(&work, &attempt, &req.question_id, &req.option_ids, now_ms())?;
+    ctx.journal.save_answer(&work, &attempt, &req.question_id, &req.answer, now_ms())?;
     ctx.room.notify_teacher();
     Ok(Json(()))
 }
@@ -816,6 +822,83 @@ mod tests {
             .flat_map(|q| q["options"].as_array().unwrap())
             .collect();
         assert!(options.iter().all(|o| o["correct"].is_null()));
+    }
+
+    #[tokio::test]
+    async fn short_answer_over_http() {
+        use crate::works::{tests::sample_doc_all_types, WorkSettings};
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        s.journal
+            .start_work(&lesson.id, &sample_doc_all_types(), None, &WorkSettings::default(), None, now_ms())
+            .unwrap();
+
+        let (code, payload) = s.post("/api/work/open", &token, serde_json::json!({})).await;
+        assert_eq!(code, 200);
+        let q3 = payload["questions"].as_array().unwrap().iter().find(|q| q["id"] == "q3").unwrap();
+        assert_eq!(q3["type"], "short");
+        assert_eq!(q3["options"], serde_json::json!([]));
+        assert_eq!(q3["data"], serde_json::json!({ "numeric": false }));
+        assert!(!payload.to_string().contains("половина"), "верный ответ утёк: {payload}");
+
+        let (code, _) = s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "q3", "answer": "1/2" })).await;
+        assert_eq!(code, 200);
+        // Прежний формат поля — для страниц, открытых до обновления.
+        let (code, _) = s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "q1", "optionIds": ["a"] })).await;
+        assert_eq!(code, 200);
+        s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "q4", "answer": ["t"] })).await;
+
+        let (_, again) = s.post("/api/work/open", &token, serde_json::json!({})).await;
+        assert_eq!(again["answers"]["q3"], "1/2");
+
+        let (code, _) = s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        assert_eq!(code, 200);
+        let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
+        let report: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(report["score"], 3.0);
+    }
+
+    #[tokio::test]
+    async fn matching_and_ordering_over_http() {
+        use crate::works::{
+            tests::{matching_question, ordering_question, sample_doc},
+            WorkSettings,
+        };
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        let mut doc = sample_doc();
+        doc.questions = vec![matching_question(), ordering_question()];
+        s.journal.start_work(&lesson.id, &doc, None, &WorkSettings::default(), None, now_ms()).unwrap();
+
+        let (code, payload) = s.post("/api/work/open", &token, serde_json::json!({})).await;
+        assert_eq!(code, 200);
+        let m = &payload["questions"][0];
+        assert_eq!(m["type"], "matching");
+        assert_eq!(m["data"]["left"].as_array().unwrap().len(), 2);
+        assert_eq!(m["data"]["right"].as_array().unwrap().len(), 3);
+        assert!(!payload.to_string().contains("pairs"), "правильные пары утекли: {payload}");
+        assert_eq!(payload["questions"][1]["data"]["items"].as_array().unwrap().len(), 3);
+
+        let (code, _) = s
+            .post("/api/work/answer", &token, serde_json::json!({ "questionId": "m", "answer": { "p1": "p1", "p2": "p2" } }))
+            .await;
+        assert_eq!(code, 200);
+        let (code, body) = s
+            .post("/api/work/answer", &token, serde_json::json!({ "questionId": "o", "answer": ["i1", "i2"] }))
+            .await;
+        assert_eq!(code, 409, "{body}");
+        let (code, _) = s
+            .post("/api/work/answer", &token, serde_json::json!({ "questionId": "o", "answer": ["i1", "i2", "i3"] }))
+            .await;
+        assert_eq!(code, 200);
+        s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
+        let report: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(report["score"], 3.0);
     }
 
     #[tokio::test]
