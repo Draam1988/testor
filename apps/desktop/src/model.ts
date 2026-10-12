@@ -1,5 +1,17 @@
 // Модель теста в конструкторе: создание, проверка, картинки.
-import { shortData, type AnswerOption, type Asset, type Question, type QuestionType, type TestDoc } from "@testor/shared";
+import {
+  matchingData,
+  orderingData,
+  shortData,
+  type AnswerOption,
+  type Asset,
+  type MatchingData,
+  type OrderingData,
+  type PartItem,
+  type Question,
+  type QuestionType,
+  type TestDoc,
+} from "@testor/shared";
 
 export const uid = () => crypto.randomUUID();
 
@@ -12,6 +24,9 @@ export const TRUE_FALSE = ["Верно", "Неверно"];
 /** Похоже на число: «0,5», «-3», «1/2», «1 1/2» (для подсказки «числовой ответ»; проверяет Rust). */
 export const looksNumeric = (s: string) => /^\s*[-−–]?\s*(\d+\s+)?\d*[.,]?\d+(\s*\/\s*\d+)?\s*$/.test(s);
 
+export const newPartItem = (): PartItem => ({ id: uid(), text: "", imageId: null });
+export const newPair = () => ({ id: uid(), left: "", leftImageId: null, right: "", rightImageId: null });
+
 export function newQuestion(type: QuestionType = "single"): Question {
   const base: Question = { id: uid(), type, text: "", imageId: null, points: 1, data: {}, options: [] };
   switch (type) {
@@ -19,6 +34,14 @@ export function newQuestion(type: QuestionType = "single"): Question {
       return { ...base, options: TRUE_FALSE.map((text) => ({ ...newOption(), text })) };
     case "short":
       return { ...base, data: { answers: [""], numeric: false, tolerance: null } };
+    case "matching": {
+      const data: MatchingData = { pairs: [newPair(), newPair(), newPair()], extras: [] };
+      return { ...base, data: data as unknown as Record<string, unknown> };
+    }
+    case "ordering": {
+      const data: OrderingData = { items: [newPartItem(), newPartItem(), newPartItem()] };
+      return { ...base, data: data as unknown as Record<string, unknown> };
+    }
     default:
       return { ...base, options: [newOption(), newOption(), newOption(), newOption()] };
   }
@@ -39,37 +62,76 @@ export function newTest(): TestDoc {
   };
 }
 
+function duplicateData(q: Question): Record<string, unknown> {
+  if (q.type === "matching") {
+    const d = matchingData(q);
+    // Правый у пары имеет id пары: новые id пар — и у левой, и у правой стороны сразу.
+    const data: MatchingData = {
+      pairs: d.pairs.map((p) => ({ ...p, id: uid() })),
+      extras: d.extras.map((x) => ({ ...x, id: uid() })),
+    };
+    return data as unknown as Record<string, unknown>;
+  }
+  if (q.type === "ordering") {
+    const data: OrderingData = { items: orderingData(q).items.map((i) => ({ ...i, id: uid() })) };
+    return data as unknown as Record<string, unknown>;
+  }
+  return { ...q.data };
+}
+
 /** Копия вопроса с новыми id (картинки общие — они неизменяемы). */
 export function duplicateQuestion(q: Question): Question {
   return {
     ...q,
     id: uid(),
-    data: { ...q.data },
+    data: duplicateData(q),
     options: q.options.map((o) => ({ ...o, id: uid() })),
   };
+}
+
+/** Что у вопроса можно перенести в другой тип: тексты (и картинки) вариантов / левых / элементов / записей. */
+function carried(q: Question): { text: string; imageId: string | null; correct: boolean }[] {
+  switch (q.type) {
+    case "short":
+      return shortData(q)
+        .answers.filter((a) => a.trim())
+        .map((text) => ({ text, imageId: null, correct: true }));
+    case "matching":
+      return matchingData(q).pairs.map((p) => ({ text: p.left, imageId: p.leftImageId, correct: false }));
+    case "ordering":
+      return orderingData(q).items.map((i) => ({ text: i.text, imageId: i.imageId, correct: false }));
+    default:
+      return q.options.map((o) => ({ text: o.text, imageId: o.imageId, correct: o.correct }));
+  }
 }
 
 /** Смена типа: текст, картинка и баллы сохраняются; ответы переносятся, где это имеет смысл. */
 export function changeType(q: Question, type: QuestionType): Question {
   if (type === q.type) return q;
   const keep = { id: q.id, text: q.text, imageId: q.imageId, points: q.points };
+  const items = carried(q);
   switch (type) {
     case "short": {
-      const right = q.options.filter((o) => o.correct && o.text.trim()).map((o) => o.text.trim());
+      const right = q.type === "short" ? [] : items.filter((o) => o.correct && o.text.trim()).map((o) => o.text.trim());
       const answers = right.length ? right : [""];
       return { ...keep, type, options: [], data: { answers, numeric: right.length > 0 && right.every(looksNumeric), tolerance: null } };
     }
     case "truefalse":
       return { ...keep, type, data: {}, options: TRUE_FALSE.map((text) => ({ ...newOption(), text })) };
+    case "matching": {
+      const pairs = items.map((o) => ({ ...newPair(), left: o.text, leftImageId: o.imageId }));
+      while (pairs.length < 3) pairs.push(newPair());
+      const data: MatchingData = { pairs, extras: [] };
+      return { ...keep, type, options: [], data: data as unknown as Record<string, unknown> };
+    }
+    case "ordering": {
+      const list = items.map((o) => ({ ...newPartItem(), text: o.text, imageId: o.imageId }));
+      while (list.length < 3) list.push(newPartItem());
+      const data: OrderingData = { items: list };
+      return { ...keep, type, options: [], data: data as unknown as Record<string, unknown> };
+    }
     default: {
-      let options =
-        q.type === "short"
-          ? shortData(q)
-              .answers.filter((a) => a.trim())
-              .map((text) => ({ ...newOption(), text, correct: true }))
-          : q.type === "truefalse"
-            ? q.options.map((o) => ({ ...o, id: uid() }))
-            : q.options;
+      let options: AnswerOption[] = items.map((o) => ({ ...newOption(), text: o.text, imageId: o.imageId, correct: o.correct }));
       while (options.length < 2) options = [...options, newOption()];
       if (type === "single") {
         const first = options.findIndex((o) => o.correct);
@@ -111,6 +173,16 @@ export function questionIssues(q: Question): string[] {
     const filled = d.answers.filter((a) => a.trim());
     if (!filled.length) issues.push("Не указан верный ответ");
     else if (d.numeric && !filled.every(looksNumeric)) issues.push("Числовой ответ записан не числом");
+  } else if (q.type === "matching") {
+    const d = matchingData(q);
+    const blank = (t: string, i: string | null) => !t.trim() && !i;
+    if (d.pairs.length < 2) issues.push("Нужно минимум 2 пары");
+    if (d.pairs.some((p) => blank(p.left, p.leftImageId) || blank(p.right, p.rightImageId))) issues.push("Есть пустая сторона пары");
+    if (d.extras.some((x) => blank(x.text, x.imageId))) issues.push("Есть пустой лишний вариант");
+  } else if (q.type === "ordering") {
+    const items = orderingData(q).items;
+    if (items.length < 2) issues.push("Нужно минимум 2 элемента");
+    if (items.some((i) => !i.text.trim() && !i.imageId)) issues.push("Есть пустой элемент");
   } else {
     if (q.options.length < 2) issues.push("Нужно минимум 2 варианта ответа");
     if (q.options.some((o) => !o.text.trim() && !o.imageId)) issues.push("Есть пустой вариант ответа");
@@ -122,6 +194,18 @@ export function questionIssues(q: Question): string[] {
 
 export function isQuestionEmpty(q: Question): boolean {
   if (q.type === "short") return !q.text.trim() && !q.imageId && shortData(q).answers.every((a) => !a.trim());
+  if (q.type === "matching") {
+    const d = matchingData(q);
+    return (
+      !q.text.trim() &&
+      !q.imageId &&
+      d.pairs.every((p) => !p.left.trim() && !p.right.trim() && !p.leftImageId && !p.rightImageId) &&
+      d.extras.length === 0
+    );
+  }
+  if (q.type === "ordering") {
+    return !q.text.trim() && !q.imageId && orderingData(q).items.every((i) => !i.text.trim() && !i.imageId);
+  }
   return !q.text.trim() && !q.imageId && q.options.every((o) => !o.text.trim() && !o.imageId);
 }
 

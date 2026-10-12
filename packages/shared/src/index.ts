@@ -34,7 +34,7 @@ export interface DeviceConnected {
 // ── Тест (содержимое файла .test) ─────────────────────────────────────────
 
 /** Тип вопроса. */
-export type QuestionType = "single" | "multiple" | "truefalse" | "short";
+export type QuestionType = "single" | "multiple" | "truefalse" | "short" | "matching" | "ordering";
 
 /** Подписи типов в выпадающем списке — в этом порядке. */
 export const QUESTION_TYPES: { type: QuestionType; label: string }[] = [
@@ -42,6 +42,8 @@ export const QUESTION_TYPES: { type: QuestionType; label: string }[] = [
   { type: "multiple", label: "Несколько ответов" },
   { type: "truefalse", label: "Верно / неверно" },
   { type: "short", label: "Краткий ответ" },
+  { type: "matching", label: "Соответствие" },
+  { type: "ordering", label: "Порядок" },
 ];
 
 /** Настройки «краткого ответа» (Question.data). */
@@ -61,6 +63,65 @@ export function shortData(q: { data: Record<string, unknown> }): ShortAnswerData
     numeric: d.numeric === true,
     tolerance: typeof d.tolerance === "number" ? d.tolerance : null,
   };
+}
+
+export interface PartItem {
+  id: string;
+  text: string;
+  imageId: string | null;
+}
+export interface MatchingPair {
+  id: string;
+  left: string;
+  leftImageId: string | null;
+  right: string;
+  rightImageId: string | null;
+}
+/** Настройки «соответствия» (Question.data): правый у пары имеет id пары, лишние — свои. */
+export interface MatchingData {
+  pairs: MatchingPair[];
+  extras: PartItem[];
+}
+/** Настройки «порядка»: элементы в правильном порядке. */
+export interface OrderingData {
+  items: PartItem[];
+}
+/** Что видит телефон (правые и элементы — перемешаны). */
+export interface MatchingParts {
+  left: PartItem[];
+  right: PartItem[];
+}
+export interface OrderingParts {
+  items: PartItem[];
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const imgId = (v: unknown) => (typeof v === "string" && v ? v : null);
+const partItem = (v: unknown): PartItem => {
+  const o = (v ?? {}) as Record<string, unknown>;
+  return { id: str(o.id), text: str(o.text), imageId: imgId(o.imageId) };
+};
+
+export function matchingData(q: { data: Record<string, unknown> }): MatchingData {
+  const pairs = Array.isArray(q.data.pairs) ? q.data.pairs : [];
+  const extras = Array.isArray(q.data.extras) ? q.data.extras : [];
+  return {
+    pairs: pairs.map((p) => {
+      const o = (p ?? {}) as Record<string, unknown>;
+      return {
+        id: str(o.id),
+        left: str(o.left),
+        leftImageId: imgId(o.leftImageId),
+        right: str(o.right),
+        rightImageId: imgId(o.rightImageId),
+      };
+    }),
+    extras: extras.map(partItem),
+  };
+}
+
+export function orderingData(q: { data: Record<string, unknown> }): OrderingData {
+  return { items: Array.isArray(q.data.items) ? q.data.items.map(partItem) : [] };
 }
 
 /** Ответ ученика: id вариантов | текст | словарь (соответствие, пропуски — следующие этапы). */
@@ -374,7 +435,9 @@ export interface QuestionReport {
   /** Ответ ученика как есть; null — без ответа. */
   given: Answer | null;
   /** Верные записи краткого ответа; null — скрыто или у вопроса есть варианты. */
-  key: string[] | null;
+  key: string[] | Record<string, string> | null;
+  /** Состав вопроса, как его видел ученик (соответствие, порядок). */
+  parts: MatchingParts | OrderingParts | null;
   options: {
     id: string;
     text: string;
