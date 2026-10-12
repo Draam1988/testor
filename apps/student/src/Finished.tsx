@@ -1,8 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { formatScore, type AttemptReport, type StudentWork } from "@testor/shared";
 import { assetUrl, workResult } from "./api";
+import { Icon } from "./Icon";
 
-/** Работа сдана: результат и разбор, если учитель разрешил; иначе — что ждать. */
+/** S10–S12: работа сдана; результат и разбор — если учитель разрешил. */
 export function Finished({ work, name, token }: { work: StudentWork; name: string; token: string }) {
   const [report, setReport] = useState<AttemptReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -15,81 +16,103 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, [work.id, work.resultsAvailable, token]);
 
-  const title = work.myStatus === "closed" ? "Время вышло — работа сдана" : "Работа сдана";
-
   if (!report) {
+    const closed = work.myStatus === "closed";
     return (
-      <div class="card ok">
-        <h2>{title}</h2>
-        <div class="big">✓</div>
-        <p>
-          «{work.title}» — {name}
+      <div class="state">
+        <div class="circle-check small">
+          <Icon name="check" size={28} stroke={1.3} />
+        </div>
+        <div class="title-block">
+          <div class="kicker">
+            «{work.title}» · {name}
+          </div>
+          <h1 style={{ fontSize: 44 }}>{closed ? "Время вышло" : "Работа сдана"}</h1>
+        </div>
+        <div class="rule" />
+        <p class="lead">
+          {closed ? "Работа сдана автоматически: засчитаны ответы, которые вы успели дать." : "Ответы приняты."}
+          {work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
         </p>
-        <p class="muted">
-          {work.myStatus === "closed" ? "Засчитаны ответы, которые вы успели дать." : "Ответы приняты. Изменить их уже нельзя."}
-        </p>
-        {work.results === "manual" && !work.resultsAvailable && (
-          <p class="muted">Результаты появятся здесь, когда учитель их откроет.</p>
-        )}
         {error && <p class="error-text">{error}</p>}
-        <p class="muted small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
+        <p class="note small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
       </div>
     );
   }
 
-  const wrong = report.questions.filter((q) => !q.isCorrect).length;
+  const right = report.questions.filter((q) => q.isCorrect).length;
   return (
-    <div class="result">
-      <div class="card">
-        <div class="muted small">{report.title}</div>
-        <div class={`grade grade-${report.grade}`}>{report.grade}</div>
-        <p class="score">
-          {formatScore(report.score)} из {formatScore(report.maxScore)} баллов · {Math.round(report.percent)}%
-        </p>
-        <p class="muted">
-          {wrong === 0 ? "Все ответы верные!" : `Верно: ${report.questions.length - wrong} из ${report.questions.length}`}
-        </p>
-        <button class="secondary" onClick={() => setShowDetails(!showDetails)}>
-          {showDetails ? "Скрыть разбор" : "Разбор по вопросам"}
-        </button>
+    <>
+      <div class={showDetails ? "result-head compact" : "result-head"}>
+        <div class="kicker">{report.title} · оценка</div>
+        <div class={`grade g${report.grade}`}>{report.grade}</div>
+        <div class="stats">
+          <div class="stat">
+            <b>
+              {formatScore(report.score)} / {formatScore(report.maxScore)}
+            </b>
+            <span>баллов</span>
+          </div>
+          <div class="stat">
+            <b>{Math.round(report.percent)}%</b>
+            <span>результат</span>
+          </div>
+          <div class="stat">
+            <b>
+              {right} из {report.questions.length}
+            </b>
+            <span>верно</span>
+          </div>
+        </div>
       </div>
 
-      {showDetails && (
-        <ol class="review">
+      {!showDetails ? (
+        <div class="result-body">
+          <button class="btn btn-primary btn-block" style={{ fontSize: 17 }} onClick={() => setShowDetails(true)}>
+            Разбор по вопросам <Icon name="chev" size={18} />
+          </button>
+          <p class="note small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
+        </div>
+      ) : (
+        <div class="review">
           {report.questions.map((q) => (
-            <li key={q.id} class={q.isCorrect ? "right" : "wrong"}>
+            <div key={q.id} class="review-item">
               <div class="review-head">
-                <span class="review-mark">{q.isCorrect ? "✓" : "✗"}</span>
-                <span class="review-num">Вопрос {q.number}</span>
-                <span class="muted small">
-                  {formatScore(q.earned)}/{formatScore(q.points)}
+                <span class={q.isCorrect ? "review-mark ok" : "review-mark bad"}>
+                  <Icon name={q.isCorrect ? "check" : "x"} size={16} stroke={1.8} />
+                </span>
+                <span class="kicker">Вопрос {q.number}</span>
+                <span class="score">
+                  {formatScore(q.earned)} / {formatScore(q.points)}
                 </span>
               </div>
-              {q.text && <div class="review-text">{q.text}</div>}
+              {q.text && <div class="review-q">{q.text}</div>}
               {q.imageId && <img class="q-img" src={assetUrl(report.workId, q.imageId)} alt="" loading="lazy" />}
-              {!q.answered && <div class="muted small">Нет ответа</div>}
-              <ul class="review-options">
-                {q.options.map((o) => (
-                  <li
-                    key={o.id}
-                    class={[o.chosen && "chosen", o.correct === true && "is-correct", o.chosen && o.correct === false && "is-wrong"]
-                      .filter(Boolean)
-                      .join(" ")}
-                  >
-                    <span class="review-opt-mark">{o.chosen ? "●" : "○"}</span>
+              {!q.answered && <div class="note small">Нет ответа</div>}
+              {q.options.map((o) => {
+                // correct === null — учитель скрыл правильные ответы: судим по итогу вопроса.
+                const cls =
+                  o.correct === true ? "right" : !o.chosen ? "" : o.correct === false ? "wrong" : q.isCorrect ? "right" : "wrong";
+                const note =
+                  o.chosen && o.correct === true ? "ваш ответ · верно" : o.correct === true ? "верный" : o.chosen ? "ваш ответ" : "";
+                return (
+                  <div key={o.id} class={`review-opt ${cls}${o.chosen ? " chosen" : ""}`}>
+                    <span class="ring" />
                     <span>
                       {o.text}
                       {o.imageId && <img class="q-img" src={assetUrl(report.workId, o.imageId)} alt="" loading="lazy" />}
                     </span>
-                    {o.correct === true && <span class="review-tag">верный</span>}
-                  </li>
-                ))}
-              </ul>
-            </li>
+                    {note && <span class="opt-note">{note}</span>}
+                  </div>
+                );
+              })}
+            </div>
           ))}
-        </ol>
+          <button class="link muted" style={{ marginTop: 16, alignSelf: "center" }} onClick={() => setShowDetails(false)}>
+            Свернуть разбор
+          </button>
+        </div>
       )}
-      <p class="muted small center">Не закрывайте страницу: учитель может запустить следующую работу.</p>
-    </div>
+    </>
   );
 }

@@ -43,3 +43,12 @@ export function saveWasInLesson(value: boolean) {
     /* приватный режим */
   }
 }
+
+/** Есть ли на телефоне неотправленные ответы (очередь WorkScreen в localStorage). */
+export function hasPendingAnswers(): boolean {
+  try {
+    return Object.keys(localStorage).some((k) => k.startsWith("testor.pending.") && localStorage.getItem(k) !== "{}");
+  } catch {
+    return false;
+  }
+}

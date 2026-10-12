@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { StudentState } from "@testor/shared";
 import { join, leave, ping } from "./api";
-import { loadWasInLesson, saveWasInLesson } from "./token";
+import { Icon } from "./Icon";
+import { hasPendingAnswers, loadWasInLesson, saveWasInLesson } from "./token";
 import { useRoom } from "./useRoom";
 import { Finished } from "./Finished";
 import { WorkScreen } from "./WorkScreen";
 
 type Roster = NonNullable<StudentState["roster"]>;
+
+/** «Иванов Иван Петрович» → ["Иванов", "Иван Петрович"]. */
+export const splitName = (name: string): [string, string] => {
+  const i = name.indexOf(" ");
+  return i < 0 ? [name, ""] : [name.slice(0, i), name.slice(i + 1)];
+};
 
 export function App() {
   const { state, online, loadError, refresh, setToken, token, clockOffset } = useRoom();
@@ -30,26 +37,33 @@ export function App() {
 
   const body = () => {
     if (!state) {
-      return loadError ? (
-        <Card tone="error" title="Нет связи с компьютером учителя">
-          <p class="muted">Проверьте, что телефон подключён к той же Wi‑Fi сети, что и компьютер учителя.</p>
-          <button onClick={refresh}>Повторить</button>
-        </Card>
-      ) : (
-        <p class="muted center">Загрузка…</p>
-      );
+      return loadError ? <Offline onRetry={refresh} /> : <div class="state" />;
     }
 
     if (!state.lesson) {
       return wasInLesson ? (
-        <Card title="Урок завершён">
-          <p class="muted">Спасибо! Страницу можно закрыть.</p>
-        </Card>
+        <div class="state center">
+          <div class="fleuron">❦</div>
+          <h1>Урок завершён</h1>
+          <div class="rule" />
+          <p class="lead">Спасибо. Страницу можно закрыть.</p>
+        </div>
       ) : (
-        <Card title="Урок ещё не начался">
-          <p class="muted">Не закрывайте страницу — она обновится сама, когда учитель начнёт урок.</p>
-          <div class="spinner" />
-        </Card>
+        <div class="state">
+          <div class="kicker">Ожидание</div>
+          <h1>
+            Урок ещё
+            <br />
+            не начался
+          </h1>
+          <div class="rule" />
+          <p class="lead">Не закрывайте страницу. Она обновится сама, когда учитель начнёт урок.</p>
+          <div class="dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </div>
+        </div>
       );
     }
 
@@ -61,6 +75,7 @@ export function App() {
           token={token}
           deadlineAt={work.deadlineAt}
           clockOffset={clockOffset}
+          online={online}
           onFinished={refresh}
         />
       );
@@ -92,29 +107,53 @@ export function App() {
     );
   };
 
+  const offline = !state ? !!loadError : !online;
   return (
     <main class="screen">
       <header class="top">
         <span class="brand">Тестор</span>
-        {state && (
-          <span class={online ? "net on" : "net"}>{online ? "на связи" : "нет связи, подключаюсь…"}</span>
-        )}
+        {(state || loadError) && <span class={offline ? "net off" : "net"}>{offline ? "нет связи" : "на связи"}</span>}
       </header>
       {body()}
     </main>
   );
 }
 
-function Card({ title, tone, children }: { title: string; tone?: "error" | "ok"; children?: preact.ComponentChildren }) {
+/** S13: нет связи с компьютером учителя. */
+function Offline({ onRetry }: { onRetry: () => void }) {
   return (
-    <div class={`card ${tone ?? ""}`}>
-      <h2>{title}</h2>
-      {children}
+    <div class="offline">
+      <div class="icon-bad">
+        <Icon name="wifiOff" size={40} stroke={1.2} />
+      </div>
+      <div class="title-block">
+        <div class="kicker bad">Связь потеряна</div>
+        <h1>Нет связи с компьютером учителя</h1>
+      </div>
+      <div class="checklist">
+        <div>
+          <b>1</b>
+          <span>Телефон подключён к той же Wi‑Fi сети, что и компьютер учителя.</span>
+        </div>
+        <div>
+          <b>2</b>
+          <span>Мобильный интернет выключен.</span>
+        </div>
+        <div>
+          <b>3</b>
+          <span>Учитель не закрыл программу.</span>
+        </div>
+      </div>
+      <button class="btn btn-primary btn-block" onClick={onRetry}>
+        <Icon name="retry" size={18} /> Повторить
+      </button>
+      {/* Обещание правдиво, только если в очереди действительно есть ответы. */}
+      {hasPendingAnswers() && <p class="note small center-text">Ваши ответы сохранены на телефоне</p>}
     </div>
   );
 }
 
-/** Именной режим: ученик находит себя в списке класса. */
+/** S02–S03: именной урок — ученик находит себя в списке класса. */
 function PickName({
   lessonId,
   className,
@@ -139,13 +178,19 @@ function PickName({
   }, [query, roster]);
 
   if (chosen) {
+    const [surname, given] = splitName(chosen.name);
     return (
-      <Card title="Это вы?">
-        <p class="big-name">{chosen.name}</p>
+      <div class="confirm">
+        <div class="kicker">Это вы?</div>
+        <div class="who">
+          <div class="surname">{surname}</div>
+          {given && <div class="given">{given}</div>}
+        </div>
+        {className && <div class="cls">Класс {className}</div>}
         {error && <p class="error-text">{error}</p>}
         <div class="buttons">
           <button
-            class="primary"
+            class="btn btn-primary btn-block"
             disabled={busy}
             onClick={async () => {
               setBusy(true);
@@ -162,48 +207,63 @@ function PickName({
             Да, это я
           </button>
           <button
-            class="secondary"
+            class="btn btn-ghost"
             onClick={() => {
               setChosen(null);
               setError(null);
             }}
           >
-            Нет, назад
+            Нет, вернуться к списку
           </button>
         </div>
-      </Card>
+      </div>
     );
   }
 
   return (
-    <div class="pick">
-      <h2>Найдите себя в списке{className ? ` — ${className}` : ""}</h2>
-      {roster.length > 10 && (
+    <div class="page">
+      <div class="title-block">
+        <div class="kicker">{className ? `Класс ${className} · именной урок` : "Именной урок"}</div>
+        <h1>
+          Найдите себя
+          <br />в списке
+        </h1>
+      </div>
+      <label class="underline-field">
+        <Icon name="search" size={18} />
         <input
-          class="search"
           type="search"
           placeholder="Начните вводить фамилию"
           value={query}
           onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
         />
-      )}
-      <ul class="names">
-        {list.map((r) => (
-          <li key={r.studentId}>
-            <button class="name" disabled={r.taken} onClick={() => setChosen(r)}>
-              {r.name}
-              {r.taken && <span class="taken">уже выбрано</span>}
+      </label>
+      <div class="names">
+        {list.map((r) => {
+          const [surname, given] = splitName(r.name);
+          return (
+            <button key={r.studentId} class="name-row" disabled={r.taken} onClick={() => setChosen(r)}>
+              <span>
+                <span class="surname">{surname}</span> {given}
+              </span>
+              {r.taken ? (
+                <span class="taken">уже выбрано</span>
+              ) : (
+                <span class="chev">
+                  <Icon name="chev" size={18} />
+                </span>
+              )}
             </button>
-          </li>
-        ))}
-      </ul>
-      {list.length === 0 && <p class="muted center">Никого не нашлось</p>}
-      <p class="muted small">Если вашего имени нет или оно уже выбрано — скажите учителю.</p>
+          );
+        })}
+        {list.length === 0 && <p class="note">Никого не нашлось — проверьте фамилию.</p>}
+      </div>
+      <p class="note">Если вашего имени нет или его уже кто-то выбрал, скажите учителю.</p>
     </div>
   );
 }
 
-/** Открытый режим: ученик вводит фамилию и имя. */
+/** S04: открытый урок — ученик вводит фамилию и имя. */
 function EnterName({ lessonId, onJoined }: { lessonId: string; onJoined: (token: string) => void }) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -223,46 +283,66 @@ function EnterName({ lessonId, onJoined }: { lessonId: string; onJoined: (token:
   };
 
   return (
-    <form class="card" onSubmit={submit}>
-      <h2>Как вас зовут?</h2>
-      <input
-        class="name-input"
-        autoComplete="name"
-        autoCapitalize="words"
-        placeholder="Фамилия и имя"
-        value={name}
-        onInput={(e) => setName((e.target as HTMLInputElement).value)}
-      />
+    <form class="enter" onSubmit={submit}>
+      <div class="title-block">
+        <div class="kicker">Открытый урок</div>
+        <h1>Как вас зовут?</h1>
+      </div>
+      <div class="field">
+        <label class="field-label" for="student-name">
+          Фамилия и имя
+        </label>
+        <input
+          id="student-name"
+          class="name-input"
+          autoComplete="name"
+          autoCapitalize="words"
+          value={name}
+          onInput={(e) => setName((e.target as HTMLInputElement).value)}
+        />
+        <div class="note small">Так учитель увидит вас в журнале</div>
+      </div>
       {error && <p class="error-text">{error}</p>}
-      <button class="primary" type="submit" disabled={busy || name.trim().length < 2}>
-        Войти в урок
+      <button class="btn btn-primary btn-block" type="submit" disabled={busy || name.trim().length < 2}>
+        Войти в урок <Icon name="arrow" size={18} />
       </button>
     </form>
   );
 }
 
+/** S05: комната ожидания. */
 function Waiting({ name, className, onNotMe }: { name: string; className: string | null; onNotMe: () => void }) {
   const [confirm, setConfirm] = useState(false);
   return (
-    <Card tone="ok" title={name}>
-      <div class="big">✓</div>
-      <p>Вы в уроке{className ? ` (${className})` : ""}.</p>
-      <p class="muted">Ожидайте начала работы — она откроется здесь сама.</p>
+    <div class="state center">
+      <div class="circle-check">
+        <Icon name="check" size={28} stroke={1.3} />
+      </div>
+      <div class="title-block">
+        <div class="kicker">Вы в уроке{className ? ` · ${className}` : ""}</div>
+        <h1>{name}</h1>
+      </div>
+      <div class="rule" />
+      <p class="lead">
+        Ждём начала работы.
+        <br />
+        Она откроется на этом экране сама.
+      </p>
       {confirm ? (
         <div class="buttons">
-          <p class="muted small">Вернуться к выбору имени?</p>
-          <button class="secondary" onClick={onNotMe}>
+          <p class="note">Вернуться к выбору имени?</p>
+          <button class="btn btn-secondary btn-block" onClick={onNotMe}>
             Да, выбрать другое имя
           </button>
-          <button class="link" onClick={() => setConfirm(false)}>
+          <button class="link muted" onClick={() => setConfirm(false)}>
             Отмена
           </button>
         </div>
       ) : (
-        <button class="link" onClick={() => setConfirm(true)}>
+        <button class="link muted" style={{ marginTop: 24 }} onClick={() => setConfirm(true)}>
           Это не я
         </button>
       )}
-    </Card>
+    </div>
   );
 }

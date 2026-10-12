@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { PublicQuestion, WorkPayload } from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
+import { Icon } from "./Icon";
 
 /** Как часто повторять отправку неотправленных ответов. */
 const FLUSH_MS = 2000;
@@ -11,6 +12,8 @@ interface Props {
   deadlineAt: number | null;
   /** Разница «время программы − время телефона», мс. */
   clockOffset: number;
+  /** Связь с программой учителя (для строки «ответы сохраняются»). */
+  online: boolean;
   onFinished: () => void;
 }
 
@@ -36,7 +39,7 @@ function savePending(workId: string, pending: Answers) {
   }
 }
 
-export function WorkScreen({ token, deadlineAt, clockOffset, onFinished }: Props) {
+export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished }: Props) {
   const [work, setWork] = useState<WorkPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
@@ -98,14 +101,17 @@ export function WorkScreen({ token, deadlineAt, clockOffset, onFinished }: Props
 
   if (loadError) {
     return (
-      <div class="card error">
-        <h2>Не удалось открыть работу</h2>
-        <p class="muted">{loadError}</p>
-        <button onClick={() => location.reload()}>Повторить</button>
+      <div class="state">
+        <div class="kicker bad">Ошибка</div>
+        <h1>Не удалось открыть работу</h1>
+        <p class="lead">{loadError}</p>
+        <button class="btn btn-primary btn-block" onClick={() => location.reload()}>
+          <Icon name="retry" size={18} /> Повторить
+        </button>
       </div>
     );
   }
-  if (!work) return <p class="muted center">Открываю работу…</p>;
+  if (!work) return <div class="state" />;
 
   const q = work.questions[index];
   const total = work.questions.length;
@@ -144,35 +150,45 @@ export function WorkScreen({ token, deadlineAt, clockOffset, onFinished }: Props
 
   const image = (id: string | null) => (id ? <img class="q-img" src={assetUrl(work.workId, id)} alt="" loading="lazy" /> : null);
 
+  const unanswered = work.questions.map((x, i) => (answers[x.id]?.length ? 0 : i + 1)).filter(Boolean);
+  const isLast = index === total - 1;
+
   return (
     <div class="work">
-      <div class="work-top">
-        <span class="work-title">{work.title}</span>
-        <Timer deadlineAt={deadlineAt} clockOffset={clockOffset} />
-      </div>
-
-      <div class="qmap" role="navigation" aria-label="Вопросы">
-        {work.questions.map((x, i) => (
-          <button
-            key={x.id}
-            class={[i === index && "cur", answers[x.id]?.length && "done"].filter(Boolean).join(" ")}
-            onClick={() => setIndex(i)}
-            aria-label={`Вопрос ${i + 1}${answers[x.id]?.length ? ", отвечен" : ""}`}
-          >
-            {i + 1}
-          </button>
-        ))}
+      <div class="work-head">
+        <div class="work-meta">
+          <span class="work-title">{work.title}</span>
+          <Timer deadlineAt={deadlineAt} clockOffset={clockOffset} />
+        </div>
+        {/* До 6 вопросов — ячейки во всю ширину, больше — лента с прокруткой. */}
+        <div
+          class={total > 6 ? "qmap scroll" : "qmap"}
+          style={total > 6 ? undefined : { gridTemplateColumns: `repeat(${total}, 1fr)` }}
+          role="navigation"
+          aria-label="Вопросы"
+        >
+          {work.questions.map((x, i) => (
+            <button
+              key={x.id}
+              class={i === index ? "cur" : answers[x.id]?.length ? "done" : ""}
+              onClick={() => setIndex(i)}
+              aria-label={`Вопрос ${i + 1}${answers[x.id]?.length ? ", отвечен" : ""}`}
+            >
+              {i + 1}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div class="question">
-        <div class="q-num">
+        <div class="kicker">
           Вопрос {index + 1} из {total}
         </div>
-        {q.text && <div class="q-text">{q.text}</div>}
+        {q.text && <h2>{q.text}</h2>}
         {image(q.imageId)}
-        <div class="q-hint">{q.type === "single" ? "Выберите один ответ" : "Выберите все верные ответы"}</div>
+        <div class="note">{q.type === "single" ? "Выберите один ответ" : "Выберите все верные ответы"}</div>
         <div class="options">
-          {q.options.map((o) => {
+          {q.options.map((o, i) => {
             const on = (answers[q.id] ?? []).includes(o.id);
             return (
               <button
@@ -182,64 +198,84 @@ export function WorkScreen({ token, deadlineAt, clockOffset, onFinished }: Props
                 aria-checked={on}
                 onClick={() => choose(q, o.id)}
               >
-                <span class={q.type === "single" ? "mark radio" : "mark"}>{on && (q.type === "single" ? "●" : "✓")}</span>
+                <span class={q.type === "single" ? "mark radio" : "mark"}>
+                  {on && (q.type === "single" ? <span class="dot" /> : <Icon name="check" size={13} stroke={2.2} />)}
+                </span>
                 <span class="opt-body">
                   {o.text}
                   {image(o.imageId)}
                 </span>
+                <span class="opt-letter">{LETTERS[i] ?? ""}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      <div class="sync">
-        {syncFailed
-          ? "Нет связи — ответы сохранены на телефоне и отправятся, когда связь появится"
-          : pendingCount
-            ? "Сохраняю…"
-            : "Ответы сохранены"}
-      </div>
-
-      <div class="work-nav">
-        <button disabled={index === 0} onClick={() => setIndex(index - 1)}>
-          Назад
-        </button>
-        {index < total - 1 ? (
-          <button class="primary" onClick={() => setIndex(index + 1)}>
-            Далее
+      <div class="work-foot">
+        <div class={syncFailed || !online ? "sync off" : "sync"}>
+          {syncFailed || !online ? (
+            "Нет связи — ответы сохранены на телефоне и отправятся сами"
+          ) : pendingCount ? (
+            "Сохраняю…"
+          ) : (
+            <>
+              <Icon name="check" size={13} stroke={1.6} /> Ответы сохраняются сами
+            </>
+          )}
+        </div>
+        <div class="nav-row">
+          <button class="btn btn-secondary" disabled={index === 0} onClick={() => setIndex(index - 1)}>
+            <Icon name="back" size={18} /> Назад
           </button>
-        ) : (
-          <button class="primary" onClick={() => setConfirmSubmit(true)}>
+          {isLast ? (
+            <button class="btn btn-primary" onClick={() => setConfirmSubmit(true)}>
+              Сдать работу
+            </button>
+          ) : (
+            <button class="btn btn-primary" onClick={() => setIndex(index + 1)}>
+              Далее <Icon name="arrow" size={18} />
+            </button>
+          )}
+        </div>
+        {!isLast && (
+          <button class="link foot-link" onClick={() => setConfirmSubmit(true)}>
             Сдать работу
           </button>
         )}
       </div>
-      {index < total - 1 && (
-        <button class="link finish-early" onClick={() => setConfirmSubmit(true)}>
-          Сдать работу
-        </button>
-      )}
 
       {confirmSubmit && (
         <div class="sheet-backdrop" onClick={(e) => e.target === e.currentTarget && setConfirmSubmit(false)}>
-          <div class="sheet">
-            <h2>Сдать работу?</h2>
-            <p>
-              Отвечено: <b>{answeredCount}</b> из {total}.
-            </p>
-            {answeredCount < total && (
-              <p class="warn-text">
-                Без ответа: {work.questions.filter((x) => !answers[x.id]?.length).map((x) => work.questions.indexOf(x) + 1).join(", ")}
-              </p>
-            )}
-            <p class="muted small">После сдачи изменить ответы будет нельзя.</p>
+          <div class="sheet" role="dialog" aria-label="Сдать работу?">
+            <div class="handle" />
+            <div class="title-block">
+              <div class="kicker">{work.title}</div>
+              <h2>Сдать работу?</h2>
+            </div>
+            <div class="summary">
+              <div class="summary-row">
+                <span>Отвечено</span>
+                <b>
+                  {answeredCount} из {total}
+                </b>
+              </div>
+              {unanswered.length > 0 && (
+                <div class="summary-row warn">
+                  <span>Без ответа</span>
+                  <b>
+                    {unanswered.length === 1 ? "вопрос" : "вопросы"} {unanswered.join(", ")}
+                  </b>
+                </div>
+              )}
+            </div>
+            <p class="note">После сдачи изменить ответы будет нельзя.</p>
             {submitError && <p class="error-text">{submitError}</p>}
             <div class="buttons">
-              <button class="primary" disabled={submitting} onClick={submit}>
-                {submitting ? "Отправляю…" : "Сдать"}
+              <button class="btn btn-primary btn-block" disabled={submitting} onClick={submit}>
+                {submitting ? "Отправляю…" : "Сдать работу"}
               </button>
-              <button class="secondary" onClick={() => setConfirmSubmit(false)}>
+              <button class="btn btn-secondary btn-block" style={{ height: 48, fontSize: 16 }} onClick={() => setConfirmSubmit(false)}>
                 Вернуться к вопросам
               </button>
             </div>
@@ -249,6 +285,9 @@ export function WorkScreen({ token, deadlineAt, clockOffset, onFinished }: Props
     </div>
   );
 }
+
+/** Буквы вариантов ответа. */
+const LETTERS = "АБВГДЕЖЗИКЛМН";
 
 /** Обратный отсчёт по времени программы учителя. */
 function Timer({ deadlineAt, clockOffset }: { deadlineAt: number | null; clockOffset: number }) {
@@ -265,6 +304,7 @@ function Timer({ deadlineAt, clockOffset }: { deadlineAt: number | null; clockOf
   const cls = left === 0 ? "timer over" : left <= 60 ? "timer low" : "timer";
   return (
     <span class={cls} role="timer" aria-label="Осталось времени">
+      {left > 0 && <Icon name="clock" size={16} />}
       {left === 0 ? "Время вышло" : `${mm}:${ss}`}
     </span>
   );
