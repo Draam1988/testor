@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import type { LibraryItem, TestDoc } from "@testor/shared";
-import { libraryList, testOpen, testsDir } from "../api";
+import type { DraftInfo, LibraryItem, TestDoc } from "@testor/shared";
+import { draftLoad, draftRemove, draftsNew, libraryList, testOpen, testsDir } from "../api";
 import { LaunchWork } from "../components/LaunchWork";
 import { Icon } from "../components/Icon";
 import { LibraryFilterBar, Level } from "../components/LibraryFilterBar";
@@ -10,6 +10,8 @@ import { filterLibrary, recallFilters, rememberFilters, usageText, type LibraryF
 interface Props {
   onNew: () => void;
   onOpen: (doc: TestDoc, path: string) => void;
+  /** Открыть черновик ещё не сохранённого теста. */
+  onOpenDraft: (doc: TestDoc, draftKey: string) => void;
   /** Тест раздан — перейти к уроку. */
   onDistributed: () => void;
 }
@@ -17,7 +19,8 @@ interface Props {
 const FILTERS_KEY = "library";
 
 /** Вкладка «Тесты»: библиотека всех тестов с фильтрами. */
-export function Home({ onNew, onOpen, onDistributed }: Props) {
+export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
+  const [drafts, setDrafts] = useState<DraftInfo[]>([]);
   const [items, setItems] = useState<LibraryItem[] | null>(null);
   const [filters, setFilters] = useState<LibraryFilters>(() => recallFilters(FILTERS_KEY));
   const [folder, setFolder] = useState("");
@@ -29,8 +32,14 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
       .then(setItems)
       .catch((e) => setError(String(e)));
 
+  const loadDrafts = () =>
+    draftsNew()
+      .then(setDrafts)
+      .catch(() => {});
+
   useEffect(() => {
     load();
+    loadDrafts();
     testsDir().then(setFolder).catch(() => {});
   }, []);
 
@@ -85,6 +94,37 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
       {error && (
         <div className="alert" onClick={() => setError(null)}>
           {error}
+        </div>
+      )}
+
+      {drafts.length > 0 && (
+        <div className="drafts">
+          <div className="kicker">Черновики</div>
+          {drafts.map((d) => (
+            <div key={d.key} className="draft-row">
+              <button
+                className="link"
+                onClick={async () => {
+                  const draft = await draftLoad(d.key).catch(() => null);
+                  if (draft) onOpenDraft(draft.doc, d.key);
+                  else loadDrafts();
+                }}
+              >
+                {d.title.trim() || "Без названия"}
+              </button>
+              <span className="small muted">черновик от {new Date(d.savedAt).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</span>
+              <button
+                className="btn btn-icon"
+                title="Удалить черновик"
+                onClick={async () => {
+                  await draftRemove(d.key).catch(() => {});
+                  loadDrafts();
+                }}
+              >
+                <Icon name="x" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
 

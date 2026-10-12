@@ -2,6 +2,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AddStudentsResult,
+  Draft,
+  DraftInfo,
   AttemptReport,
   LessonSummary,
   LibraryItem,
@@ -26,6 +28,11 @@ export const qrSvg = (text: string) => invoke<string>("qr_svg", { text });
 // Тесты
 export const testOpen = (path: string) => invoke<TestDoc>("test_open", { path });
 export const testSave = (path: string, doc: TestDoc) => invoke<TestDoc>("test_save", { path, doc });
+// Черновики
+export const draftSave = (draft: Draft) => invoke<void>("draft_save", { draft });
+export const draftLoad = (key: string) => invoke<Draft | null>("draft_load", { key });
+export const draftRemove = (key: string) => invoke<void>("draft_remove", { key });
+export const draftsNew = () => invoke<DraftInfo[]>("drafts_new");
 export const recentList = () => invoke<RecentTest[]>("recent_list");
 export const recentRemove = (path: string) => invoke<void>("recent_remove", { path });
 export const testsDir = () => invoke<string>("tests_dir");

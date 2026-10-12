@@ -4,6 +4,7 @@ import type { RecentTest, SchoolClass, Student, TestDoc } from "@testor/shared";
 
 const files = new Map<string, TestDoc>();
 let recent: RecentTest[] = [];
+const drafts = new Map<string, any>();
 let callbackId = 0;
 const classes: (SchoolClass & { archived?: boolean })[] = [];
 const students: (Student & { archived?: boolean })[] = [];
@@ -154,6 +155,13 @@ const handlers: Record<string, (args: any) => unknown> = {
   work_release_results: () => {
     if (work) work.resultsReleasedAt = Date.now();
   },
+  draft_save: ({ draft }) => void drafts.set(draft.key, draft),
+  draft_load: ({ key }) => drafts.get(key) ?? null,
+  draft_remove: ({ key }) => void drafts.delete(key),
+  drafts_new: () =>
+    [...drafts.values()]
+      .filter((d) => d.key.startsWith("new:"))
+      .map(({ key, title, savedAt }) => ({ key, title, savedAt })),
   review_queue: () => [
     { participantId: "p2", name: "Петрова Анна", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Приводим к общему знаменателю,\nпотом складываем числители.", review: null },
     { participantId: "p1", name: "Иванов Иван", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Складываем верх и низ.", review: { score: 1, comment: "Неверно", reviewedAt: 1 } },

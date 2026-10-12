@@ -194,6 +194,20 @@ export interface AnswerOption {
   correct: boolean;
 }
 
+/** Черновик теста: автосохранение несохранённых правок. */
+export interface Draft {
+  /** Путь файла теста или "new:<uuid>" для ещё не сохранённого. */
+  key: string;
+  title: string;
+  savedAt: number;
+  doc: TestDoc;
+}
+export interface DraftInfo {
+  key: string;
+  title: string;
+  savedAt: number;
+}
+
 export interface Question {
   id: string;
   type: QuestionType;

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { Difficulty, Question, TestDoc } from "@testor/shared";
-import { libraryList, testSave, testsDir } from "../api";
+import { draftLoad, draftRemove, draftSave, libraryList, testSave, testsDir } from "../api";
 import { Icon } from "../components/Icon";
 import { count, POINTS, QUESTIONS } from "../text";
 import { optionsOf } from "../library";
@@ -27,12 +27,14 @@ import {
 interface Props {
   initialDoc: TestDoc;
   initialPath: string | null;
+  /** Ключ черновика, если тест открыт из списка черновиков. */
+  initialDraftKey?: string;
   onClose: () => void;
   /** Тест раздан — редактор закрывается, открывается урок. */
   onDistributed: () => void;
 }
 
-export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Props) {
+export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDistributed }: Props) {
   const [doc, setDoc] = useState(initialDoc);
   const [path, setPath] = useState(initialPath);
   const [selectedId, setSelectedId] = useState(initialDoc.questions[0]?.id ?? "");
@@ -86,6 +88,11 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
       setSelectedId(value.questions[i]?.id ?? "");
     }
   };
+
+  // ── Черновик: автосохранение правок на случай сбоя ──────────────────────
+  /** Ключ черновика: путь файла, пока тест не сохранён — "new:…". */
+  const draftKey = useRef(initialPath ?? initialDraftKey ?? `new:${uid()}`);
+  const lastDraftRev = useRef(0);
 
   const index = Math.max(0, doc.questions.findIndex((q) => q.id === selectedId));
   const question = doc.questions[index];
@@ -192,6 +199,11 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
         history.current.replace(stamped);
         setDoc(stamped);
         setPath(target);
+        // Файл сохранён — черновик больше не нужен (и черновик нового теста тоже).
+        const oldKey = draftKey.current;
+        draftKey.current = target;
+        draftRemove(oldKey).catch(() => {});
+        draftRemove(target).catch(() => {});
         setSavedRev(startedRev);
         setError(null);
         return true;
@@ -218,6 +230,8 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
       ],
     });
     if (choice === "save") return save();
+    // Учитель сам отказался от правок — черновик тоже не нужен.
+    if (choice === "discard") draftRemove(draftKey.current).catch(() => {});
     return choice === "discard";
   }, [ask, save]);
 
@@ -242,6 +256,52 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [save]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (revRef.current === savedRevRef.current || revRef.current === lastDraftRev.current) return;
+      lastDraftRev.current = revRef.current;
+      const d = docRef.current;
+      draftSave({ key: draftKey.current, title: d.title, savedAt: Date.now(), doc: d }).catch(() => {});
+    }, 5000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // При открытии файла: есть свежий черновик — предложить восстановить.
+  useEffect(() => {
+    if (!initialPath) return;
+    let alive = true;
+    draftLoad(initialPath)
+      .then(async (draft) => {
+        if (!alive || !draft || draft.savedAt <= initialDoc.updatedAt) {
+          if (draft && alive) draftRemove(initialPath).catch(() => {});
+          return;
+        }
+        const when = new Date(draft.savedAt).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+        const choice = await ask({
+          title: "Восстановить несохранённые изменения?",
+          text: `Есть изменения от ${when}, которые не были сохранены.`,
+          buttons: [
+            { id: "drop", label: "Удалить черновик" },
+            { id: "restore", label: "Восстановить", kind: "primary" },
+          ],
+        });
+        if (!alive) return;
+        if (choice === "restore") {
+          docRef.current = draft.doc;
+          history.current = new History<TestDoc>(draft.doc);
+          setDoc(draft.doc);
+          setSelectedId(draft.doc.questions[0]?.id ?? "");
+          setRev((r) => r + 1);
+        } else {
+          draftRemove(initialPath).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Закрытие окна с несохранёнными изменениями.
   useEffect(() => {

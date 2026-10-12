@@ -1,5 +1,6 @@
 mod answer;
 mod answer_check;
+mod drafts;
 mod error;
 mod history;
 mod journal;
@@ -74,6 +75,31 @@ fn test_save(app: AppHandle, path: String, doc: test_file::TestDoc) -> AppResult
     let saved = test_file::save(&PathBuf::from(&path), &doc, now_ms())?;
     recent::touch(&app, &path, &saved.title, now_ms())?;
     Ok(saved)
+}
+
+/// Папка черновиков: рядом с настройками программы.
+fn drafts_dir(app: &AppHandle) -> AppResult<PathBuf> {
+    Ok(app.path().app_data_dir()?.join("drafts"))
+}
+
+#[tauri::command]
+fn draft_save(app: AppHandle, draft: drafts::Draft) -> AppResult<()> {
+    drafts::save(&drafts_dir(&app)?, &draft)
+}
+
+#[tauri::command]
+fn draft_load(app: AppHandle, key: String) -> AppResult<Option<drafts::Draft>> {
+    drafts::load(&drafts_dir(&app)?, &key)
+}
+
+#[tauri::command]
+fn draft_remove(app: AppHandle, key: String) -> AppResult<()> {
+    drafts::remove(&drafts_dir(&app)?, &key)
+}
+
+#[tauri::command]
+fn drafts_new(app: AppHandle) -> AppResult<Vec<drafts::DraftInfo>> {
+    drafts::list_new(&drafts_dir(&app)?)
 }
 
 #[tauri::command]
@@ -451,6 +477,10 @@ pub fn run() {
             work_new_code,
             work_release_results,
             work_stats,
+            draft_save,
+            draft_load,
+            draft_remove,
+            drafts_new,
             review_queue,
             review_answer,
             attempt_detail,
