@@ -281,7 +281,7 @@ async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResul
                 text: q.text.clone(),
                 image_id: q.image_id.clone(),
                 points: q.points,
-                data: crate::works::public_data(q, order),
+                data: crate::works::public_data(q, &attempt.option_order),
                 options: options
                     .into_iter()
                     .map(|o| PublicOption { id: o.id.clone(), text: o.text.clone(), image_id: o.image_id.clone() })

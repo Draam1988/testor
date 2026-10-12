@@ -1,12 +1,13 @@
 //! Разбор результатов: попытка ученика по вопросам и сводка по работе.
 
 use crate::answer::Answer;
-use crate::answer_check::normalize_text;
+use crate::answer_check::{normalize_text, text_answer_matches};
 use crate::error::AppResult;
 use crate::journal::Journal;
 use crate::test_file::Question;
 use crate::works::{
-    grade_question, percent, public_data, Attempt, AttemptStatus, MatchingData, OrderingData, ResultsPolicy, ShortData, Work,
+    grade_question, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
+    ShortData, Work,
 };
 use serde::Serialize;
 
@@ -96,7 +97,8 @@ pub fn attempt_report(
                 is_correct: earned > 0.0,
                 given: given.clone(),
                 key,
-                parts: matches!(q.kind.as_str(), "matching" | "ordering").then(|| public_data(q, order)),
+                parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze")
+                    .then(|| public_data(q, &attempt.option_order)),
                 options: options
                     .into_iter()
                     .map(|o| OptionReport {
@@ -143,6 +145,19 @@ fn answer_key(q: &Question) -> Option<serde_json::Value> {
         "ordering" => {
             let ids: Vec<String> = OrderingData::of(q).items.into_iter().map(|i| i.id).collect();
             Some(serde_json::json!(ids))
+        }
+        "cloze" => {
+            let d = ClozeData::of(q);
+            let mut key = serde_json::Map::new();
+            for g in d.ordered() {
+                let text = if g.kind == "select" {
+                    g.options.iter().find(|o| Some(&o.id) == g.correct.as_ref()).map(|o| o.text.clone()).unwrap_or_default()
+                } else {
+                    g.answers.iter().filter(|a| !a.trim().is_empty()).cloned().collect::<Vec<_>>().join(" · ")
+                };
+                key.insert(g.id.clone(), serde_json::Value::String(text));
+            }
+            Some(serde_json::Value::Object(key))
         }
         _ => None,
     }
@@ -259,6 +274,26 @@ fn wrong_answers(q: &Question, answers: &[&Answer]) -> Vec<WrongAnswer> {
                         }
                         if let Some(r) = rights.iter().find(|r| r.id == chosen) {
                             add(format!("{}→{}", p.id, r.id), format!("{} → {}", p.left, r.text));
+                        }
+                    }
+                }
+            }
+            "cloze" => {
+                let d = ClozeData::of(q);
+                if let Answer::Map(m) = a {
+                    for (n, g) in d.ordered().into_iter().enumerate() {
+                        let v = m.get(&g.id).map(String::as_str).unwrap_or("");
+                        if v.trim().is_empty() {
+                            continue;
+                        }
+                        let (right, shown) = if g.kind == "select" {
+                            let opt = g.options.iter().find(|o| o.id == v);
+                            (g.correct.as_deref() == Some(v), opt.map(|o| o.text.clone()).unwrap_or_default())
+                        } else {
+                            (text_answer_matches(v, &g.answers, false, None), v.trim().to_string())
+                        };
+                        if !right && !shown.is_empty() {
+                            add(format!("{}:{}", g.id, normalize_text(&shown)), format!("Пропуск {}: {}", n + 1, shown));
                         }
                     }
                 }
@@ -402,5 +437,34 @@ mod tests {
         let stats = question_stats(&j, &w).unwrap();
         assert_eq!(stats[0].wrong_answers, vec![WrongAnswer { text: "Италия → Лондон".into(), count: 1 }]);
         assert_eq!(stats[1].wrong_answers, vec![WrongAnswer { text: "2, 1, 3".into(), count: 1 }]);
+    }
+
+    #[test]
+    fn cloze_report_and_stats() {
+        use crate::works::tests::{cloze_question, map, sample_doc};
+        let mut doc = sample_doc();
+        doc.questions = vec![cloze_question()];
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(
+                &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) },
+                1_000,
+            )
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+        j.save_answer(&w, &a, "c", &map(&[("g1", "Лондон"), ("g2", "o2")]), 12_000).unwrap();
+        j.submit_attempt(&w, &a, 13_000).unwrap();
+        let a = j.attempt(&w.id, &p.id).unwrap().unwrap();
+        let r = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        let c = &r.questions[0];
+        assert!(!c.is_correct);
+        assert_eq!(c.key, Some(serde_json::json!({ "g1": "Париж · Paris", "g2": "4" })));
+        assert!(c.parts.is_some());
+        let stats = question_stats(&j, &w).unwrap();
+        let texts: Vec<&str> = stats[0].wrong_answers.iter().map(|w| w.text.as_str()).collect();
+        assert!(texts.contains(&"Пропуск 1: Лондон") && texts.contains(&"Пропуск 2: 5"), "{texts:?}");
     }
 }

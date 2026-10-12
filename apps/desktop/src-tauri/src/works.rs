@@ -4,7 +4,7 @@
 //! проверка — на стороне программы.
 
 use crate::answer::Answer;
-use crate::answer_check::{parse_number, text_answer_matches};
+use crate::answer_check::{parse_number, passage_gap_ids, text_answer_matches};
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
 use crate::lessons::{Lesson, Participant};
@@ -263,7 +263,7 @@ pub fn validate_test(doc: &TestDoc) -> AppResult<()> {
 }
 
 /// Типы вопросов, которые знает эта версия программы.
-pub const QUESTION_KINDS: &[&str] = &["single", "multiple", "truefalse", "short", "matching", "ordering"];
+pub const QUESTION_KINDS: &[&str] = &["single", "multiple", "truefalse", "short", "matching", "ordering", "cloze"];
 
 /// Самый длинный текстовый ответ (символов).
 const MAX_TEXT_ANSWER: usize = 200;
@@ -347,6 +347,44 @@ impl OrderingData {
     }
 }
 
+/// Пропуск в тексте: ввод с верными записями или выбор из списка.
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Gap {
+    pub id: String,
+    /// "input" | "select"
+    pub kind: String,
+    pub answers: Vec<String>,
+    pub options: Vec<Item>,
+    pub correct: Option<String>,
+}
+
+/// Настройки «пропусков в тексте»: `passage` с метками `{{id}}` и настройки каждого пропуска.
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClozeData {
+    pub passage: String,
+    pub gaps: Vec<Gap>,
+}
+
+impl ClozeData {
+    pub fn of(q: &Question) -> Self {
+        serde_json::from_value(q.data.clone()).unwrap_or_default()
+    }
+    pub fn gap(&self, id: &str) -> Option<&Gap> {
+        self.gaps.iter().find(|g| g.id == id)
+    }
+    /// Пропуски в порядке появления в тексте.
+    pub fn ordered(&self) -> Vec<&Gap> {
+        passage_gap_ids(&self.passage).iter().filter_map(|id| self.gap(id)).collect()
+    }
+}
+
+/// Ключ порядка вариантов пропуска с выбором в `option_order` попытки.
+pub fn gap_order_key(question_id: &str, gap_id: &str) -> String {
+    format!("{question_id}/{gap_id}")
+}
+
 /// Элементы в порядке, который видит ученик.
 pub fn arrange(items: Vec<Item>, order: Option<&Vec<String>>) -> Vec<Item> {
     match order {
@@ -357,8 +395,21 @@ pub fn arrange(items: Vec<Item>, order: Option<&Vec<String>>) -> Vec<Item> {
 
 /// Что телефону можно знать о настройках вопроса (без правильных ответов).
 /// `order` — порядок правых / элементов из попытки ученика.
-pub fn public_data(q: &Question, order: Option<&Vec<String>>) -> serde_json::Value {
+pub fn public_data(q: &Question, orders: &HashMap<String, Vec<String>>) -> serde_json::Value {
+    let order = orders.get(&q.id);
     match q.kind.as_str() {
+        "cloze" => {
+            let d = ClozeData::of(q);
+            let gaps: Vec<serde_json::Value> = d
+                .gaps
+                .iter()
+                .map(|g| {
+                    let options = arrange(g.options.clone(), orders.get(&gap_order_key(&q.id, &g.id)));
+                    serde_json::json!({ "id": g.id, "kind": g.kind, "options": options })
+                })
+                .collect();
+            serde_json::json!({ "passage": d.passage, "gaps": gaps })
+        }
         "short" => serde_json::json!({ "numeric": ShortData::of(q).numeric }),
         "matching" => {
             let d = MatchingData::of(q);
@@ -404,10 +455,12 @@ fn question_problem(q: &Question) -> Option<&'static str> {
     if !QUESTION_KINDS.contains(&q.kind.as_str()) {
         return Some("неизвестный тип вопроса — обновите Тестор");
     }
-    if q.text.trim().is_empty() && q.image_id.is_none() {
+    // У «пропусков» вопрос — текст с пропусками, задание может быть пустым.
+    if q.kind != "cloze" && q.text.trim().is_empty() && q.image_id.is_none() {
         return Some("нет текста вопроса");
     }
     let problem = match q.kind.as_str() {
+        "cloze" => cloze_problem(&ClozeData::of(q)),
         "short" => short_problem(&ShortData::of(q)),
         "matching" => matching_problem(&MatchingData::of(q)),
         "ordering" => ordering_problem(&OrderingData::of(q)),
@@ -420,6 +473,32 @@ fn question_problem(q: &Question) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn cloze_problem(d: &ClozeData) -> Option<&'static str> {
+    let ids = passage_gap_ids(&d.passage);
+    if ids.is_empty() {
+        return Some("нет ни одного пропуска");
+    }
+    for id in &ids {
+        let Some(g) = d.gap(id) else {
+            return Some("пропуск без ответа");
+        };
+        if g.kind == "select" {
+            if g.options.len() < 2 {
+                return Some("у пропуска с выбором нужно минимум 2 варианта");
+            }
+            if g.options.iter().any(|o| blank(&o.text, &o.image_id)) {
+                return Some("есть пустой вариант пропуска");
+            }
+            if !g.correct.as_ref().is_some_and(|c| g.options.iter().any(|o| &o.id == c)) {
+                return Some("у пропуска не отмечен верный вариант");
+            }
+        } else if !g.answers.iter().any(|a| !a.trim().is_empty()) {
+            return Some("у пропуска не указан верный ответ");
+        }
+    }
+    None
 }
 
 fn blank(text: &str, image: &Option<String>) -> bool {
@@ -498,6 +577,23 @@ pub fn grade_question(q: &Question, answer: &Answer) -> f64 {
             let order: Vec<&str> = d.items.iter().map(|i| i.id.as_str()).collect();
             answer.choice().iter().map(String::as_str).eq(order)
         }
+        "cloze" => {
+            let d = ClozeData::of(q);
+            let ids = passage_gap_ids(&d.passage);
+            match answer {
+                Answer::Map(m) if !ids.is_empty() => ids.iter().all(|id| {
+                    let (Some(g), Some(v)) = (d.gap(id), m.get(id)) else {
+                        return false;
+                    };
+                    if g.kind == "select" {
+                        !v.is_empty() && g.correct.as_deref() == Some(v.as_str())
+                    } else {
+                        text_answer_matches(v, &g.answers, false, None)
+                    }
+                }),
+                _ => false,
+            }
+        }
         _ => {
             // Выбор: выбранные варианты точно совпадают с правильными.
             let correct: HashSet<&str> = q.options.iter().filter(|o| o.correct).map(|o| o.id.as_str()).collect();
@@ -544,6 +640,26 @@ pub(crate) fn check_answer(q: &Question, answer: &Answer) -> AppResult<()> {
                 }
                 if !used.insert(right) {
                     return Err(AppError::new("Этот вариант уже выбран для другой строки"));
+                }
+            }
+            Ok(())
+        }
+        ("cloze", Answer::Map(m)) => {
+            let d = ClozeData::of(q);
+            let ids = passage_gap_ids(&d.passage);
+            for (gap_id, v) in m {
+                if !ids.contains(gap_id) {
+                    return Err(AppError::new("Нет такого пропуска"));
+                }
+                let Some(g) = d.gap(gap_id) else {
+                    return Err(AppError::new("Нет такого пропуска"));
+                };
+                if g.kind == "select" {
+                    if !v.is_empty() && !g.options.iter().any(|o| &o.id == v) {
+                        return Err(AppError::new("Нет такого варианта ответа"));
+                    }
+                } else if v.chars().count() > 100 {
+                    return Err(AppError::new("Слишком длинный ответ"));
                 }
             }
             Ok(())
@@ -852,7 +968,18 @@ impl Journal {
         let option_order: HashMap<String, Vec<String>> = doc
             .questions
             .iter()
-            .map(|q| (q.id.clone(), shown_order(q, work.settings.shuffle_options)))
+            .flat_map(|q| {
+                let mut entries = vec![(q.id.clone(), shown_order(q, work.settings.shuffle_options))];
+                if q.kind == "cloze" {
+                    // Варианты пропусков с выбором перемешиваются у каждого ученика свои.
+                    for g in ClozeData::of(q).gaps.iter().filter(|g| g.kind == "select") {
+                        let mut ids: Vec<String> = g.options.iter().map(|o| o.id.clone()).collect();
+                        fastrand::shuffle(&mut ids);
+                        entries.push((gap_order_key(&q.id, &g.id), ids));
+                    }
+                }
+                entries
+            })
             .collect();
 
         self.conn().execute(
@@ -1468,5 +1595,78 @@ pub(crate) mod tests {
             assert_eq!(sorted, vec!["i1", "i2", "i3"]);
             assert_eq!(a.option_order["m"].len(), 3);
         }
+    }
+
+    pub fn cloze_question() -> Question {
+        Question {
+            id: "c".into(),
+            kind: "cloze".into(),
+            text: "Вставьте пропущенные слова".into(),
+            image_id: None,
+            points: 2.0,
+            data: serde_json::json!({
+                "passage": "Столица Франции — {{g1}}, а 2+2={{g2}}",
+                "gaps": [
+                    { "id": "g1", "kind": "input", "answers": ["Париж", "Paris"], "options": [], "correct": null },
+                    { "id": "g2", "kind": "select", "answers": [],
+                      "options": [{ "id": "o1", "text": "4" }, { "id": "o2", "text": "5" }], "correct": "o1" }
+                ]
+            }),
+            options: vec![],
+        }
+    }
+
+    #[test]
+    fn cloze_grading_validation_and_shape() {
+        let c = cloze_question();
+        assert_eq!(grade_question(&c, &map(&[("g1", "париж"), ("g2", "o1")])), 2.0);
+        assert_eq!(grade_question(&c, &map(&[("g1", " Paris. "), ("g2", "o1")])), 2.0);
+        assert_eq!(grade_question(&c, &map(&[("g1", "Лондон"), ("g2", "o1")])), 0.0);
+        assert_eq!(grade_question(&c, &map(&[("g1", "Париж")])), 0.0, "не все пропуски");
+        assert_eq!(grade_question(&c, &map(&[("g1", "Париж"), ("g2", "o2")])), 0.0);
+
+        assert!(check_answer(&c, &map(&[("g1", "x"), ("g2", "")])).is_ok());
+        assert!(check_answer(&c, &map(&[("zz", "x")])).is_err());
+        assert!(check_answer(&c, &map(&[("g2", "o9")])).is_err());
+        assert!(check_answer(&c, &map(&[("g1", &"я".repeat(101))])).is_err());
+        assert!(check_answer(&c, &pick(&["a"])).is_err());
+
+        let mut doc = sample_doc();
+        doc.questions = vec![c];
+        assert!(validate_test(&doc).is_ok());
+        let msg = |f: &dyn Fn(&mut TestDoc)| {
+            let mut d = doc.clone();
+            f(&mut d);
+            validate_test(&d).unwrap_err().to_string()
+        };
+        assert!(msg(&|d| d.questions[0].data["passage"] = serde_json::json!("Нет пропусков")).contains("нет ни одного пропуска"));
+        assert!(msg(&|d| d.questions[0].data["passage"] = serde_json::json!("{{g1}} {{g3}}")).contains("пропуск без ответа"));
+        assert!(msg(&|d| d.questions[0].data["gaps"][0]["answers"] = serde_json::json!([" "])).contains("не указан верный ответ"));
+        assert!(msg(&|d| d.questions[0].data["gaps"][1]["correct"] = serde_json::json!("zz")).contains("не отмечен верный вариант"));
+        assert!(msg(&|d| {
+            d.questions[0].data["gaps"][1]["options"].as_array_mut().unwrap().pop();
+        })
+        .contains("минимум 2 варианта"));
+    }
+
+    #[test]
+    fn cloze_gap_options_are_shuffled_per_attempt() {
+        let mut doc = sample_doc();
+        doc.questions = vec![cloze_question()];
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+        let mut ids = a.option_order["c/g2"].clone();
+        ids.sort();
+        assert_eq!(ids, vec!["o1", "o2"]);
+        let shown = public_data(&doc.questions[0], &a.option_order);
+        assert!(!shown.to_string().contains("Париж"));
+        assert!(!shown.to_string().contains("correct"));
+        assert_eq!(shown["gaps"][1]["options"].as_array().unwrap().len(), 2);
     }
 }

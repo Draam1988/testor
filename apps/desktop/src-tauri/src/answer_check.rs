@@ -83,6 +83,56 @@ pub fn text_answer_matches(given: &str, accepted: &[String], numeric: bool, tole
     })
 }
 
+/// Метки пропусков `{{id}}` в тексте, в порядке появления. Метки внутри формул `$…$` не считаются;
+/// `\$` — буквальный доллар (как в `splitMath` на стороне TypeScript).
+pub fn passage_gap_ids(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut ids = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && chars.get(i + 1) == Some(&'$') {
+            i += 2;
+            continue;
+        }
+        if c == '$' {
+            // Закрывающий «$» — формула целиком пропускается.
+            let mut j = i + 1;
+            let mut end = None;
+            while j < chars.len() {
+                if chars[j] == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if chars[j] == '$' {
+                    end = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(e) = end {
+                i = e + 1;
+                continue;
+            }
+        }
+        if c == '{' && chars.get(i + 1) == Some(&'{') {
+            let mut j = i + 2;
+            let mut id = String::new();
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_' || chars[j] == '-') {
+                id.push(chars[j]);
+                j += 1;
+            }
+            if !id.is_empty() && chars.get(j) == Some(&'}') && chars.get(j + 1) == Some(&'}') {
+                ids.push(id);
+                i = j + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    ids
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +176,13 @@ mod tests {
         assert!(!text_answer_matches("0,33", &s(&["1/3"]), true, None));
         // пустые записи в списке верных игнорируются
         assert!(!text_answer_matches("", &s(&[""]), false, None));
+    }
+
+    #[test]
+    fn gap_ids_in_passage() {
+        assert_eq!(passage_gap_ids("А {{g1}} и $x$ {{g2}}."), vec!["g1", "g2"]);
+        assert_eq!(passage_gap_ids("$a{{g1}}b$ {{g2}}"), vec!["g2"], "внутри формулы метки нет");
+        assert_eq!(passage_gap_ids("5\\$ {{g1}} 3$ {{g2}}"), vec!["g1", "g2"]);
+        assert!(passage_gap_ids("{{}} {x}").is_empty());
     }
 }
