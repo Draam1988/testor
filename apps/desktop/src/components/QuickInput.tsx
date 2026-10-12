@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Question } from "@testor/shared";
 import { parseQuickInput } from "../quickInput";
+import { count, POINTS, QUESTIONS } from "../text";
+import { Icon } from "./Icon";
 
 interface Props {
   onAdd: (questions: Question[]) => void;
@@ -31,80 +33,71 @@ export function QuickInput({ onAdd, onClose }: Props) {
   }, [onClose]);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal quick" role="dialog" aria-label="Быстрый ввод">
-        <div className="quick-head">
-          <h3>Быстрый ввод вопросов</h3>
-          <button className="ghost" onClick={() => setText(EXAMPLE)} title="Вставить пример">
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet quick" role="dialog" aria-label="Быстрый ввод">
+        <div className="sheet-head">
+          <div className="title-block" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <div className="kicker">Вставить текстом</div>
+            <h2>Быстрый ввод вопросов</h2>
+          </div>
+          <button className="btn btn-ghost" onClick={() => setText(EXAMPLE)} title="Вставить пример">
             Показать пример
           </button>
         </div>
-        <div className="quick-body">
+        <div className="quick-cols">
           <div className="quick-left">
             <textarea
+              className="input quick-text"
               autoFocus
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder="Вставьте или наберите вопросы…"
               spellCheck={false}
             />
-            <div className="quick-help muted">
-              <b>Вопросы</b> разделяйте пустой строкой. Номер «1.» необязателен.
-              <br />
-              <b>Правильный ответ</b> — <code>*</code> или <code>+</code> в начале варианта, либо строка{" "}
-              <code>Ответ: а, в</code>.
-              <br />
-              <b>Варианты</b> можно помечать <code>а)</code> <code>a.</code> <code>1)</code> <code>-</code>.{" "}
-              <b>Баллы</b> — <code>(2 балла)</code> в конце вопроса.
-              <br />
-              Несколько правильных — вопрос станет «несколько ответов».
+            <div className="quick-help">
+              <b>Вопросы</b> — через пустую строку, номер необязателен. <b>Верный ответ</b> — <code>*</code> или <code>+</code> в
+              начале варианта либо строка <code>Ответ: а, в</code>. <b>Варианты</b> можно помечать <code>а)</code> <code>a.</code>{" "}
+              <code>1)</code> <code>-</code>. <b>Баллы</b> — <code>(2 балла)</code> в конце вопроса.
             </div>
           </div>
           <div className="quick-right">
             {parsed.length === 0 ? (
-              <p className="muted quick-empty">Здесь появятся распознанные вопросы.</p>
+              <p className="empty-note">Здесь появятся распознанные вопросы.</p>
             ) : (
-              <ol className="quick-list">
-                {parsed.map(({ question: q, warnings }) => (
-                  <li key={q.id} className={warnings.length ? "warn" : ""}>
-                    <div className="quick-q">
-                      {q.text || <span className="muted">— без текста —</span>}
-                      <span className="quick-meta muted">
-                        {q.type === "multiple" ? "несколько ответов" : "один ответ"} · {q.points} балл.
+              parsed.map(({ question: q, warnings }, i) => (
+                <div key={q.id} className="quick-q">
+                  <div className="quick-q-head">
+                    <span className="qnum">{i + 1}</span>
+                    <span className="quick-q-text">{q.text || <span className="muted italic">без текста</span>}</span>
+                    <span className="hint">
+                      {q.type === "multiple" ? "несколько" : "один ответ"} · {count(q.points, POINTS)}
+                    </span>
+                  </div>
+                  <div className="quick-opts">
+                    {q.options.map((o) => (
+                      <span key={o.id} className={o.correct ? "ok-text" : ""}>
+                        <Icon name={o.correct ? "check" : "dash"} size={14} stroke={o.correct ? 1.8 : 1.5} />
+                        {o.text}
                       </span>
-                    </div>
-                    <ul>
-                      {q.options.map((o) => (
-                        <li key={o.id} className={o.correct ? "correct" : ""}>
-                          {o.correct ? "✓ " : "○ "}
-                          {o.text}
-                        </li>
-                      ))}
-                    </ul>
-                    {warnings.map((w) => (
-                      <div key={w} className="quick-warning">
-                        {w}
-                      </div>
                     ))}
-                  </li>
-                ))}
-              </ol>
+                  </div>
+                  {warnings.map((w) => (
+                    <div key={w} className="quick-warn">
+                      <Icon name="alert" size={13} /> {w}
+                    </div>
+                  ))}
+                </div>
+              ))
             )}
           </div>
         </div>
-        <div className="modal-actions">
-          {warningCount > 0 && (
-            <span className="muted quick-note">
-              С замечаниями: {warningCount} — их можно поправить после добавления
-            </span>
-          )}
-          <button onClick={onClose}>Отмена</button>
-          <button
-            className="primary"
-            disabled={parsed.length === 0}
-            onClick={() => onAdd(parsed.map((p) => p.question))}
-          >
-            Добавить {parsed.length ? `вопросов: ${parsed.length}` : ""}
+        <div className="sheet-foot">
+          {warningCount > 0 && <span className="note">С замечаниями: {warningCount} — их можно поправить после добавления</span>}
+          <button className="btn btn-secondary btn-tall" onClick={onClose}>
+            Отмена
+          </button>
+          <button className="btn btn-primary btn-tall" disabled={parsed.length === 0} onClick={() => onAdd(parsed.map((p) => p.question))}>
+            {parsed.length ? `Добавить ${count(parsed.length, QUESTIONS)}` : "Добавить"}
           </button>
         </div>
       </div>

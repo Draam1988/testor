@@ -1,7 +1,9 @@
 import { DIFFICULTY_LABEL, type Difficulty, type LibraryItem } from "@testor/shared";
 import { EMPTY_FILTERS, isFiltered, optionsOf, type LibraryFilters } from "../library";
+import { Icon } from "./Icon";
 
 const DIFFICULTIES = Object.entries(DIFFICULTY_LABEL) as [Exclude<Difficulty, "">, string][];
+const ROMAN: Record<string, string> = { basic: "I", medium: "II", hard: "III" };
 
 /** Поиск и фильтры библиотеки: предмет, класс, сложность, новые / проводились. */
 export function LibraryFilterBar({
@@ -21,15 +23,22 @@ export function LibraryFilterBar({
 
   return (
     <div className="filters">
-      <input
-        className="filter-search"
-        type="search"
-        placeholder="Поиск по названию"
-        value={filters.query}
-        autoFocus={autoFocus}
-        onChange={(e) => set({ query: e.target.value })}
-      />
-      <select value={filters.subject} onChange={(e) => set({ subject: e.target.value })} title="Предмет">
+      <label className="underline filter-search">
+        <Icon name="search" size={16} />
+        <input
+          type="search"
+          placeholder="Поиск по названию"
+          value={filters.query}
+          autoFocus={autoFocus}
+          onChange={(e) => set({ query: e.target.value })}
+        />
+      </label>
+      <select
+        className={filters.subject ? "select on" : "select"}
+        value={filters.subject}
+        onChange={(e) => set({ subject: e.target.value })}
+        title="Предмет"
+      >
         <option value="">Все предметы</option>
         {subjects.map((s) => (
           <option key={s} value={s}>
@@ -37,7 +46,12 @@ export function LibraryFilterBar({
           </option>
         ))}
       </select>
-      <select value={filters.gradeLevel} onChange={(e) => set({ gradeLevel: e.target.value })} title="Класс">
+      <select
+        className={filters.gradeLevel ? "select on" : "select"}
+        value={filters.gradeLevel}
+        onChange={(e) => set({ gradeLevel: e.target.value })}
+        title="Класс"
+      >
         <option value="">Все классы</option>
         {grades.map((g) => (
           <option key={g} value={g}>
@@ -45,24 +59,24 @@ export function LibraryFilterBar({
           </option>
         ))}
       </select>
-      <div className="chips" role="group" aria-label="Сложность">
+      <div className="seg" role="group" aria-label="Сложность">
         {DIFFICULTIES.map(([id, label]) => {
           const on = filters.difficulties.includes(id);
           return (
-            <label key={id} className={on ? `chip on d-${id}` : "chip"}>
-              <input
-                type="checkbox"
-                checked={on}
-                onChange={() =>
-                  set({ difficulties: on ? filters.difficulties.filter((d) => d !== id) : [...filters.difficulties, id] })
-                }
-              />
+            <button
+              key={id}
+              className={on ? "on" : ""}
+              aria-pressed={on}
+              onClick={() =>
+                set({ difficulties: on ? filters.difficulties.filter((d) => d !== id) : [...filters.difficulties, id] })
+              }
+            >
               {label}
-            </label>
+            </button>
           );
         })}
       </div>
-      <div className="segmented small" role="radiogroup" aria-label="Использование">
+      <div className="seg" role="radiogroup" aria-label="Использование">
         {(
           [
             ["all", "Все"],
@@ -76,7 +90,7 @@ export function LibraryFilterBar({
         ))}
       </div>
       {isFiltered(filters) && (
-        <button className="linklike" onClick={() => onChange(EMPTY_FILTERS)}>
+        <button className="link" onClick={() => onChange(EMPTY_FILTERS)}>
           Сбросить
         </button>
       )}
@@ -84,13 +98,13 @@ export function LibraryFilterBar({
   );
 }
 
-/** Метки теста: предмет, класс, сложность. */
-export function TestTags({ item }: { item: Pick<LibraryItem, "subject" | "gradeLevel" | "difficulty"> }) {
+/** Сложность: римская цифра золотом + слово. */
+export function Level({ difficulty, short }: { difficulty: Difficulty; short?: boolean }) {
+  if (!difficulty) return <span className="level muted">{short ? "—" : "не указан"}</span>;
   return (
-    <span className="tags">
-      {item.subject && <span className="tag">{item.subject}</span>}
-      {item.gradeLevel && <span className="tag">{item.gradeLevel} кл.</span>}
-      {item.difficulty && <span className={`tag d-${item.difficulty}`}>{DIFFICULTY_LABEL[item.difficulty]}</span>}
+    <span className="level">
+      <span className="roman">{ROMAN[difficulty]}</span>
+      {!short && <span className="level-word">{DIFFICULTY_LABEL[difficulty]}</span>}
     </span>
   );
 }

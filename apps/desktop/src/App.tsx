@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { TestDoc } from "@testor/shared";
-import { TopNav, type Section } from "./components/TopNav";
+import { TopNav, type LiveLesson, type Section } from "./components/TopNav";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { lessonView, takeOpenedFiles, testOpen } from "./api";
@@ -23,11 +23,29 @@ export function App() {
   // Редактор теста открывается поверх разделов, на весь экран.
   const [editor, setEditor] = useState<EditorState | null>(null);
 
-  // Если урок уже идёт (программу перезапустили посреди урока) — сразу открываем его.
+  // Идущий урок — для индикатора в шапке. Если урок уже идёт (программу перезапустили
+  // посреди урока) — сразу открываем его.
+  const [live, setLive] = useState<LiveLesson | null>(null);
+  const loadLive = () =>
+    lessonView()
+      .then((v) => setLive(v ? { className: v.lesson.className, startedAt: v.lesson.startedAt } : null))
+      .catch(() => {});
+  // Урок могли начать или завершить на текущей вкладке — перечитываем при переходе.
   useEffect(() => {
+    loadLive();
+  }, [section, editor]);
+  useEffect(() => {
+    const load = loadLive;
     lessonView()
       .then((v) => v && setSection("lesson"))
       .catch(() => {});
+    load();
+    const unlisten = listen("lesson-changed", load);
+    const timer = setInterval(load, 5000);
+    return () => {
+      clearInterval(timer);
+      unlisten.then((f) => f());
+    };
   }, []);
 
   const [openError, setOpenError] = useState<string | null>(null);
@@ -79,7 +97,7 @@ export function App() {
 
   return (
     <div className="shell">
-      <TopNav current={section} onChange={setSection} />
+      <TopNav current={section} onChange={setSection} live={live} />
       {openError && (
         <div className="alert app-alert" onClick={() => setOpenError(null)}>
           {openError}

@@ -2,8 +2,11 @@ import { useEffect, useState } from "react";
 import type { QuestionStat } from "@testor/shared";
 import { workStats } from "../api";
 
-/** Сводка по вопросам: какая доля ответила верно; по клику — какие варианты выбирали. */
-export function QuestionStats({ workId, version }: { workId: string; version: string }) {
+/**
+ * Сводка по вопросам: доля верных; по клику — какие варианты выбирали.
+ * stacked — узкая колонка журнала: полоска под строкой.
+ */
+export function QuestionStats({ workId, version, stacked }: { workId: string; version: string; stacked?: boolean }) {
   const [stats, setStats] = useState<QuestionStat[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
 
@@ -13,35 +16,41 @@ export function QuestionStats({ workId, version }: { workId: string; version: st
 
   if (!stats) return null;
   return (
-    <div className="qstats">
+    <div className={stacked ? "qstats stacked" : "qstats"}>
       {stats.map((q) => {
         const pct = q.answered ? Math.round((100 * q.correct) / q.answered) : null;
-        const tone = pct === null ? "none" : pct >= 70 ? "good" : pct >= 40 ? "mid" : "bad";
+        const tone = pct === null ? "" : pct >= 70 ? "good" : pct >= 40 ? "mid" : "bad";
+        const bar = (
+          <span className={`bar ${tone}`}>
+            <span style={{ width: `${pct ?? 0}%` }} />
+          </span>
+        );
         return (
           <div key={q.id} className="qstat">
-            <button className="qstat-row" onClick={() => setOpen(open === q.id ? null : q.id)}>
+            <button className="qstat-row" onClick={() => setOpen(open === q.id ? null : q.id)} aria-expanded={open === q.id}>
               <span className="qstat-num">{q.number}</span>
               <span className="qstat-text">{q.text || "Вопрос с картинкой"}</span>
-              <span className={`qstat-bar ${tone}`}>
-                <span style={{ width: `${pct ?? 0}%` }} />
-              </span>
-              <span className="qstat-val">
-                {pct === null ? "нет ответов" : `${q.correct} из ${q.answered} верно`}
-              </span>
+              {!stacked && bar}
+              <span className="qstat-val num">{pct === null ? "нет ответов" : `${q.correct} из ${q.answered}`}</span>
             </button>
+            {stacked && bar}
             {open === q.id && (
-              <ul className="qstat-options">
+              <div className="qstat-options">
                 {q.options.map((o) => (
-                  <li key={o.id} className={o.correct ? "correct" : ""}>
-                    <span className="qstat-opt-text">
-                      {o.correct && "✓ "}
-                      {o.text || "картинка"}
+                  <div key={o.id} className={o.correct ? "ok-text" : ""}>
+                    <span>
+                      {o.text || "картинка"} {o.correct && <i className="small">верный</i>}
                     </span>
-                    <span className="muted">выбрали: {o.chosen}</span>
-                  </li>
+                    <span className="num">выбрали {o.chosen}</span>
+                  </div>
                 ))}
-                {q.attempts > q.answered && <li className="muted">без ответа: {q.attempts - q.answered}</li>}
-              </ul>
+                {q.attempts > q.answered && (
+                  <div className="muted">
+                    <span>без ответа</span>
+                    <span className="num">{q.attempts - q.answered}</span>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         );

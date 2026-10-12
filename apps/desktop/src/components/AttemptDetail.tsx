@@ -2,14 +2,16 @@ import { useEffect, useState } from "react";
 import { formatScore, type AttemptReport } from "@testor/shared";
 import { attemptDetail } from "../api";
 import { useAssetUrl } from "../serverUrl";
+import { count, POINTS } from "../text";
+import { Icon } from "./Icon";
 
 const STATUS: Record<AttemptReport["status"], string> = {
   in_progress: "ещё отвечает",
-  submitted: "сдал сам",
-  closed: "закрыта по времени или учителем",
+  submitted: "сдано",
+  closed: "закрыто по времени или учителем",
 };
 
-/** Разбор работы ученика для учителя: его ответы и правильные варианты. */
+/** T14: работа ученика по вопросам с правильными ответами — панель справа, класс остаётся виден. */
 export function AttemptDetail({
   workId,
   participantId,
@@ -36,61 +38,64 @@ export function AttemptDetail({
   }, [onClose]);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal detail" role="dialog" aria-label="Работа ученика">
+    <>
+      <div className="side-backdrop" onClick={onClose} />
+      <aside className="side-panel" role="dialog" aria-label="Работа ученика">
         {error && <div className="alert">{error}</div>}
-        {!report ? (
-          !error && <p className="muted">Загрузка…</p>
-        ) : (
+        {report && (
           <>
-            <div className="detail-head">
-              <div>
-                <h3>{report.name}</h3>
-                <div className="muted small">
+            <div className="panel-head">
+              <div className="title-block">
+                <div className="kicker">
                   {report.title} · {STATUS[report.status]}
                 </div>
+                <h2 className="panel-title">{report.name}</h2>
               </div>
-              <div className="detail-score">
-                {report.status !== "in_progress" && <span className={`grade-badge g${report.grade}`}>{report.grade}</span>}
-                <span>
-                  {formatScore(report.score)}/{formatScore(report.maxScore)} б. · {Math.round(report.percent)}%
-                </span>
-              </div>
+              <button className="btn btn-ghost ink btn-icon" onClick={onClose} title="Закрыть (Esc)">
+                <Icon name="x" />
+              </button>
             </div>
-            <ol className="detail-questions">
-              {report.questions.map((q) => (
-                <li key={q.id} className={q.isCorrect ? "right" : q.answered ? "wrong" : "empty"}>
-                  <div className="dq-head">
-                    <b>
-                      {q.isCorrect ? "✓" : "✗"} Вопрос {q.number}
-                    </b>
-                    <span className="muted small">
-                      {formatScore(q.earned)}/{formatScore(q.points)} б.{!q.answered && " · без ответа"}
-                    </span>
-                  </div>
-                  {q.text && <div className="dq-text">{q.text}</div>}
-                  {q.imageId && assetUrl && <img className="dq-img" src={assetUrl(report.workId, q.imageId)} alt="" />}
-                  <ul className="dq-options">
-                    {q.options.map((o) => (
-                      <li key={o.id} className={[o.chosen && "chosen", o.correct && "correct"].filter(Boolean).join(" ")}>
-                        <span className="dq-mark">{o.chosen ? "●" : "○"}</span>
-                        <span>
-                          {o.text}
-                          {o.imageId && assetUrl && <img className="dq-img small" src={assetUrl(report.workId, o.imageId)} alt="" />}
-                        </span>
-                        {o.correct && <span className="dq-tag">верный</span>}
-                      </li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
-            </ol>
+            <div className="panel-score">
+              {report.status !== "in_progress" && <span className={`grade xl g${report.grade}`}>{report.grade}</span>}
+              <span className="num">
+                {formatScore(report.score)} / {count(report.maxScore, POINTS)} · {Math.round(report.percent)}%
+              </span>
+            </div>
+            {report.questions.map((q) => (
+              <div key={q.id} className="panel-q">
+                <div className="panel-q-head">
+                  <span className={q.isCorrect ? "ok-text" : "bad-text"}>
+                    <Icon name={q.isCorrect ? "check" : "x"} stroke={1.8} />
+                  </span>
+                  <span className="kicker" style={{ color: "var(--n700)" }}>
+                    Вопрос {q.number}
+                  </span>
+                  <span className="num muted" style={{ marginLeft: "auto" }}>
+                    {formatScore(q.earned)} / {formatScore(q.points)}
+                    {!q.answered && " · без ответа"}
+                  </span>
+                </div>
+                {q.text && <div className="panel-q-text">{q.text}</div>}
+                {q.imageId && assetUrl && <img className="panel-img" src={assetUrl(report.workId, q.imageId)} alt="" />}
+                {q.options.map((o) => {
+                  const cls = o.correct ? "ok-text" : o.chosen ? "bad-text" : "muted";
+                  const note = o.chosen && o.correct ? "выбран · верный" : o.correct ? "верный" : o.chosen ? "выбран" : "";
+                  return (
+                    <div key={o.id} className={`panel-opt ${cls}`}>
+                      <span className={o.chosen ? "ring filled" : "ring"} />
+                      <span>
+                        {o.text}
+                        {o.imageId && assetUrl && <img className="panel-img small" src={assetUrl(report.workId, o.imageId)} alt="" />}
+                      </span>
+                      {note && <span className="panel-note">{note}</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </>
         )}
-        <div className="modal-actions">
-          <button onClick={onClose}>Закрыть</button>
-        </div>
-      </div>
-    </div>
+      </aside>
+    </>
   );
 }

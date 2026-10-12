@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import type { Asset } from "@testor/shared";
 import { assetSrc } from "../model";
+import { Icon } from "./Icon";
 
 interface Props {
   asset: Asset | undefined;
@@ -34,11 +35,12 @@ export function ImageSlot({ asset, onPick, onRemove, compact }: Props) {
         {picker}
         <button
           type="button"
-          className={compact ? "icon-btn" : "ghost"}
+          className={compact ? "btn btn-icon" : "btn btn-secondary image-add"}
           title="Добавить картинку (можно вставить из буфера: Cmd/Ctrl+V)"
           onClick={() => input.current?.click()}
         >
-          {compact ? "🖼" : "🖼 Добавить картинку"}
+          <Icon name="image" />
+          {!compact && " Добавить картинку"}
         </button>
       </>
     );
@@ -49,7 +51,7 @@ export function ImageSlot({ asset, onPick, onRemove, compact }: Props) {
       {picker}
       <img src={assetSrc(asset)} alt="" onClick={() => input.current?.click()} title="Заменить картинку" />
       <button type="button" className="image-remove" title="Убрать картинку" onClick={onRemove}>
-        ✕
+        <Icon name="x" size={13} />
       </button>
     </div>
   );

@@ -48,16 +48,16 @@ function Dialog({ req, onClose }: { req: DialogRequest<string>; onClose: (id: st
   }, [onClose]);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose(null)}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={req.title}>
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose(null)}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-label={req.title}>
         <h3>{req.title}</h3>
-        {req.text && <div className="modal-text">{req.text}</div>}
-        <div className="modal-actions">
+        {req.text && <div className="dialog-text">{req.text}</div>}
+        <div className="dialog-actions">
           {req.buttons.map((b) => (
             <button
               key={b.id}
               ref={b.kind === "primary" ? primaryRef : undefined}
-              className={b.kind}
+              className={b.kind === "primary" ? "btn btn-primary" : b.kind === "danger" ? "btn btn-secondary danger" : "btn btn-secondary"}
               onClick={() => onClose(b.id)}
             >
               {b.label}

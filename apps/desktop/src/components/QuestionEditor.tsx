@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AnswerOption, Asset, Question, QuestionType } from "@testor/shared";
 import { changeType, imageFromClipboard, move, newOption, questionIssues, toggleCorrect } from "../model";
+import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 
 interface Props {
@@ -71,20 +72,20 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
     <div className="qedit">
       <div className="qedit-head">
         <h2>
-          Вопрос {index + 1} <span className="muted">из {total}</span>
+          Вопрос {index + 1} <span className="of">из {total}</span>
         </h2>
         <div className="qedit-actions">
-          <button className="ghost" onClick={onDuplicate} title="Создать копию вопроса">
-            Дублировать
+          <button className="btn btn-ghost ink" onClick={onDuplicate} title="Создать копию вопроса">
+            <Icon name="copy" /> Дублировать
           </button>
-          <button className="ghost danger" onClick={onDelete}>
-            Удалить
+          <button className="btn btn-ghost danger" onClick={onDelete}>
+            <Icon name="trash" /> Удалить
           </button>
         </div>
       </div>
 
       <div className="qedit-row">
-        <div className="segmented" role="radiogroup" aria-label="Тип вопроса">
+        <div className="seg" role="radiogroup" aria-label="Тип вопроса">
           {(
             [
               ["single", "Один ответ"],
@@ -102,9 +103,10 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
             </button>
           ))}
         </div>
-        <label className="points">
-          Баллы
+        <label className="meta-field">
+          <span className="label">Баллы</span>
           <input
+            className="input short num"
             type="number"
             min={0.5}
             step={0.5}
@@ -116,7 +118,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
 
       <textarea
         ref={textRef}
-        className="qtext-input"
+        className="input qtext-input"
         placeholder="Текст вопроса"
         rows={2}
         value={q.text}
@@ -131,23 +133,23 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
         onRemove={() => onChange({ ...q, imageId: null })}
       />
 
-      <h3 className="options-title">
-        Варианты ответа{" "}
-        <span className="muted">
-          — отметьте {q.type === "single" ? "правильный" : "все правильные"}
-        </span>
-      </h3>
+      <div className="options-title">
+        <span className="kicker">Варианты ответа</span>
+        <span className="hint">отметьте {q.type === "single" ? "правильный" : "все правильные"}</span>
+      </div>
 
-      <ul className="options">
+      <div className="options">
         {q.options.map((o, i) => (
-          <li key={o.id} className={o.correct ? "correct" : ""}>
-            <input
-              type={q.type === "single" ? "radio" : "checkbox"}
-              className="correct-mark"
-              checked={o.correct}
-              onChange={() => onChange(toggleCorrect(q, o.id))}
+          <div key={o.id} className="option">
+            <button
+              className={`${q.type === "single" ? "correct-mark radio" : "correct-mark"}${o.correct ? " on" : ""}`}
+              role={q.type === "single" ? "radio" : "checkbox"}
+              aria-checked={o.correct}
+              onClick={() => onChange(toggleCorrect(q, o.id))}
               title="Правильный ответ"
-            />
+            >
+              {o.correct && (q.type === "single" ? <span className="dot" /> : <Icon name="check" size={12} stroke={2.2} />)}
+            </button>
             <div className="option-body">
               <input
                 data-option={o.id}
@@ -177,6 +179,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
                 />
               )}
             </div>
+            <span className="option-note">{o.correct ? "верный" : ""}</span>
             <div className="option-tools">
               {!o.imageId && (
                 <ImageSlot
@@ -186,35 +189,37 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
                   onRemove={() => {}}
                 />
               )}
-              <button className="icon-btn" title="Выше" disabled={i === 0} onClick={() => setOptions(move(q.options, i, i - 1))}>
-                ↑
+              <button className="btn btn-icon" title="Выше" disabled={i === 0} onClick={() => setOptions(move(q.options, i, i - 1))}>
+                <Icon name="up" />
               </button>
               <button
-                className="icon-btn"
+                className="btn btn-icon"
                 title="Ниже"
                 disabled={i === q.options.length - 1}
                 onClick={() => setOptions(move(q.options, i, i + 1))}
               >
-                ↓
+                <Icon name="dn" />
               </button>
-              <button className="icon-btn" title="Удалить вариант" onClick={() => removeOption(i)}>
-                ✕
+              <button className="btn btn-icon" title="Удалить вариант" onClick={() => removeOption(i)}>
+                <Icon name="x" />
               </button>
             </div>
-          </li>
+          </div>
         ))}
-      </ul>
-      <button className="ghost" onClick={() => addOptionAfter(q.options.length - 1)}>
-        + Вариант
-      </button>
-      <p className="hint muted">Enter — к следующему варианту (в последнем — новый), Backspace в пустом — удалить. Картинку можно вставить из буфера.</p>
+      </div>
+      <div className="options-foot">
+        <button className="btn btn-ghost" onClick={() => addOptionAfter(q.options.length - 1)}>
+          <Icon name="plus" /> Вариант
+        </button>
+        <span className="small muted">
+          <kbd>Enter</kbd> — следующий вариант · <kbd>Backspace</kbd> в пустом — удалить · картинку можно вставить из буфера
+        </span>
+      </div>
 
       {issues.length > 0 && (
-        <ul className="issues">
-          {issues.map((t) => (
-            <li key={t}>{t}</li>
-          ))}
-        </ul>
+        <div className="q-issues">
+          <Icon name="alert" size={14} /> {issues.join(" · ")}
+        </div>
       )}
     </div>
   );

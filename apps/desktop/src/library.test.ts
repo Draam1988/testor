@@ -49,6 +49,7 @@ describe("optionsOf / usageText", () => {
   });
   it("текст использования", () => {
     expect(usageText(items[0])).toBe("новый");
-    expect(usageText(items[1])).toMatch(/^проводился 2 раза · .+ · 7Б$/);
+    expect(usageText(items[1])).toMatch(/^2 раза · последний .+, 7Б$/);
+    expect(usageText(item("x", { usage: { count: 1, lastAt: null, lastClass: null } }))).toBe("1 раз");
   });
 });

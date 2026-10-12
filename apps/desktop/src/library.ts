@@ -46,14 +46,19 @@ export function optionsOf(items: LibraryItem[], key: "subject" | "gradeLevel"): 
   return [...seen.values()].sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
 }
 
-/** «проводился 3 раза · 12 окт · 5А» или «новый». */
+const times = (n: number) => `${n} ${n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "раза" : "раз"}`;
+
+/** «2 раза · последний 11 окт., 5А», «1 раз · 7 окт.» или «новый». */
 export function usageText(i: LibraryItem): string {
   const { count, lastAt, lastClass } = i.usage;
   if (count === 0) return "новый";
-  const times = count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? "раза" : "раз";
-  const date = lastAt !== null ? new Date(lastAt).toLocaleDateString([], { day: "numeric", month: "short" }) : "";
-  return [`проводился ${count} ${times}`, date, lastClass].filter(Boolean).join(" · ");
+  const date = lastAt !== null ? new Date(lastAt).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : "";
+  const last = [date, lastClass].filter(Boolean).join(", ");
+  return [times(count), last && (count > 1 ? `последний ${last}` : last)].filter(Boolean).join(" · ");
 }
+
+/** Коротко: «2 раза» или «новый». */
+export const usageShort = (i: LibraryItem) => (i.usage.count === 0 ? "новый" : times(i.usage.count));
 
 /**
  * Фильтры помнятся, пока программа открыта (переходы между вкладками), и сбрасываются

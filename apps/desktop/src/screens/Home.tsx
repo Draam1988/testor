@@ -3,7 +3,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { LibraryItem, TestDoc } from "@testor/shared";
 import { libraryList, testOpen, testsDir } from "../api";
 import { LaunchWork } from "../components/LaunchWork";
-import { LibraryFilterBar, TestTags } from "../components/LibraryFilterBar";
+import { Icon } from "../components/Icon";
+import { LibraryFilterBar, Level } from "../components/LibraryFilterBar";
 import { filterLibrary, recallFilters, rememberFilters, usageText, type LibraryFilters } from "../library";
 
 interface Props {
@@ -65,59 +66,75 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
   };
 
   return (
-    <div className="app home">
+    <div className="page">
+      <div className="page-head">
+        <div className="title-block">
+          <div className="kicker">Библиотека</div>
+          <h1 className="page-title">Тесты</h1>
+        </div>
+        <div className="page-actions">
+          <button className="btn btn-secondary btn-tall" onClick={pickFile}>
+            Открыть файл…
+          </button>
+          <button className="btn btn-primary btn-tall" onClick={onNew}>
+            <Icon name="plus" /> Новый тест
+          </button>
+        </div>
+      </div>
+
       {error && (
         <div className="alert" onClick={() => setError(null)}>
           {error}
         </div>
       )}
 
-      <div className="home-actions">
-        <button className="primary big" onClick={onNew}>
-          + Новый тест
-        </button>
-        <button className="big" onClick={pickFile}>
-          Открыть…
-        </button>
-      </div>
-
       {items && items.length > 0 && <LibraryFilterBar items={items} filters={filters} onChange={setFilters} />}
 
-      <section>
-        {items === null ? null : items.length === 0 ? (
-          <p className="muted">
-            Здесь появятся ваши тесты. Они хранятся в папке <code>{folder}</code> — туда же можно положить тесты,
-            полученные от коллег.
-          </p>
-        ) : shown.length === 0 ? (
-          <p className="muted">Под выбранные фильтры тестов нет.</p>
-        ) : (
-          <ul className="library">
-            {shown.map((i) => (
-              <li key={i.path}>
-                <button className="lib-open" onClick={() => openPath(i.path)} title={i.path}>
-                  <span className="lib-title">{i.title.trim() || "Без названия"}</span>
-                  <span className="lib-meta">
-                    <TestTags item={i} />
-                    <span className="muted small">
-                      {i.questionCount} вопр. · <span className={i.usage.count ? "" : "new-mark"}>{usageText(i)}</span>
-                    </span>
-                  </span>
-                </button>
-                <button className="distribute-btn" onClick={() => startDistribute(i.path)} title="Раздать тест ученикам по QR-коду">
-                  Раздать
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {items && items.length > 0 && (
-          <p className="muted small lib-foot">
-            {shown.length === items.length ? `Тестов: ${items.length}` : `Показано ${shown.length} из ${items.length}`} · папка{" "}
-            <code>{folder}</code>
-          </p>
-        )}
-      </section>
+      {items === null ? null : items.length === 0 ? (
+        <p className="empty-note">
+          Здесь появятся ваши тесты. Они хранятся в папке <span className="italic">{folder}</span> — туда же можно
+          положить тесты, полученные от коллег.
+        </p>
+      ) : (
+        <div className="lib-table">
+          <div className="lib-row lib-head">
+            <span>Тест</span>
+            <span>Предмет</span>
+            <span>Класс</span>
+            <span>Уровень</span>
+            <span>Вопр.</span>
+            <span>Проводился</span>
+            <span />
+          </div>
+          {shown.map((i) => (
+            <div key={i.path} className="lib-row" onClick={() => openPath(i.path)} title={i.path}>
+              <span className="lib-title">{i.title.trim() || "Без названия"}</span>
+              <span>{i.subject}</span>
+              <span className="num">{i.gradeLevel}</span>
+              <Level difficulty={i.difficulty} />
+              <span className="num">{i.questionCount}</span>
+              <span className={i.usage.count ? "lib-usage" : "lib-usage new"}>{usageText(i)}</span>
+              <button
+                className="btn btn-primary"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  startDistribute(i.path);
+                }}
+                title="Раздать тест ученикам по QR-коду"
+              >
+                Раздать
+              </button>
+            </div>
+          ))}
+          {shown.length === 0 && <p className="empty-note">Под выбранные фильтры тестов нет.</p>}
+        </div>
+      )}
+      {items && items.length > 0 && (
+        <div className="small muted">
+          {shown.length === items.length ? `Тестов: ${items.length}` : `Показано ${shown.length} из ${items.length}`} · папка{" "}
+          <span className="italic">{folder}</span>
+        </div>
+      )}
       {distribute && (
         <LaunchWork
           doc={distribute.doc}

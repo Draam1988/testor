@@ -4,9 +4,14 @@ import { formatScore, type LessonSummary, type WorkResults } from "@testor/share
 import { historyExportCsv, historyOverview, historyWork, testsDir } from "../api";
 import { AttemptDetail } from "../components/AttemptDetail";
 import { QuestionStats } from "../components/QuestionStats";
+import { Icon } from "../components/Icon";
+import { count, plural, POINTS, QUESTIONS } from "../text";
 
-const dateTime = (ms: number) =>
-  new Date(ms).toLocaleString([], { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+/** «12 октября, 14:05». */
+const dateTime = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })}, ${d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
+};
 
 /** Журнал: проведённые уроки и работы, результаты, выгрузка в Excel. */
 export function History() {
@@ -23,59 +28,55 @@ export function History() {
   if (workId) return <WorkResultsView workId={workId} onBack={() => setWorkId(null)} />;
 
   return (
-    <div className="app history">
+    <div className="page">
+      <div className="title-block" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <div className="kicker">История работ</div>
+        <h1 className="page-title">Журнал</h1>
+      </div>
       {error && <div className="alert">{error}</div>}
       {lessons && lessons.length === 0 && (
-        <div className="empty-state">
-          <h2>Журнал пуст</h2>
-          <p className="muted">Здесь появятся проведённые работы: кто писал, баллы, оценки и разбор по вопросам.</p>
-        </div>
+        <p className="empty-note">Здесь появятся проведённые работы: кто писал, баллы, оценки и разбор по вопросам.</p>
       )}
       {lessons?.map(({ lesson, works }) => (
-        <section key={lesson.id} className="history-lesson">
-          <div className="history-lesson-head">
-            <b>{dateTime(lesson.startedAt)}</b>
-            <span className="muted">
-              {lesson.className ?? "открытый урок"}
-              {!lesson.endedAt && " · идёт сейчас"}
+        <div key={lesson.id} className="jr-lesson">
+          <div className="jr-head">
+            <span className="jr-date">{dateTime(lesson.startedAt)}</span>
+            <span className="muted">{lesson.className ?? "открытый урок"}</span>
+            <span className={lesson.endedAt ? "italic small muted" : "italic small ok-text"}>
+              {lesson.endedAt ? "завершён" : "идёт сейчас"}
             </span>
           </div>
-          <ul className="history-works">
-            {works.map((w) => (
-              <li key={w.work.id}>
-                <button onClick={() => setWorkId(w.work.id)}>
-                  <span className="hw-title">{w.work.title}</span>
-                  <span className="muted small">
-                    {new Date(w.work.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                    {w.work.endedAt === null && " · идёт"}
-                  </span>
-                  <span className="hw-stat">
-                    писали: {w.participants}
-                    {w.finished < w.participants && `, сдали: ${w.finished}`}
-                  </span>
-                  <span className="hw-avg">
-                    {w.avgPercent === null ? "—" : `в среднем ${Math.round(w.avgPercent)}%`}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
+          {works.map((w) => (
+            <button key={w.work.id} className="jr-row" onClick={() => setWorkId(w.work.id)}>
+              <span className="lib-title">{w.work.title}</span>
+              <span className="num muted">
+                {new Date(w.work.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                {w.work.endedAt === null && " · идёт"}
+              </span>
+              <span className="muted">
+                писали {w.participants} · сдали {w.finished}
+              </span>
+              <span className="jr-avg">
+                {w.avgPercent === null ? (
+                  <span className="muted">—</span>
+                ) : (
+                  <>
+                    <b className="num">{Math.round(w.avgPercent)}%</b> <span className="small muted">в среднем</span>
+                  </>
+                )}
+              </span>
+              <span className="muted">
+                <Icon name="chev" />
+              </span>
+            </button>
+          ))}
+        </div>
       ))}
     </div>
   );
 }
 
-/** Русское склонение после числа: 1 ученик, 2 ученика, 5 учеников. */
-function plural(n: number, [one, few, many]: [string, string, string]) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
-}
-
-const STATUS: Record<string, string> = { in_progress: "не сдал", submitted: "сдал", closed: "время вышло" };
+const STATUS: Record<string, string> = { in_progress: "не сдано", submitted: "сдано", closed: "время вышло" };
 
 function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => void }) {
   const [r, setR] = useState<WorkResults | null>(null);
@@ -112,97 +113,118 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
   const dist = [5, 4, 3, 2].map((g) => [g, graded.filter((x) => x.grade === g).length] as const);
 
   return (
-    <div className="app history">
-      <button className="ghost" onClick={onBack}>
-        ← Журнал
-      </button>
+    <div className="page">
       {error && <div className="alert">{error}</div>}
-      {notice && <div className="notice">{notice}</div>}
       {r && (
         <>
-          <div className="results-head">
-            <div>
-              <h2>{r.work.title}</h2>
-              <span className="muted">
-                {dateTime(r.work.startedAt)} · {r.lesson.className ?? "открытый урок"} · вопросов: {r.work.questionCount}, баллов:{" "}
-                {formatScore(r.work.maxScore)}
-              </span>
+          <div className="page-head">
+            <div className="title-block">
+              <button className="link back-link" onClick={onBack}>
+                <Icon name="back" size={14} /> Журнал
+              </button>
+              <div className="kicker">
+                {dateTime(r.work.startedAt)} · {r.lesson.className ?? "открытый урок"} · {count(r.work.questionCount, QUESTIONS)},{" "}
+                {count(r.work.maxScore, POINTS)}
+              </div>
+              <h1 className="page-title">{r.work.title}</h1>
             </div>
-            <span className="spacer" />
-            <button className="primary" onClick={exportCsv} disabled={!r.rows.length}>
-              Выгрузить в Excel (CSV)
+            <button className="btn btn-primary btn-tall" onClick={exportCsv} disabled={!r.rows.length}>
+              <Icon name="download" /> Выгрузить в Excel (CSV)
             </button>
           </div>
+          {notice && (
+            <div className="notice">
+              <Icon name="check" size={12} stroke={2.2} /> {notice}
+            </div>
+          )}
 
           {graded.length > 0 && (
-            <div className="summary-tiles">
-              <div className="tile">
-                <b>{Math.round(avg!)}%</b>
-                <span className="muted small">средний результат</span>
+            <div className="summary-strip">
+              <div className="summary-main">
+                <span className="big-num num" style={{ fontSize: 46 }}>
+                  {Math.round(avg!)}%
+                </span>
+                <span className="small muted">средний результат</span>
               </div>
               {dist.map(([g, n]) => (
-                <div key={g} className="tile">
-                  <b>
-                    <span className={`grade-badge g${g}`}>{g}</span> {n}
-                  </b>
-                  <span className="muted small">{plural(n, ["ученик", "ученика", "учеников"])}</span>
+                <div key={g} className="summary-cell">
+                  <span className={`grade lg g${g}`}>{g}</span>
+                  <span className="summary-n">
+                    <b className="num">{n}</b>
+                    <span className="small muted">{plural(n, ["ученик", "ученика", "учеников"])}</span>
+                  </span>
                 </div>
               ))}
             </div>
           )}
 
-          <section className="results-table-wrap">
-            <table className="results-table">
-              <thead>
-                <tr>
-                  <th>№</th>
-                  <th className="name-col">Ученик</th>
-                  <th>Статус</th>
-                  <th>Баллы</th>
-                  <th>%</th>
-                  <th>Оценка</th>
-                  {r.questionPoints.map((_, i) => (
-                    <th key={i} className="q-col" title={`Вопрос ${i + 1}`}>
-                      {i + 1}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {r.rows.map((row, i) => (
-                  <tr key={row.participantId} onClick={() => setDetailOf(row.participantId)} title="Открыть работу ученика">
-                    <td className="muted">{i + 1}</td>
-                    <td className="name-col">{row.name}</td>
-                    <td className={`status-${row.status}`}>{STATUS[row.status]}</td>
-                    <td>{row.score === null ? "—" : `${formatScore(row.score)}/${formatScore(r.work.maxScore)}`}</td>
-                    <td>{row.percent === null ? "—" : Math.round(row.percent)}</td>
-                    <td>{row.grade !== null && <span className={`grade-badge g${row.grade}`}>{row.grade}</span>}</td>
-                    {row.perQuestion.map((v, q) => (
-                      <td key={q} className={`q-col ${v >= r.questionPoints[q] ? "q-ok" : "q-bad"}`}>
-                        {v >= r.questionPoints[q] ? "✓" : "✗"}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {r.rows.length === 0 && <p className="muted">Никто не открывал эту работу.</p>}
-            {r.absent.length > 0 && (
-              <p className="muted small absent-list">
-                Не писали ({r.absent.length}): {r.absent.join(", ")}
-              </p>
+          <div className="results-cols">
+            <div className="results-table">
+              <div className="res-row res-head" style={gridStyle(r.questionPoints.length)}>
+                <span>№</span>
+                <span>Ученик</span>
+                <span>Статус</span>
+                <span>Баллы</span>
+                <span>%</span>
+                <span>Оценка</span>
+                <span className="res-qs">{r.questionPoints.map((_, i) => i + 1).join(" · ")}</span>
+              </div>
+              {r.rows.map((row, i) => (
+                <button
+                  key={row.participantId}
+                  className="res-row"
+                  style={gridStyle(r.questionPoints.length)}
+                  onClick={() => setDetailOf(row.participantId)}
+                  title="Открыть работу ученика"
+                >
+                  <span className="muted num">{i + 1}</span>
+                  <span className="res-name">{row.name}</span>
+                  <span className={`italic small ${row.status === "closed" ? "warn-text" : row.status === "in_progress" ? "muted" : ""}`}>
+                    {STATUS[row.status]}
+                  </span>
+                  <span className="num">{row.score === null ? "—" : `${formatScore(row.score)} / ${formatScore(r.work.maxScore)}`}</span>
+                  <span className="num">{row.percent === null ? "—" : Math.round(row.percent)}</span>
+                  <span>{row.grade !== null && <span className={`grade g${row.grade}`}>{row.grade}</span>}</span>
+                  <span className="res-qs marks">
+                    {row.status !== "in_progress" &&
+                      row.perQuestion.map((v, q) =>
+                        v >= r.questionPoints[q] ? (
+                          <span key={q} className="ok-text">
+                            <Icon name="check" stroke={1.8} />
+                          </span>
+                        ) : (
+                          <span key={q} className="bad-text">
+                            <Icon name="x" stroke={1.8} />
+                          </span>
+                        ),
+                      )}
+                  </span>
+                </button>
+              ))}
+              {r.rows.length === 0 && <p className="empty-note">Никто не открывал эту работу.</p>}
+              {r.absent.length > 0 && (
+                <div className="italic small muted" style={{ paddingTop: 12 }}>
+                  Не писали ({r.absent.length}): {r.absent.join(", ")}
+                </div>
+              )}
+            </div>
+            {r.rows.length > 0 && (
+              <div>
+                <div className="section-head" style={{ fontSize: 24 }}>
+                  По вопросам
+                </div>
+                <QuestionStats workId={r.work.id} version="" stacked />
+              </div>
             )}
-          </section>
-
-          {r.rows.length > 0 && (
-            <section>
-              <h2>По вопросам</h2>
-              <QuestionStats workId={r.work.id} version="" />
-            </section>
-          )}
+          </div>
           {detailOf && <AttemptDetail workId={r.work.id} participantId={detailOf} onClose={() => setDetailOf(null)} />}
         </>
       )}
     </div>
   );
 }
+
+/** Колонка отметок по вопросам растёт с их числом. */
+const gridStyle = (questions: number) => ({
+  gridTemplateColumns: `36px minmax(140px, 1fr) 120px 80px 50px 70px ${Math.max(90, questions * 23)}px`,
+});

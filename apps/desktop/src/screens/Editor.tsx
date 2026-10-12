@@ -3,6 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { Difficulty, Question, TestDoc } from "@testor/shared";
 import { libraryList, testSave, testsDir } from "../api";
+import { Icon } from "../components/Icon";
+import { count, POINTS, QUESTIONS } from "../text";
 import { optionsOf } from "../library";
 import { useDialog } from "../components/Dialog";
 import { Preview } from "../components/Preview";
@@ -61,7 +63,6 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
 
   const index = Math.max(0, doc.questions.findIndex((q) => q.id === selectedId));
   const question = doc.questions[index];
-  const problemCount = doc.questions.filter((q) => questionIssues(q).length > 0).length;
 
   const setQuestion = (q: Question) =>
     update((d) => ({ ...d, questions: d.questions.map((x) => (x.id === q.id ? q : x)) }));
@@ -242,20 +243,15 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
     if (await confirmLeave()) onClose();
   };
 
-  const status = saving
-    ? "Сохраняю…"
-    : dirty
-      ? "Не сохранено"
-      : path
-        ? "Сохранено"
-        : "Новый тест";
+  const problemNums = doc.questions.map((q, i) => (questionIssues(q).length ? i + 1 : 0)).filter(Boolean);
 
   return (
     <div className="editor">
       <header className="editor-head">
-        <button className="ghost" onClick={back} title="К списку тестов">
-          ← Тесты
+        <button className="btn btn-ghost ink" onClick={back} title="К библиотеке тестов">
+          <Icon name="back" /> Тесты
         </button>
+        <span className="vrule" />
         <input
           ref={titleRef}
           className="title-input"
@@ -264,47 +260,52 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
           autoFocus={!doc.title}
           onChange={(e) => update((d) => ({ ...d, title: e.target.value }))}
         />
-        <div className="editor-stats muted">
-          {doc.questions.length} вопр. · {totalPoints(doc)} балл.
+        <span className="muted editor-stats">
+          {count(doc.questions.length, QUESTIONS)} · {count(totalPoints(doc), POINTS)}
+        </span>
+        <span className={dirty ? "save-status dirty" : "save-status"}>{saving ? "· сохраняю…" : dirty ? "· не сохранено" : path ? "" : "· новый тест"}</span>
+        <div className="editor-actions">
+          <button className="btn btn-ghost ink" onClick={() => setPreview(true)}>
+            <Icon name="eye" /> Предпросмотр
+          </button>
+          <button className="btn btn-ghost ink" onClick={() => save(true)} title="Сохранить как… (Cmd/Ctrl+Shift+S)">
+            Сохранить как…
+          </button>
+          <button className="btn btn-secondary" onClick={() => save()} disabled={saving} title="Cmd/Ctrl+S">
+            Сохранить
+          </button>
+          <button className="btn btn-primary" onClick={distribute} title="Раздать тест ученикам по QR-коду">
+            Раздать <Icon name="arrow" />
+          </button>
         </div>
-        <span className={dirty ? "save-status dirty" : "save-status"}>{status}</span>
-        <button className="ghost" onClick={() => setPreview(true)}>
-          Предпросмотр
-        </button>
-        <button className="ghost" onClick={() => save(true)} title="Сохранить как… (Cmd/Ctrl+Shift+S)">
-          Сохранить как…
-        </button>
-        <button className="primary" onClick={() => save()} disabled={saving} title="Cmd/Ctrl+S">
-          Сохранить
-        </button>
-        <button className="primary distribute" onClick={distribute} title="Раздать тест ученикам по QR-коду">
-          Раздать
-        </button>
       </header>
 
       <div className="editor-meta">
-        <label>
-          Предмет
+        <label className="meta-field">
+          <span className="label">Предмет</span>
           <input
+            className="underline-input"
+            style={{ width: 180 }}
             list="subjects"
             placeholder="например, Математика"
             value={doc.subject}
             onChange={(e) => update((d) => ({ ...d, subject: e.target.value }))}
           />
         </label>
-        <label>
-          Класс
+        <label className="meta-field">
+          <span className="label">Класс</span>
           <input
-            className="grade-input"
+            className="underline-input"
+            style={{ width: 60 }}
             list="grades"
             placeholder="5"
             value={doc.gradeLevel}
             onChange={(e) => update((d) => ({ ...d, gradeLevel: e.target.value }))}
           />
         </label>
-        <div className="meta-difficulty">
-          Сложность
-          <div className="segmented small" role="radiogroup" aria-label="Сложность">
+        <div className="meta-field">
+          <span className="label">Сложность</span>
+          <div className="seg" role="radiogroup" aria-label="Сложность">
             {(
               [
                 ["", "—"],
@@ -325,6 +326,15 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
             ))}
           </div>
         </div>
+        {problemNums.length > 0 && (
+          <span className="meta-warn">
+            <Icon name="alert" size={14} />
+            {problemNums.length === 1
+              ? `Вопрос ${problemNums[0]} требует внимания.`
+              : `Вопросы ${problemNums.join(", ")} требуют внимания.`}{" "}
+            Сохранить можно, раздать — нет.
+          </span>
+        )}
         <datalist id="subjects">
           {suggest.subjects.map((x) => (
             <option key={x} value={x} />
@@ -340,11 +350,6 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
       {error && (
         <div className="alert editor-alert" onClick={() => setError(null)}>
           {error}
-        </div>
-      )}
-      {problemCount > 0 && (
-        <div className="editor-problems muted">
-          Требуют внимания вопросов: {problemCount} — отмечены «!» в списке. Сохранить можно, но запустить такой тест не получится.
         </div>
       )}
 

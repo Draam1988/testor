@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Question } from "@testor/shared";
 import { questionIssues } from "../model";
+import { Icon } from "./Icon";
 
 interface Props {
   questions: Question[];
@@ -23,7 +24,7 @@ export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd
 
   return (
     <aside className="qlist">
-      <div className="qlist-head">Вопросы: {questions.length}</div>
+      <div className="kicker qlist-head">Вопросы · {questions.length}</div>
       <ol>
         {questions.map((q, i) => {
           const issues = questionIssues(q);
@@ -58,7 +59,7 @@ export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd
               onDragEnd={endDrag}
             >
               <span className="qnum">{i + 1}</span>
-              <span className="qtext">{q.text.trim() || (q.imageId ? "🖼 Картинка" : "Новый вопрос")}</span>
+              <span className="qtext">{q.text.trim() || (q.imageId ? "Вопрос-картинка" : "Новый вопрос")}</span>
               {issues.length > 0 && (
                 <span className="qwarn" title={issues.join("\n")}>
                   !
@@ -69,10 +70,10 @@ export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd
         })}
       </ol>
       <div className="qlist-foot">
-        <button className="qlist-add" onClick={onAdd}>
-          + Вопрос
+        <button className="btn btn-secondary btn-tall qlist-add" onClick={onAdd}>
+          <Icon name="plus" /> Вопрос
         </button>
-        <button className="qlist-quick" onClick={onQuickInput} title="Вставить сразу несколько вопросов текстом">
+        <button className="btn btn-ghost" onClick={onQuickInput} title="Вставить сразу несколько вопросов текстом">
           Вставить текстом
         </button>
       </div>

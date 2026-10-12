@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { DeviceConnected } from "@testor/shared";
-import { QrPanel } from "../components/QrPanel";
+import { ConnectCheck, TroubleList } from "../components/QrPanel";
 
 /** Проверка связи: какие телефоны открыли страницу (без урока). */
 export function Connect() {
@@ -17,24 +17,43 @@ export function Connect() {
   }, []);
 
   return (
-    <div className="app">
-      <QrPanel />
-      <section>
-        <h2>Подключившиеся устройства: {devices.length}</h2>
-        {devices.length === 0 ? (
-          <p className="muted">Пока никого. Откройте адрес на телефоне.</p>
-        ) : (
-          <ul className="devices">
-            {devices.map((d) => (
-              <li key={d.ip}>
-                <b>{d.ip}</b>
-                <span className="muted">{shortUa(d.userAgent)}</span>
-                <span className="muted">{new Date(d.at).toLocaleTimeString()}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+    <div className="page connect-page">
+      <div className="connect-left">
+        <div className="title-block">
+          <div className="kicker">Без урока</div>
+          <h1 className="page-title">Проверка связи</h1>
+        </div>
+        <ConnectCheck />
+      </div>
+      <div className="connect-right">
+        <div>
+          <div className="section-head">
+            Подключившиеся устройства <span className="muted">· {devices.length}</span>
+          </div>
+          {devices.length === 0 ? (
+            <p className="empty-note" style={{ borderBottom: "1px solid var(--divider)" }}>
+              Пока никого. Откройте адрес на телефоне.
+            </p>
+          ) : (
+            <div className="devices">
+              {devices.map((d) => (
+                <div key={d.ip}>
+                  <span className="sdot online" />
+                  <b className="num">{d.ip}</b>
+                  <span className="muted">{shortUa(d.userAgent)}</span>
+                  <span className="muted num" style={{ marginLeft: "auto" }}>
+                    {new Date(d.at).toLocaleTimeString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div>
+          <div className="section-head">Телефон не открывает страницу?</div>
+          <TroubleList />
+        </div>
+      </div>
     </div>
   );
 }

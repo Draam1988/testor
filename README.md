@@ -4,6 +4,10 @@
 
 ТЗ и план: [docs/SPEC.md](docs/SPEC.md).
 
+## Дизайн
+
+Стиль «Classical» (антиква, тонкие линейки, золото как штрих). Шрифты Cormorant Garamond и Lora лежат локально в `packages/shared/fonts` (SIL OFL 1.1) — программа и сайт ученика работают без интернета. Значки — контуры в стиле Lucide (`packages/shared/src/icons.ts`).
+
 ## Структура
 
 ```

@@ -1,42 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { LibraryItem } from "@testor/shared";
 import { libraryList } from "../api";
-import { filterLibrary, recallFilters, rememberFilters, usageText, type LibraryFilters } from "../library";
-import { LibraryFilterBar, TestTags } from "./LibraryFilterBar";
+import { filterLibrary, recallFilters, rememberFilters, usageShort, type LibraryFilters } from "../library";
+import { LibraryFilterBar, Level } from "./LibraryFilterBar";
 
 const FILTERS_KEY = "picker";
 
-/** Выбор теста для запуска: фильтры сужают выпадающий список. */
-export function TestPicker({ onPick, onOpenFile }: { onPick: (path: string) => void; onOpenFile: () => void }) {
+/** Шаг 1 запуска работы: таблица тестов с фильтрами, выбор строкой. */
+export function TestPicker({
+  selected,
+  onSelect,
+  onOpenFile,
+}: {
+  selected: string | null;
+  onSelect: (path: string) => void;
+  onOpenFile: () => void;
+}) {
   const [items, setItems] = useState<LibraryItem[] | null>(null);
   const [filters, setFilters] = useState<LibraryFilters>(() => recallFilters(FILTERS_KEY));
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     libraryList()
       .then(setItems)
       .catch(() => setItems([]));
   }, []);
-
   useEffect(() => rememberFilters(FILTERS_KEY, filters), [filters]);
-
-  // Клик мимо списка — закрыть.
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
 
   const shown = useMemo(() => filterLibrary(items ?? [], filters), [items, filters]);
 
-  if (items === null) return <p className="muted small">Загрузка тестов…</p>;
+  if (items === null) return <p className="empty-note">Загрузка тестов…</p>;
   if (items.length === 0) {
     return (
-      <div className="picker-empty">
-        <span className="muted">В библиотеке пока нет тестов.</span>
-        <button className="ghost" onClick={onOpenFile}>
+      <div className="picker">
+        <p className="empty-note">В библиотеке пока нет тестов.</p>
+        <button className="btn btn-secondary" onClick={onOpenFile}>
           Открыть файл…
         </button>
       </div>
@@ -45,32 +42,28 @@ export function TestPicker({ onPick, onOpenFile }: { onPick: (path: string) => v
 
   return (
     <div className="picker">
-      <LibraryFilterBar items={items} filters={filters} onChange={(f) => { setFilters(f); setOpen(true); }} />
-      <div className="picker-box" ref={box}>
-        <button className="picker-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
-          <span>Выберите тест</span>
-          <span className="muted small">
-            {shown.length === items.length ? `всего ${items.length}` : `подходит ${shown.length} из ${items.length}`} ▾
-          </span>
-        </button>
-        {open && (
-          <ul className="picker-list" role="listbox">
-            {shown.map((i) => (
-              <li key={i.path}>
-                <button role="option" onClick={() => onPick(i.path)}>
-                  <span className="picker-title">{i.title.trim() || "Без названия"}</span>
-                  <TestTags item={i} />
-                  <span className="muted small picker-usage">
-                    {i.questionCount} вопр. · {usageText(i)}
-                  </span>
-                </button>
-              </li>
-            ))}
-            {shown.length === 0 && <li className="muted small picker-none">Под фильтры ничего не подходит</li>}
-          </ul>
-        )}
+      <LibraryFilterBar items={items} filters={filters} onChange={setFilters} autoFocus />
+      <div className="picker-list" role="listbox" aria-label="Тесты">
+        {shown.map((i) => (
+          <button
+            key={i.path}
+            role="option"
+            aria-selected={selected === i.path}
+            className={selected === i.path ? "picker-row on" : "picker-row"}
+            onClick={() => onSelect(i.path)}
+          >
+            <span className="lib-title">{i.title.trim() || "Без названия"}</span>
+            <span className="muted">{i.subject}</span>
+            <span>{i.gradeLevel && `${i.gradeLevel} кл.`}</span>
+            <Level difficulty={i.difficulty} short />
+            <span className="picker-usage">
+              {i.questionCount} вопр. · {usageShort(i)}
+            </span>
+          </button>
+        ))}
+        {shown.length === 0 && <p className="empty-note">Под фильтры ничего не подходит.</p>}
       </div>
-      <button className="linklike small" onClick={onOpenFile}>
+      <button className="link" onClick={onOpenFile}>
         Открыть файл не из библиотеки…
       </button>
     </div>
