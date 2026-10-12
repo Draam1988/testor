@@ -77,6 +77,8 @@ CREATE TABLE answers (
     answered_at INTEGER NOT NULL,
     PRIMARY KEY (attempt_id, question_id)
 );
+", "
+ALTER TABLE works ADD COLUMN results_released_at INTEGER;
 "];
 
 pub struct Journal {

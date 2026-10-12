@@ -3,6 +3,7 @@ mod journal;
 mod lessons;
 mod net;
 mod recent;
+mod reports;
 mod room;
 mod server;
 mod test_file;
@@ -237,6 +238,34 @@ fn participant_remove(
     Ok(())
 }
 
+#[tauri::command]
+fn work_release_results(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>, work_id: String) -> AppResult<()> {
+    j.release_results(&work_id, now_ms())?;
+    room.broadcast(room::RoomEvent::ResultsReleased);
+    Ok(())
+}
+
+#[tauri::command]
+fn work_stats(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<Vec<reports::QuestionStat>> {
+    let work = j.work(&work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+    reports::question_stats(&j, &work)
+}
+
+/// Разбор попытки ученика для учителя — с правильными ответами.
+#[tauri::command]
+fn attempt_detail(
+    j: State<Arc<journal::Journal>>,
+    work_id: String,
+    participant_id: String,
+) -> AppResult<reports::AttemptReport> {
+    let work = j.work(&work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+    let attempt = j
+        .attempt(&work_id, &participant_id)?
+        .ok_or_else(|| AppError::new("Ученик не открывал эту работу"))?;
+    let name = j.participant(&participant_id)?.map(|p| p.name).unwrap_or_default();
+    reports::attempt_report(&j, &work, &attempt, &name, true)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -275,7 +304,10 @@ pub fn run() {
             participant_remove,
             work_start,
             work_end,
-            work_extend
+            work_extend,
+            work_release_results,
+            work_stats,
+            attempt_detail
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска Тестора");

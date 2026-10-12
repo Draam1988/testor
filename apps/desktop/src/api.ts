@@ -2,6 +2,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AddStudentsResult,
+  AttemptReport,
+  QuestionStat,
   Lesson,
   LessonMode,
   LessonView,
@@ -51,3 +53,7 @@ export const workStart = (
 ) => invoke<Work>("work_start", { doc, sourcePath, settings, newLesson });
 export const workEnd = () => invoke<void>("work_end");
 export const workExtend = (minutes: number) => invoke<void>("work_extend", { minutes });
+export const workReleaseResults = (workId: string) => invoke<void>("work_release_results", { workId });
+export const workStats = (workId: string) => invoke<QuestionStat[]>("work_stats", { workId });
+export const attemptDetail = (workId: string, participantId: string) =>
+  invoke<AttemptReport>("attempt_detail", { workId, participantId });

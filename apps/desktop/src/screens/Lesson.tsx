@@ -1,7 +1,19 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { LessonMode, LessonView, Presence, RosterEntry, SchoolClass, Work } from "@testor/shared";
-import { classesList, lessonEnd, lessonStart, lessonView, participantRemove, workEnd, workExtend } from "../api";
+import { formatScore } from "@testor/shared";
+import {
+  classesList,
+  lessonEnd,
+  lessonStart,
+  lessonView,
+  participantRemove,
+  workEnd,
+  workExtend,
+  workReleaseResults,
+} from "../api";
+import { AttemptDetail } from "../components/AttemptDetail";
+import { QuestionStats } from "../components/QuestionStats";
 import { useDialog } from "../components/Dialog";
 import { LaunchWork } from "../components/LaunchWork";
 import { QrPanel } from "../components/QrPanel";
@@ -145,6 +157,7 @@ function ActiveLesson({
 }) {
   const [dialog, ask] = useDialog();
   const [launchOpen, setLaunchOpen] = useState(false);
+  const [detailOf, setDetailOf] = useState<string | null>(null);
   const { lesson, entries, work } = view;
   const count = (p: Presence) => entries.filter((e) => e.presence === p).length;
   const workRunning = !!work && work.endedAt === null;
@@ -223,7 +236,12 @@ function ActiveLesson({
         ) : (
           <ul className="roster">
             {entries.map((e) => (
-              <li key={e.participantId ?? e.studentId} className={e.presence}>
+              <li
+                key={e.participantId ?? e.studentId}
+                className={`${e.presence}${work && e.progress ? " clickable" : ""}`}
+                onClick={() => work && e.progress && setDetailOf(e.participantId)}
+                title={work && e.progress ? "Открыть работу ученика" : undefined}
+              >
                 <span className="dot" title={PRESENCE_LABEL[e.presence]} />
                 <span className="roster-name">{e.name}</span>
                 {work && e.progress ? (
@@ -232,7 +250,14 @@ function ActiveLesson({
                   <span className="roster-status muted">{PRESENCE_LABEL[e.presence]}</span>
                 )}
                 {e.participantId && (
-                  <button className="icon-btn" title="Сбросить: ученик выберет имя заново" onClick={() => reset(e)}>
+                  <button
+                    className="icon-btn"
+                    title="Сбросить: ученик выберет имя заново"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      reset(e);
+                    }}
+                  >
                     ✕
                   </button>
                 )}
@@ -241,6 +266,15 @@ function ActiveLesson({
           </ul>
         )}
       </section>
+      {work && entries.some((e) => e.progress) && (
+        <section>
+          <h2>По вопросам</h2>
+          <p className="muted small">Сколько учеников ответили верно. Нажмите на вопрос — увидите, какие варианты выбирали.</p>
+          <QuestionStats workId={work.id} version={JSON.stringify(entries.map((e) => e.progress))} />
+        </section>
+      )}
+
+      {detailOf && work && <AttemptDetail workId={work.id} participantId={detailOf} onClose={() => setDetailOf(null)} />}
       {launchOpen && (
         <LaunchWork
           onClose={() => setLaunchOpen(false)}
@@ -273,11 +307,11 @@ function ProgressCell({ work, entry }: { work: Work; entry: RosterEntry }) {
   return (
     <span className={p.status === "submitted" ? "progress-cell done" : "progress-cell closed"}>
       {p.status === "submitted" ? "сдал" : "время вышло"} · {formatScore(p.score ?? 0)}/{formatScore(work.maxScore)} б.
+      {p.grade !== null && <span className={`grade-badge g${p.grade}`}>{p.grade}</span>}
     </span>
   );
 }
 
-const formatScore = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 
 /** Панель работы: название, таймер, сколько сдали, управление. */
 function WorkBar({
@@ -320,6 +354,27 @@ function WorkBar({
     }
   };
 
+  const release = async () => {
+    const left = started - finished;
+    if (left > 0) {
+      const ok = await ask({
+        title: "Открыть результаты сейчас?",
+        text: `Ещё не сдали: ${left}. Сдавшие сразу увидят результат — остальные увидят свой, когда сдадут.`,
+        buttons: [
+          { id: "cancel", label: "Отмена" },
+          { id: "open", label: "Открыть", kind: "primary" },
+        ],
+      });
+      if (ok !== "open") return;
+    }
+    try {
+      await workReleaseResults(work.id);
+      onChanged();
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
   const extend = async (min: number) => {
     try {
       await workExtend(min);
@@ -344,6 +399,14 @@ function WorkBar({
           <span className="muted small">сдали</span>
         </div>
         <span className="spacer" />
+        {work.settings.results === "manual" &&
+          (work.resultsReleasedAt ? (
+            <span className="muted small">результаты открыты ученикам</span>
+          ) : (
+            <button className="primary" disabled={finished === 0} onClick={release} title="Ученики, сдавшие работу, увидят свой результат">
+              Открыть результаты
+            </button>
+          ))}
         {running && work.deadlineAt !== null && (
           <button className="ghost" onClick={() => extend(5)} title="Добавить всем 5 минут">
             +5 мин

@@ -68,6 +68,7 @@ pub fn router(ctx: ServerCtx) -> Router {
         .route("/api/work/open", post(work_open))
         .route("/api/work/answer", post(work_answer))
         .route("/api/work/submit", post(work_submit))
+        .route("/api/work/result", get(work_result))
         .route("/api/work/{work_id}/asset/{asset_id}", get(work_asset))
         .route("/ws", get(ws))
         .fallback(static_file)
@@ -320,6 +321,39 @@ async fn work_submit(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
     ctx.journal.submit_attempt(&work, &attempt, now_ms())?;
     ctx.room.notify_teacher();
     Ok(Json(()))
+}
+
+/// Результат ученика: балл, оценка, разбор по вопросам (если политика работы позволяет).
+async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<crate::reports::AttemptReport> {
+    use crate::works::ResultsPolicy;
+    let participant = token(&headers)
+        .map(|t| ctx.journal.participant_by_token(t))
+        .transpose()?
+        .flatten()
+        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+    let work = match ctx.journal.active_work()? {
+        Some(w) => Some(w),
+        None => ctx.journal.last_work(&participant.lesson_id)?,
+    }
+    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Работы нет".into()))?;
+    let attempt = ctx
+        .journal
+        .attempt(&work.id, &participant.id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Вы не участвовали в этой работе".into()))?;
+    if !crate::reports::results_available(&work, &attempt) {
+        let msg = match work.settings.results {
+            ResultsPolicy::Never => "Результаты покажет учитель",
+            _ => "Результаты появятся, когда учитель их откроет",
+        };
+        return Err(ApiError(StatusCode::FORBIDDEN, msg.into()));
+    }
+    Ok(Json(crate::reports::attempt_report(
+        &ctx.journal,
+        &work,
+        &attempt,
+        &participant.name,
+        work.settings.show_correct,
+    )?))
 }
 
 /// Картинки из копии теста. Неизменны — кэшируются телефоном навсегда.
@@ -718,6 +752,54 @@ mod tests {
         let st = s.state(Some(&token)).await;
         assert_eq!(st["work"]["active"], false);
         assert_eq!(st["work"]["myStatus"], "submitted");
+    }
+
+    #[tokio::test]
+    async fn results_follow_policy_and_hide_correct_answers() {
+        use crate::works::{tests::sample_doc, ResultsPolicy, WorkSettings};
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        let settings = WorkSettings { results: ResultsPolicy::Manual, ..Default::default() };
+        let work = s.journal.start_work(&lesson.id, &sample_doc(), None, &settings, now_ms()).unwrap();
+
+        s.post("/api/work/open", &token, serde_json::json!({})).await;
+        s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "q1", "optionIds": ["a"] })).await;
+        s.post("/api/work/submit", &token, serde_json::json!({})).await;
+
+        let get_result = || async {
+            let res = s
+                .http
+                .get(format!("http://{}/api/work/result", s.base))
+                .header(TOKEN_HEADER, &token)
+                .send()
+                .await
+                .unwrap();
+            (res.status().as_u16(), res.json::<serde_json::Value>().await.unwrap())
+        };
+
+        // «По кнопке»: до открытия — понятный отказ.
+        assert_eq!(s.state(Some(&token)).await["work"]["resultsAvailable"], false);
+        let (code, body) = get_result().await;
+        assert_eq!(code, 403);
+        assert!(body["error"].as_str().unwrap().contains("когда учитель"));
+
+        s.journal.release_results(&work.id, now_ms()).unwrap();
+        assert_eq!(s.state(Some(&token)).await["work"]["resultsAvailable"], true);
+        let (code, report) = get_result().await;
+        assert_eq!(code, 200);
+        assert_eq!(report["score"], 1.0);
+        assert_eq!(report["grade"], 2);
+        assert_eq!(report["questions"][0]["isCorrect"], true);
+        // Правильные варианты без show_correct не раскрываются.
+        let options: Vec<&serde_json::Value> = report["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|q| q["options"].as_array().unwrap())
+            .collect();
+        assert!(options.iter().all(|o| o["correct"].is_null()));
     }
 
     #[tokio::test]

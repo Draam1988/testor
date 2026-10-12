@@ -100,8 +100,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       progress:
         work && e.participantId
           ? i % 2 === 0
-            ? { participantId: e.participantId, status: "submitted", answered: work.questionCount, score: work.maxScore - 1 }
-            : { participantId: e.participantId, status: "in_progress", answered: 1, score: null }
+            ? { participantId: e.participantId, status: "submitted", answered: work.questionCount, score: work.maxScore - 1, grade: 4 }
+            : { participantId: e.participantId, status: "in_progress", answered: 1, score: null, grade: null }
           : null,
     }));
     return { lesson, work, entries };
@@ -120,8 +120,49 @@ const handlers: Record<string, (args: any) => unknown> = {
       startedAt: now,
       deadlineAt: settings.timerMinutes ? now + settings.timerMinutes * 60_000 : null,
       endedAt: null,
+      resultsReleasedAt: null,
+      doc,
     };
     return work;
+  },
+  work_release_results: () => {
+    if (work) work.resultsReleasedAt = Date.now();
+  },
+  work_stats: () =>
+    work.doc.questions.map((q: any, i: number) => ({
+      number: i + 1,
+      id: q.id,
+      text: q.text,
+      points: q.points,
+      attempts: 2,
+      answered: 2,
+      correct: i % 2 ? 0 : 2,
+      options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, correct: o.correct, chosen: k === 0 ? 2 : 0 })),
+    })),
+  attempt_detail: ({ participantId }) => {
+    const p = participants.find((p) => p.id === participantId);
+    return {
+      workId: work.id,
+      title: work.title,
+      name: p?.name ?? "?",
+      status: "submitted",
+      score: work.maxScore - 1,
+      maxScore: work.maxScore,
+      percent: (100 * (work.maxScore - 1)) / work.maxScore,
+      grade: 4,
+      questions: work.doc.questions.map((q: any, i: number) => ({
+        number: i + 1,
+        id: q.id,
+        type: q.type,
+        text: q.text,
+        imageId: null,
+        points: q.points,
+        earned: i === 0 ? q.points : 0,
+        answered: true,
+        isCorrect: i === 0,
+        options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, imageId: null, chosen: k === 0, correct: o.correct })),
+      })),
+    };
   },
   work_end: () => {
     if (work) work.endedAt = Date.now();

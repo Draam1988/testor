@@ -160,24 +160,44 @@ export type RoomEvent =
   | { type: "kicked"; participantId: string }
   | { type: "work_started" }
   | { type: "work_ended" }
-  | { type: "time_changed" };
+  | { type: "time_changed" }
+  | { type: "results_released" };
 
 /** Заголовок с токеном телефона. */
 export const TOKEN_HEADER = "x-testor-token";
 
 // ── Работа ────────────────────────────────────────────────────────────────
 
+/** immediate — сразу после сдачи; manual — по кнопке учителя; never — не показывать. */
+export type ResultsPolicy = "immediate" | "manual" | "never";
+
+/** С какого процента ставится «3», «4», «5». */
+export interface GradeScale {
+  three: number;
+  four: number;
+  five: number;
+}
+
+export const DEFAULT_GRADE_SCALE: GradeScale = { three: 50, four: 70, five: 85 };
+
 export interface WorkSettings {
   /** Время на работу в минутах; null — без ограничения. */
   timerMinutes: number | null;
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
+  results: ResultsPolicy;
+  /** Показывать ли ученику правильные ответы в разборе. */
+  showCorrect: boolean;
+  gradeScale: GradeScale;
 }
 
 export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   timerMinutes: null,
   shuffleQuestions: false,
   shuffleOptions: false,
+  results: "immediate",
+  showCorrect: false,
+  gradeScale: DEFAULT_GRADE_SCALE,
 };
 
 export interface Work {
@@ -190,6 +210,8 @@ export interface Work {
   startedAt: number;
   deadlineAt: number | null;
   endedAt: number | null;
+  /** Учитель открыл результаты (для политики «по кнопке»). */
+  resultsReleasedAt: number | null;
 }
 
 /** in_progress — отвечает; submitted — сдал сам; closed — закрыта по таймеру или учителем. */
@@ -200,6 +222,8 @@ export interface AttemptProgress {
   status: AttemptStatus;
   answered: number;
   score: number | null;
+  /** Оценка — когда работа проверена. */
+  grade: number | null;
 }
 
 /** Работа глазами ученика (в StudentState). */
@@ -209,6 +233,9 @@ export interface StudentWork {
   active: boolean;
   deadlineAt: number | null;
   myStatus: AttemptStatus | null;
+  /** Можно запросить свой результат (GET /api/work/result). */
+  resultsAvailable: boolean;
+  results: ResultsPolicy;
 }
 
 /** Вопрос для телефона — без отметок правильных ответов. */
@@ -231,3 +258,53 @@ export interface WorkPayload {
   /** Сохранённые ответы: id вопроса → id выбранных вариантов. */
   answers: Record<string, string[]>;
 }
+
+// ── Результаты ────────────────────────────────────────────────────────────
+
+/** Разбор попытки: для ученика (GET /api/work/result) и учителя (команда `attempt_detail`). */
+export interface AttemptReport {
+  workId: string;
+  title: string;
+  name: string;
+  status: AttemptStatus;
+  score: number;
+  maxScore: number;
+  percent: number;
+  grade: number;
+  questions: QuestionReport[];
+}
+
+export interface QuestionReport {
+  /** Номер в порядке, в котором вопрос видел ученик. */
+  number: number;
+  id: string;
+  type: QuestionType;
+  text: string;
+  imageId: string | null;
+  points: number;
+  earned: number;
+  answered: boolean;
+  isCorrect: boolean;
+  options: {
+    id: string;
+    text: string;
+    imageId: string | null;
+    chosen: boolean;
+    /** null — правильность скрыта от ученика. */
+    correct: boolean | null;
+  }[];
+}
+
+/** Сводка по вопросу работы (команда `work_stats`). */
+export interface QuestionStat {
+  number: number;
+  id: string;
+  text: string;
+  points: number;
+  attempts: number;
+  answered: number;
+  correct: number;
+  options: { id: string; text: string; correct: boolean; chosen: number }[];
+}
+
+export const formatScore = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(".", ","));

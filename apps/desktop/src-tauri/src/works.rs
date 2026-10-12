@@ -14,7 +14,49 @@ use std::sync::Arc;
 /// Ответы, пришедшие чуть позже дедлайна (задержка сети), ещё принимаются.
 pub const DEADLINE_GRACE_MS: u64 = 3_000;
 
-/// Параметры запуска работы. Хранятся и в тесте как значения по умолчанию.
+/// Когда ученик видит свой результат.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ResultsPolicy {
+    /// Сразу после сдачи.
+    #[default]
+    Immediate,
+    /// Когда учитель нажмёт «Открыть результаты».
+    Manual,
+    /// Не показывать.
+    Never,
+}
+
+/// Пороги оценок в процентах: с какого процента ставится «3», «4», «5».
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeScale {
+    pub three: f64,
+    pub four: f64,
+    pub five: f64,
+}
+
+impl Default for GradeScale {
+    fn default() -> Self {
+        Self { three: 50.0, four: 70.0, five: 85.0 }
+    }
+}
+
+impl GradeScale {
+    pub fn grade(&self, percent: f64) -> u8 {
+        if percent >= self.five {
+            5
+        } else if percent >= self.four {
+            4
+        } else if percent >= self.three {
+            3
+        } else {
+            2
+        }
+    }
+}
+
+/// Параметры запуска работы.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkSettings {
@@ -22,6 +64,19 @@ pub struct WorkSettings {
     pub timer_minutes: Option<u32>,
     pub shuffle_questions: bool,
     pub shuffle_options: bool,
+    pub results: ResultsPolicy,
+    /// Показывать ли ученику правильные ответы в разборе.
+    pub show_correct: bool,
+    pub grade_scale: GradeScale,
+}
+
+/// Процент выполнения (0–100).
+pub fn percent(score: f64, max: f64) -> f64 {
+    if max > 0.0 {
+        (score / max * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -36,6 +91,8 @@ pub struct Work {
     pub started_at: u64,
     pub deadline_at: Option<u64>,
     pub ended_at: Option<u64>,
+    /// Учитель открыл результаты (для политики «по кнопке»).
+    pub results_released_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -90,10 +147,12 @@ pub struct AttemptProgress {
     pub status: AttemptStatus,
     pub answered: u32,
     pub score: Option<f64>,
+    /// Оценка по шкале работы — когда работа проверена.
+    pub grade: Option<u8>,
 }
 
-const WORK_COLUMNS: &str =
-    "id, lesson_id, title, settings, question_count, max_score, started_at, deadline_at, ended_at";
+const WORK_COLUMNS: &str = "id, lesson_id, title, settings, question_count, max_score, started_at, deadline_at, \
+     ended_at, results_released_at";
 
 fn work_from_row(r: &Row) -> rusqlite::Result<Work> {
     let settings: String = r.get(3)?;
@@ -107,6 +166,7 @@ fn work_from_row(r: &Row) -> rusqlite::Result<Work> {
         started_at: r.get::<_, i64>(6)? as u64,
         deadline_at: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
         ended_at: r.get::<_, Option<i64>>(8)?.map(|v| v as u64),
+        results_released_at: r.get::<_, Option<i64>>(9)?.map(|v| v as u64),
     })
 }
 
@@ -442,7 +502,7 @@ impl Journal {
     }
 
     /// Прогресс всех учеников по работе.
-    pub fn work_progress(&self, work_id: &str) -> AppResult<Vec<AttemptProgress>> {
+    pub fn work_progress(&self, work: &Work) -> AppResult<Vec<AttemptProgress>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT a.participant_id, a.status, a.score,
@@ -450,15 +510,34 @@ impl Journal {
              FROM attempts a WHERE a.work_id = ?1",
         )?;
         let list = stmt
-            .query_map(params![work_id], |r| {
+            .query_map(params![work.id], |r| {
+                let score: Option<f64> = r.get(2)?;
                 Ok(AttemptProgress {
                     participant_id: r.get(0)?,
                     status: AttemptStatus::parse(&r.get::<_, String>(1)?),
-                    score: r.get(2)?,
+                    grade: score.map(|s| work.settings.grade_scale.grade(percent(s, work.max_score))),
+                    score,
                     answered: r.get(3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        Ok(list)
+    }
+
+    /// Учитель открывает результаты ученикам (политика «по кнопке»).
+    pub fn release_results(&self, work_id: &str, now: u64) -> AppResult<()> {
+        self.conn().execute(
+            "UPDATE works SET results_released_at = ?2 WHERE id = ?1 AND results_released_at IS NULL",
+            params![work_id, now as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Все попытки работы.
+    pub fn attempts(&self, work_id: &str) -> AppResult<Vec<Attempt>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!("SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE work_id = ?1"))?;
+        let list = stmt.query_map(params![work_id], attempt_from_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(list)
     }
 
@@ -532,6 +611,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn grade_scale() {
+        let g = GradeScale::default();
+        assert_eq!(g.grade(100.0), 5);
+        assert_eq!(g.grade(85.0), 5);
+        assert_eq!(g.grade(84.9), 4);
+        assert_eq!(g.grade(70.0), 4);
+        assert_eq!(g.grade(50.0), 3);
+        assert_eq!(g.grade(49.9), 2);
+        assert_eq!(percent(1.0, 3.0).round(), 33.0);
+        assert_eq!(percent(1.0, 0.0), 0.0);
+    }
+
+    #[test]
     fn grading_is_all_or_nothing() {
         let doc = sample_doc();
         let q2 = &doc.questions[1];
@@ -591,7 +683,7 @@ pub(crate) mod tests {
         j.save_answer(&w, &a, "q2", &[], 14_000).unwrap(); // снял ответ
         j.save_answer(&w, &a, "q2", &ids(&["f", "d"]), 15_000).unwrap();
 
-        let progress = j.work_progress(&w.id).unwrap();
+        let progress = j.work_progress(&w).unwrap();
         assert_eq!(progress[0].answered, 2);
         assert_eq!(progress[0].status, AttemptStatus::InProgress);
 

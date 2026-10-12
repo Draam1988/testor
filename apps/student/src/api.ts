@@ -1,5 +1,12 @@
 // Запросы к программе учителя.
-import { TOKEN_HEADER, type JoinRequest, type JoinResponse, type StudentState, type WorkPayload } from "@testor/shared";
+import {
+  TOKEN_HEADER,
+  type AttemptReport,
+  type JoinRequest,
+  type JoinResponse,
+  type StudentState,
+  type WorkPayload,
+} from "@testor/shared";
 
 export class ApiError extends Error {}
 
@@ -29,3 +36,4 @@ export const workAnswer = (token: string, questionId: string, optionIds: string[
   request<null>("/api/work/answer", { method: "POST", body: JSON.stringify({ questionId, optionIds }) }, token);
 export const workSubmit = (token: string) => request<null>("/api/work/submit", { method: "POST", body: "{}" }, token);
 export const assetUrl = (workId: string, assetId: string) => `/api/work/${workId}/asset/${assetId}`;
+export const workResult = (token: string) => request<AttemptReport>("/api/work/result", {}, token);

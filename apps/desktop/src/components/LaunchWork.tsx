@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
+  DEFAULT_GRADE_SCALE,
   DEFAULT_WORK_SETTINGS,
+  type ResultsPolicy,
   type LessonMode,
   type LessonView,
   type RecentTest,
@@ -17,7 +19,8 @@ const SETTINGS_KEY = "testor.lastWorkSettings";
 /** Параметры прошлого запуска — как значения по умолчанию для следующего. */
 function loadSettings(): WorkSettings {
   try {
-    return { ...DEFAULT_WORK_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") };
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}");
+    return { ...DEFAULT_WORK_SETTINGS, ...saved, gradeScale: { ...DEFAULT_GRADE_SCALE, ...saved.gradeScale } };
   } catch {
     return DEFAULT_WORK_SETTINGS;
   }
@@ -119,7 +122,10 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
 
   if (lesson === undefined) return null;
 
+  const g = settings.gradeScale;
+  const scaleValid = g.three >= 0 && g.three < g.four && g.four < g.five && g.five <= 100;
   const canLaunch =
+    scaleValid &&
     !!doc && problems.length === 0 && !busy && !(useCurrent && workRunning) && !(newLessonNeeded && mode === "named" && !classId);
 
   return (
@@ -257,6 +263,59 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
             <span>Перемешать варианты ответов</span>
           </label>
           <p className="muted small">У каждого ученика будет свой порядок — соседям сложнее списать.</p>
+        </fieldset>
+
+        <fieldset className="launch-section">
+          <legend>Результаты для учеников</legend>
+          {(
+            [
+              ["immediate", "Сразу после сдачи", "балл, оценка и разбор: где верно, где нет"],
+              ["manual", "Когда я открою", "кнопка на пульте — например, после того как сдадут все"],
+              ["never", "Не показывать", "ученик увидит только «работа сдана»"],
+            ] as [ResultsPolicy, string, string][]
+          ).map(([value, label, hint]) => (
+            <label key={value} className="radio-row">
+              <input type="radio" checked={settings.results === value} onChange={() => setSettings({ ...settings, results: value })} />
+              <span>
+                <b>{label}</b> <span className="muted">— {hint}</span>
+              </span>
+            </label>
+          ))}
+          {settings.results !== "never" && (
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={settings.showCorrect}
+                onChange={(e) => setSettings({ ...settings, showCorrect: e.target.checked })}
+              />
+              <span>Показывать в разборе правильные ответы</span>
+            </label>
+          )}
+          <div className="grade-scale">
+            <span>Оценки, % от максимума:</span>
+            {(["three", "four", "five"] as const).map((k, i) => (
+              <label key={k}>
+                «{i + 3}» от
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={settings.gradeScale[k]}
+                  onChange={(e) =>
+                    setSettings({ ...settings, gradeScale: { ...settings.gradeScale, [k]: e.target.valueAsNumber || 0 } })
+                  }
+                />
+              </label>
+            ))}
+            <button
+              className="linklike"
+              onClick={() => setSettings({ ...settings, gradeScale: DEFAULT_GRADE_SCALE })}
+              title="50 / 70 / 85"
+            >
+              по умолчанию
+            </button>
+          </div>
+          {!scaleValid && <p className="warn-inline small">Пороги должны расти: «3» &lt; «4» &lt; «5», от 0 до 100.</p>}
         </fieldset>
 
         {error && <div className="alert">{error}</div>}

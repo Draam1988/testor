@@ -124,3 +124,29 @@ button.link { border: 0; background: none; color: var(--muted); text-decoration:
 .sheet { background: var(--card); width: 100%; max-width: 560px; border-radius: 20px 20px 0 0; padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); text-align: center; }
 .sheet p { margin: 8px 0; }
 .warn-text { color: #c27c0e; }
+
+/* ── Результат ────────────────────────────────────────────────── */
+.result .card { margin-bottom: 12px; }
+.grade { font-size: 72px; font-weight: 800; line-height: 1.1; margin: 8px 0; }
+.grade-5 { color: var(--ok); }
+.grade-4 { color: #3a8f2f; }
+.grade-3 { color: #c27c0e; }
+.grade-2 { color: var(--error); }
+.score { font-size: 18px; font-weight: 600; }
+.review { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
+.review > li { background: var(--card); border-radius: 14px; padding: 12px 14px; border-left: 4px solid var(--border); }
+.review > li.right { border-left-color: var(--ok); }
+.review > li.wrong { border-left-color: var(--error); }
+.review-head { display: flex; align-items: center; gap: 8px; }
+.review-mark { font-weight: 800; }
+.right .review-mark { color: var(--ok); }
+.wrong .review-mark { color: var(--error); }
+.review-num { font-weight: 600; flex: 1; }
+.review-text { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-options { list-style: none; padding: 0; margin: 6px 0 0; font-size: 15px; }
+.review-options li { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; }
+.review-options li.chosen { font-weight: 600; }
+.review-options li.is-correct { color: var(--ok); }
+.review-options li.is-wrong { color: var(--error); }
+.review-opt-mark { width: 16px; flex-shrink: 0; }
+.review-tag { margin-left: auto; font-size: 12px; font-weight: 600; }

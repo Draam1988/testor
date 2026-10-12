@@ -24,6 +24,8 @@ pub enum RoomEvent {
     WorkEnded,
     /// Учитель добавил время.
     TimeChanged,
+    /// Учитель открыл результаты.
+    ResultsReleased,
     /// Учитель сбросил подпись ученика — телефон возвращается к выбору имени.
     Kicked {
         #[serde(rename = "participantId")]
@@ -162,7 +164,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         None => journal.last_work(&lesson.id)?,
     };
     let progress = match &work {
-        Some(w) => journal.work_progress(&w.id)?,
+        Some(w) => journal.work_progress(w)?,
         None => Vec::new(),
     };
     let progress_of = |pid: &str| progress.iter().find(|p| p.participant_id == pid).cloned();
@@ -248,6 +250,10 @@ pub struct StudentWork {
     pub deadline_at: Option<u64>,
     /// Состояние попытки ученика; None — ещё не открывал.
     pub my_status: Option<AttemptStatus>,
+    /// Ученику уже можно посмотреть свой результат (GET /api/work/result).
+    pub results_available: bool,
+    /// Когда ученик увидит результат — чтобы телефон знал, что пообещать.
+    pub results: crate::works::ResultsPolicy,
 }
 
 #[derive(Serialize, Debug)]
@@ -309,7 +315,9 @@ fn student_work(journal: &Journal, lesson_id: &str, participant_id: &str) -> App
             None => return Ok(None),
         },
     };
-    let my_status = journal.attempt(&work.id, participant_id)?.map(|a| a.status);
+    let attempt = journal.attempt(&work.id, participant_id)?;
+    let my_status = attempt.as_ref().map(|a| a.status);
+    let results_available = attempt.as_ref().is_some_and(|a| crate::reports::results_available(&work, a));
     // Завершённую работу, в которой ученик не участвовал, не показываем.
     if !active && my_status.is_none() {
         return Ok(None);
@@ -320,6 +328,8 @@ fn student_work(journal: &Journal, lesson_id: &str, participant_id: &str) -> App
         active,
         deadline_at: work.deadline_at,
         my_status,
+        results_available,
+        results: work.settings.results,
     }))
 }
 

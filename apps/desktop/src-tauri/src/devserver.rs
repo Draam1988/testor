@@ -10,12 +10,14 @@
 //!   /dev/work?timer=2&shuffle=1   запустить демо-тест (таймер в минутах, перемешивание)
 //!   /dev/work_end                 завершить работу
 //!   /dev/extend?min=1             добавить время
+//!   (у /dev/work ещё results=immediate|manual|never и show=1 — показывать правильные)
+//!   /dev/release                  открыть результаты
 
 use crate::journal::Journal;
 use crate::lessons::LessonMode;
 use crate::room::{lesson_view, Room, RoomEvent};
 use crate::test_file::{AnswerOption, Question, TestDoc};
-use crate::works::WorkSettings;
+use crate::works::{ResultsPolicy, WorkSettings};
 use crate::server::{deadline_watcher, router, ServerCtx};
 use crate::now_ms;
 use axum::{extract::Query, routing::get, Json, Router};
@@ -94,6 +96,13 @@ pub fn run() {
                             timer_minutes: q.get("timer").and_then(|t| t.parse().ok()),
                             shuffle_questions: q.contains_key("shuffle"),
                             shuffle_options: q.contains_key("shuffle"),
+                            results: match q.get("results").map(String::as_str) {
+                                Some("manual") => ResultsPolicy::Manual,
+                                Some("never") => ResultsPolicy::Never,
+                                _ => ResultsPolicy::Immediate,
+                            },
+                            show_correct: q.contains_key("show"),
+                            ..Default::default()
                         };
                         let res = j.start_work(&l.id, &demo_test(), None, &settings, now_ms());
                         r.broadcast(RoomEvent::WorkStarted);
@@ -123,6 +132,22 @@ pub fn run() {
                         let res = j.active_work().ok().flatten().map(|w| j.extend_work(&w.id, min));
                         r.broadcast(RoomEvent::TimeChanged);
                         format!("{:?}", res.map(|r| r.map(|w| w.deadline_at)))
+                    }
+                }),
+            )
+            .route(
+                "/dev/release",
+                get({
+                    let (j, r) = (j.clone(), r.clone());
+                    move || async move {
+                        let w = j.active_work().ok().flatten().or_else(|| {
+                            j.active_lesson().ok().flatten().and_then(|l| j.last_work(&l.id).ok().flatten())
+                        });
+                        if let Some(w) = w {
+                            let _ = j.release_results(&w.id, now_ms());
+                        }
+                        r.broadcast(RoomEvent::ResultsReleased);
+                        "ok"
                     }
                 }),
             )

@@ -234,6 +234,17 @@ impl Journal {
             .optional()?)
     }
 
+    pub fn participant(&self, id: &str) -> AppResult<Option<Participant>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {PARTICIPANT_COLUMNS} FROM participants WHERE id = ?1"),
+                params![id],
+                participant_from_row,
+            )
+            .optional()?)
+    }
+
     /// Сбрасывает подпись: телефон вернётся к выбору имени, имя снова свободно.
     pub fn remove_participant(&self, id: &str) -> AppResult<()> {
         self.conn()

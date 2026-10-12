@@ -3,6 +3,7 @@ import type { StudentState } from "@testor/shared";
 import { join, leave, ping } from "./api";
 import { loadWasInLesson, saveWasInLesson } from "./token";
 import { useRoom } from "./useRoom";
+import { Finished } from "./Finished";
 import { WorkScreen } from "./WorkScreen";
 
 type Roster = NonNullable<StudentState["roster"]>;
@@ -65,21 +66,8 @@ export function App() {
       );
     }
 
-    if (state.me && work && (work.myStatus === "submitted" || work.myStatus === "closed")) {
-      return (
-        <Card tone="ok" title={work.myStatus === "closed" ? "Время вышло — работа сдана" : "Работа сдана"}>
-          <div class="big">✓</div>
-          <p>
-            «{work.title}» — {state.me.name}
-          </p>
-          <p class="muted">
-            {work.myStatus === "closed"
-              ? "Засчитаны ответы, которые вы успели дать."
-              : "Ответы приняты. Изменить их уже нельзя."}
-          </p>
-          <p class="muted small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
-        </Card>
-      );
+    if (state.me && token && work && (work.myStatus === "submitted" || work.myStatus === "closed")) {
+      return <Finished work={work} name={state.me.name} token={token} />;
     }
 
     if (state.me) {
