@@ -128,7 +128,7 @@ pub fn run() {
                         }
                         let res = j.start_work(&l.id, &doc, None, &settings, assignees.as_deref(), now_ms());
                         r.broadcast(RoomEvent::WorkStarted);
-                        format!("{:?}", res.map(|w| w.id))
+                        format!("{:?}", res.map(|w| (w.id, w.join_code)))
                     }
                 }),
             )

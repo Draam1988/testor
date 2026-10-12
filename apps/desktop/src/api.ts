@@ -59,6 +59,7 @@ export const workStart = (
 ) => invoke<Work>("work_start", { doc, sourcePath, settings, assignees, newLesson });
 export const workEnd = (workId: string) => invoke<void>("work_end", { workId });
 export const workExtend = (workId: string, minutes: number) => invoke<void>("work_extend", { workId, minutes });
+export const workNewCode = (workId: string) => invoke<string>("work_new_code", { workId });
 export const workReleaseResults = (workId: string) => invoke<void>("work_release_results", { workId });
 export const workStats = (workId: string) => invoke<QuestionStat[]>("work_stats", { workId });
 export const attemptDetail = (workId: string, participantId: string) =>

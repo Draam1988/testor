@@ -332,6 +332,11 @@ textarea.input { resize: none; }
 
 .workbar { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 40px; padding: 20px 28px; border: 1px solid var(--divider); border-radius: 4px; }
 .workbar.running { border-color: var(--accent); }
+.workbar.with-qr { grid-template-columns: auto 1fr auto auto auto; gap: 28px; }
+.qr-frame.small { width: 84px; height: 84px; padding: 5px; }
+.workbar.compact .qr-frame.small { width: 72px; height: 72px; }
+.workbar-link { font-size: 12px; color: var(--n600); margin-top: 4px; }
+.workbar-link .num { color: var(--text); font-weight: 600; }
 .workbar.compact { padding: 12px 24px; gap: 32px; }
 .workbar.compact .workbar-name { font-size: 22px; }
 .workbar.compact .big-num { font-size: 34px; }

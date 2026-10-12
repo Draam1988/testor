@@ -149,7 +149,6 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
     !!doc &&
     problems.length === 0 &&
     !busy &&
-    !(assignees !== null && assignees.length === 0) &&
     !(newLessonNeeded && mode === "named" && !classId);
 
   const steps = (
@@ -258,11 +257,11 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                         </span>
                       </Radio>
                       <Radio checked={!forAll} onChange={() => setToAll(false)}>
-                        Отмеченным ученикам <span className="hint">— например, второй вариант</span>
+                        Отмеченным или по QR-коду <span className="hint">— например, второй вариант</span>
                       </Radio>
                       {!forAll &&
                         (lesson.entries.length === 0 ? (
-                          <p className="hint launch-sub">Пока никто не подключился.</p>
+                          <p className="hint launch-sub">Пока никто не подключился — ученики подключатся по QR-коду работы.</p>
                         ) : (
                           <div className="pick-list launch-sub">
                             {lesson.entries.map((e) => {
@@ -293,7 +292,11 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                         ))}
                       {!forAll && (
                         <div className="hint" style={{ marginLeft: 26 }}>
-                          Отмечено: {assignees?.length ?? 0}
+                          {assignees?.length
+                            ? lesson.lesson.mode === "named"
+                              ? `Отмечено: ${assignees.length} — по QR этой работы смогут подключиться только они.`
+                              : `Отмечено: ${assignees.length}. По QR этой работы подключатся и новые ученики.`
+                            : "Никого не отмечено — работу получат те, кто отсканирует её QR-код."}
                           {pickable.length > 0 && (
                             <>
                               {" · "}

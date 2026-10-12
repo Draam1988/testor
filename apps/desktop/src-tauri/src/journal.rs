@@ -83,6 +83,8 @@ ALTER TABLE works ADD COLUMN results_released_at INTEGER;
 ALTER TABLE lessons ADD COLUMN join_code TEXT NOT NULL DEFAULT '';
 ", "
 ALTER TABLE works ADD COLUMN assignees TEXT;
+", "
+ALTER TABLE works ADD COLUMN join_code TEXT NOT NULL DEFAULT '';
 "];
 
 pub struct Journal {

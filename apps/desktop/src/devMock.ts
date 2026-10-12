@@ -145,6 +145,7 @@ const handlers: Record<string, (args: any) => unknown> = {
       endedAt: null,
       resultsReleasedAt: null,
       assignees: assignees ?? null,
+      joinCode: Math.random().toString(36).slice(2, 7).toUpperCase(),
       doc,
     };
     works.push(work);
@@ -188,6 +189,11 @@ const handlers: Record<string, (args: any) => unknown> = {
         options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, imageId: null, chosen: k === 0, correct: o.correct })),
       })),
     };
+  },
+  work_new_code: ({ workId }) => {
+    const w = works.find((w) => w.id === workId);
+    if (w) w.joinCode = Math.random().toString(36).slice(2, 7).toUpperCase();
+    return w?.joinCode;
   },
   work_end: ({ workId }) => {
     const w = works.find((w) => w.id === workId);

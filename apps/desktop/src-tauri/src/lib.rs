@@ -254,6 +254,14 @@ fn lesson_new_code(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>
     Ok(code)
 }
 
+/// «Новый QR» работы: старый QR этой работы перестаёт пускать.
+#[tauri::command]
+fn work_new_code(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>, work_id: String) -> AppResult<String> {
+    let code = j.new_work_code(&work_id)?;
+    room.notify_teacher();
+    Ok(code)
+}
+
 #[tauri::command]
 fn participant_remove(
     j: State<Arc<journal::Journal>>,
@@ -409,6 +417,7 @@ pub fn run() {
             work_start,
             work_end,
             work_extend,
+            work_new_code,
             work_release_results,
             work_stats,
             attempt_detail,

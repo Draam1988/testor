@@ -4,7 +4,7 @@
 use crate::error::AppResult;
 use crate::journal::Journal;
 use crate::lessons::{Lesson, LessonMode, Participant};
-use crate::works::{AttemptProgress, AttemptStatus, Work};
+use crate::works::{AttemptProgress, AttemptStatus, CodeTarget, Work};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -299,7 +299,8 @@ pub fn student_state(journal: &Journal, token: Option<&str>, code: Option<&str>,
         None => None,
     };
     // Подписанному ученику код больше не нужен; новому — только с актуальным QR.
-    if me.is_none() && !crate::lessons::code_matches(&lesson, code) {
+    let target = if me.is_none() { journal.code_target(&lesson, code)? } else { None };
+    if me.is_none() && target.is_none() {
         return Ok(StudentState {
             lesson: Some(PublicLesson { id: lesson.id, mode: lesson.mode, class_name: lesson.class_name }),
             me: None,
@@ -312,9 +313,19 @@ pub fn student_state(journal: &Journal, token: Option<&str>, code: Option<&str>,
     let roster = match (&me, lesson.mode, lesson.class_id.as_deref()) {
         (None, LessonMode::Named, Some(class_id)) => {
             let participants = journal.participants(&lesson.id)?;
+            // По QR работы — только ученики, которым она выдана.
+            let mut students = journal.students(class_id)?;
+            if let Some(CodeTarget::Work(w)) = &target {
+                let mut open = Vec::new();
+                for s in students {
+                    if journal.work_open_to(w, &s.id)? {
+                        open.push(s);
+                    }
+                }
+                students = open;
+            }
             Some(
-                journal
-                    .students(class_id)?
+                students
                     .into_iter()
                     .map(|s| RosterChoice {
                         taken: participants.iter().any(|p| p.student_id.as_deref() == Some(&s.id)),
@@ -445,6 +456,50 @@ mod tests {
         let mine = student_state(&j, Some(&joined.token), None, 0).unwrap();
         assert_eq!(mine.me.unwrap().name, "Иванов Иван");
         assert!(mine.roster.is_none());
+    }
+
+    #[test]
+    fn work_qr_admits_only_its_students() {
+        use crate::works::{tests::sample_doc, WorkSettings};
+        let j = Journal::in_memory().unwrap();
+        let c = j.create_class("8А", 1).unwrap();
+        let s = j
+            .add_students(&c.id, &["Аов А".into(), "Бов Б".into(), "Вов В".into(), "Гов Г".into()], 1)
+            .unwrap()
+            .added;
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
+        let set = WorkSettings::default();
+        let start = |list: Option<&[String]>, t| j.start_work(&l.id, &sample_doc(), None, &set, list, t).unwrap();
+        let w1 = start(Some(&[s[0].id.clone(), s[1].id.clone()]), 10);
+        let w2 = start(None, 11);
+        assert_ne!(w1.join_code, w2.join_code);
+        let names = |code: &str| -> Vec<String> {
+            student_state(&j, None, Some(code), 0).unwrap().roster.unwrap().into_iter().map(|r| r.name).collect()
+        };
+        assert_eq!(names(&w1.join_code), ["Аов А", "Бов Б"]);
+        assert_eq!(names(&w2.join_code), ["Вов В", "Гов Г"]);
+        assert_eq!(names(&l.join_code).len(), 4);
+
+        let join = |sid: &str, code: &str| {
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None, code: Some(code.into()) }, 20)
+        };
+        assert!(join(&s[2].id, &w1.join_code).is_err());
+        let a = join(&s[0].id, &w1.join_code.to_lowercase()).unwrap().participant;
+        assert_eq!(j.work_for(&a).unwrap().unwrap().0.id, w1.id);
+
+        // Работа «по QR»: кто подключился по её коду, тот её и пишет.
+        let w3 = start(Some(&[]), 30);
+        let g = join(&s[3].id, &w3.join_code).unwrap().participant;
+        assert_eq!(j.work_for(&g).unwrap().unwrap().0.id, w3.id);
+        assert_eq!(names(&w2.join_code), ["Вов В"]);
+
+        // «Новый QR» работы: старый код больше не пускает.
+        let fresh = j.new_work_code(&w1.id).unwrap();
+        assert!(student_state(&j, None, Some(&w1.join_code), 0).unwrap().need_code);
+        assert_eq!(names(&fresh), ["Аов А", "Бов Б"]);
+        // После завершения работы её QR не пускает.
+        j.end_work(&w2.id, 40).unwrap();
+        assert!(student_state(&j, None, Some(&w2.join_code), 0).unwrap().need_code);
     }
 
     #[test]

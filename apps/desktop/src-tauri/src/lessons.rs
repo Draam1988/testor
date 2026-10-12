@@ -3,6 +3,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::journal::{clean_name, new_id, sort_key, Journal};
+use crate::works::CodeTarget;
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
@@ -211,9 +212,9 @@ impl Journal {
             .active_lesson()?
             .filter(|l| l.id == req.lesson_id)
             .ok_or_else(|| AppError::new("Урок уже завершён"))?;
-        if !code_matches(&lesson, req.code.as_deref()) {
-            return Err(AppError::new("Этот QR-код устарел — отсканируйте QR-код на экране учителя ещё раз"));
-        }
+        let target = self
+            .code_target(&lesson, req.code.as_deref())?
+            .ok_or_else(|| AppError::new("Этот QR-код устарел — отсканируйте QR-код на экране учителя ещё раз"))?;
         let taken = self.participants(&lesson.id)?;
 
         let (student_id, name) = match lesson.mode {
@@ -225,6 +226,11 @@ impl Journal {
                     .into_iter()
                     .find(|s| s.id == student_id)
                     .ok_or_else(|| AppError::new("Такого ученика нет в списке класса"))?;
+                if let CodeTarget::Work(w) = &target {
+                    if !self.work_open_to(w, student_id)? {
+                        return Err(AppError::new("Эта работа выдана другим ученикам — отсканируйте свой QR-код"));
+                    }
+                }
                 if taken.iter().any(|p| p.student_id.as_deref() == Some(student_id)) {
                     return Err(AppError::new(
                         "Это имя уже выбрано на другом телефоне. Если это вы — попросите учителя сбросить его.",
@@ -266,6 +272,9 @@ impl Journal {
                 now as i64
             ],
         )?;
+        if let CodeTarget::Work(w) = &target {
+            self.assign_to_work(w, participant.student_id.as_deref().unwrap_or(&participant.id))?;
+        }
         Ok(Joined { participant, token })
     }
 

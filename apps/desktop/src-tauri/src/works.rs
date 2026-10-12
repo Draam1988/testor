@@ -5,7 +5,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
-use crate::lessons::Participant;
+use crate::lessons::{Lesson, Participant};
 use crate::test_file::{Question, TestDoc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -114,8 +114,16 @@ pub struct Work {
     /// Учитель открыл результаты (для политики «по кнопке»).
     pub results_released_at: Option<u64>,
     /// Кому выдана: id учеников класса или участников урока. None — всем, кто не пишет
-    /// в это же время другую работу.
+    /// в это же время другую работу. Пустой список — тем, кто отсканирует QR-код работы.
     pub assignees: Option<Vec<String>>,
+    /// Код работы в адресе: QR работы подключает сразу к ней.
+    pub join_code: String,
+}
+
+/// Куда ведёт код из адреса: в урок (общий QR) или в конкретную работу (QR работы).
+pub enum CodeTarget {
+    Lesson,
+    Work(Box<Work>),
 }
 
 impl Work {
@@ -199,7 +207,7 @@ pub struct AttemptProgress {
 }
 
 const WORK_COLUMNS: &str = "id, lesson_id, title, settings, question_count, max_score, started_at, deadline_at, \
-     ended_at, results_released_at, assignees";
+     ended_at, results_released_at, assignees, join_code";
 
 fn work_from_row(r: &Row) -> rusqlite::Result<Work> {
     let settings: String = r.get(3)?;
@@ -215,6 +223,7 @@ fn work_from_row(r: &Row) -> rusqlite::Result<Work> {
         ended_at: r.get::<_, Option<i64>>(8)?.map(|v| v as u64),
         results_released_at: r.get::<_, Option<i64>>(9)?.map(|v| v as u64),
         assignees: r.get::<_, Option<String>>(10)?.and_then(|s| serde_json::from_str(&s).ok()),
+        join_code: r.get(11)?,
     })
 }
 
@@ -313,7 +322,6 @@ impl Journal {
                     ));
                 }
             }
-            Some([]) => return Err(AppError::new("Отметьте учеников, которым выдать работу")),
             Some(list) => {
                 // Ученик пишет одну работу за раз: занят, если работа выдана ему явно
                 // или он уже начал работу «для всех».
@@ -344,10 +352,12 @@ impl Journal {
         let title = if doc.title.trim().is_empty() { "Без названия".to_string() } else { doc.title.trim().to_string() };
         let max_score: f64 = doc.questions.iter().map(|q| q.points).sum();
         let deadline = settings.timer_minutes.map(|m| now + u64::from(m) * 60_000);
+        // Код считается до записи: внутри execute соединение уже занято.
+        let join_code = self.fresh_code(lesson_id)?;
         self.conn().execute(
             "INSERT INTO works (id, lesson_id, title, source_path, test_snapshot, settings,
-                                question_count, max_score, started_at, deadline_at, assignees)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                question_count, max_score, started_at, deadline_at, assignees, join_code)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 lesson_id,
@@ -360,6 +370,7 @@ impl Journal {
                 now as i64,
                 deadline.map(|d| d as i64),
                 assignees.map(serde_json::to_string).transpose()?,
+                join_code,
             ],
         )?;
         self.work(&id)?.ok_or_else(|| AppError::new("Не удалось запустить работу"))
@@ -377,6 +388,65 @@ impl Journal {
             .conn()
             .query_row("SELECT name FROM students WHERE id = ?1", params![student_id], |r| r.get(0))
             .optional()?)
+    }
+
+    /// Новый код, не совпадающий с кодами урока и его идущих работ.
+    fn fresh_code(&self, lesson_id: &str) -> AppResult<String> {
+        let lesson_code = self.active_lesson()?.map(|l| l.join_code).unwrap_or_default();
+        let used: Vec<String> = self.running_works(lesson_id)?.into_iter().map(|w| w.join_code).collect();
+        loop {
+            let code = crate::lessons::new_join_code();
+            if code != lesson_code && !used.contains(&code) {
+                return Ok(code);
+            }
+        }
+    }
+
+    /// «Новый QR» работы: старый QR работы больше не пускает.
+    pub fn new_work_code(&self, work_id: &str) -> AppResult<String> {
+        let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+        let code = self.fresh_code(&work.lesson_id)?;
+        self.conn().execute("UPDATE works SET join_code = ?2 WHERE id = ?1", params![work_id, code])?;
+        Ok(code)
+    }
+
+    /// Куда пускает код из адреса. None — код устарел или чужой.
+    pub fn code_target(&self, lesson: &Lesson, code: Option<&str>) -> AppResult<Option<CodeTarget>> {
+        if crate::lessons::code_matches(lesson, code) {
+            return Ok(Some(CodeTarget::Lesson));
+        }
+        let Some(code) = code.map(str::trim) else { return Ok(None) };
+        Ok(self
+            .running_works(&lesson.id)?
+            .into_iter()
+            .find(|w| !w.join_code.is_empty() && w.join_code.eq_ignore_ascii_case(code))
+            .map(|w| CodeTarget::Work(Box::new(w))))
+    }
+
+    /// Может ли ученик класса подключиться по QR этой работы: он в её списке, а если
+    /// список не задан — ему не выдана другая идущая работа.
+    pub fn work_open_to(&self, work: &Work, student_id: &str) -> AppResult<bool> {
+        if let Some(list) = work.assignees.as_ref().filter(|l| !l.is_empty()) {
+            return Ok(list.iter().any(|k| k == student_id));
+        }
+        let elsewhere = self
+            .running_works(&work.lesson_id)?
+            .iter()
+            .any(|o| o.id != work.id && o.assignees.as_ref().is_some_and(|l| l.iter().any(|k| k == student_id)));
+        Ok(!elsewhere)
+    }
+
+    /// Ученик подключился по QR работы — работа теперь выдана и ему.
+    pub fn assign_to_work(&self, work: &Work, key: &str) -> AppResult<()> {
+        let Some(mut list) = work.assignees.clone() else { return Ok(()) };
+        if !list.iter().any(|k| k == key) {
+            list.push(key.to_string());
+            self.conn().execute(
+                "UPDATE works SET assignees = ?2 WHERE id = ?1",
+                params![work.id, serde_json::to_string(&list)?],
+            )?;
+        }
+        Ok(())
     }
 
     /// Идущие работы урока (по порядку запуска).
@@ -925,7 +995,6 @@ pub(crate) mod tests {
 
         // Ещё одна работа «для всех», пустой список, занятые ученики — нельзя.
         assert!(start(None, 13_000).is_err());
-        assert!(start(Some(&[]), 13_000).is_err());
         assert!(start(Some(&[s[0].id.clone()]), 13_000).unwrap_err().to_string().contains("Аов А"));
         j.open_attempt(&w2, &b.id, 13_000).unwrap();
         assert!(start(Some(std::slice::from_ref(&b.id)), 14_000).is_err());

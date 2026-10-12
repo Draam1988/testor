@@ -10,13 +10,14 @@ import {
   participantRemove,
   workEnd,
   workExtend,
+  workNewCode,
   workReleaseResults,
 } from "../api";
 import { AttemptDetail } from "../components/AttemptDetail";
 import { useDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { LaunchWork } from "../components/LaunchWork";
-import { ConnectBlock, ConnectLine } from "../components/QrPanel";
+import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../components/QrPanel";
 import { QuestionStats } from "../components/QuestionStats";
 import { count, STUDENTS, STUDENTS_GEN } from "../text";
 
@@ -329,6 +330,7 @@ function ActiveLesson({
           work={w}
           entries={entries.filter((e) => e.workId === w.id)}
           several={works.length > 1}
+          className={lesson.className}
           onChanged={onChanged}
           onError={onError}
           ask={ask}
@@ -358,7 +360,8 @@ function ActiveLesson({
             ) : (
               <p className="empty-note">Появится, когда ученики начнут отвечать.</p>
             )}
-            <ConnectLine kicker={qrKicker} joinCode={lesson.joinCode} onNewCode={newCode} />
+            {/* Пока идут работы, подключаются по QR своей работы — на её панели. */}
+            {running.length === 0 && <ConnectLine kicker={qrKicker} joinCode={lesson.joinCode} onNewCode={newCode} />}
           </div>
         </div>
       ) : (
@@ -411,6 +414,7 @@ function WorkBar({
   work,
   entries,
   several,
+  className,
   onChanged,
   onError,
   ask,
@@ -420,6 +424,7 @@ function WorkBar({
   entries: RosterEntry[];
   /** На пульте несколько работ — подписать, кому эта. */
   several: boolean;
+  className: string | null;
   onChanged: () => void;
   onError: (e: string) => void;
   ask: ReturnType<typeof useDialog>[1];
@@ -429,6 +434,28 @@ function WorkBar({
   const finished = entries.filter((e) => e.progress && e.progress.status !== "in_progress").length;
   const total = Math.max(startedN, entries.filter((e) => e.participantId).length);
   const canRelease = work.settings.results === "manual" && !work.resultsReleasedAt;
+  // QR работы: скан подключает сразу к ней (и показывает только её учеников).
+  const { address, url, qr } = useConnection(running ? work.joinCode : "");
+  const [zoomed, setZoomed] = useState(false);
+  const showQr = running && !!address;
+
+  const newCode = async () => {
+    const ok = await ask({
+      title: `Новый QR-код для «${work.title}»?`,
+      text: "Уже подключённые ученики продолжат работу. Старый QR этой работы — например, сфотографированный — перестанет пускать.",
+      buttons: [
+        { id: "cancel", label: "Отмена" },
+        { id: "new", label: "Новый QR", kind: "primary" },
+      ],
+    });
+    if (ok !== "new") return;
+    try {
+      await workNewCode(work.id);
+      onChanged();
+    } catch (e) {
+      onError(String(e));
+    }
+  };
 
   const end = async () => {
     const left = startedN - finished;
@@ -483,13 +510,47 @@ function WorkBar({
   };
 
   return (
-    <div className={`workbar${running ? " running" : ""}${several ? " compact" : ""}`}>
+    <div className={`workbar${running ? " running" : ""}${several ? " compact" : ""}${showQr ? " with-qr" : ""}`}>
+      {showQr && (
+        <button
+          className="qr-frame small"
+          title="Показать QR этой работы на весь экран"
+          onClick={() => setZoomed(true)}
+          dangerouslySetInnerHTML={{ __html: qr }}
+        />
+      )}
+      {zoomed && (
+        <QrOverlay
+          svg={qr}
+          url={url}
+          kicker={`${work.title}${className ? ` · ${className}` : ""}`}
+          onClose={() => setZoomed(false)}
+        />
+      )}
       <div className="workbar-title">
         <div className="kicker">
           <span className={running ? "sdot accent" : "sdot"} /> {running ? "Идёт работа" : "Работа завершена"}
-          {work.assignees ? ` · для ${count(work.assignees.length, STUDENTS_GEN)}` : several ? " · для остальных" : ""}
+          {work.assignees
+            ? work.assignees.length
+              ? ` · для ${count(work.assignees.length, STUDENTS_GEN)}`
+              : " · по QR-коду"
+            : several
+              ? " · для остальных"
+              : ""}
         </div>
         <span className="workbar-name">{work.title}</span>
+        {showQr && (
+          <span className="workbar-link">
+            <span className="num">{url.replace("http://", "")}</span> ·{" "}
+            <button className="link" onClick={() => setZoomed(true)}>
+              на весь экран
+            </button>{" "}
+            ·{" "}
+            <button className="link" onClick={newCode}>
+              новый QR
+            </button>
+          </span>
+        )}
       </div>
       {running && work.deadlineAt !== null ? <Countdown deadlineAt={work.deadlineAt} /> : <span />}
       <div className="workbar-stat">
