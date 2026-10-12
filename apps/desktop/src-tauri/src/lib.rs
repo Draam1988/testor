@@ -293,8 +293,8 @@ fn history_work(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<h
 }
 
 #[tauri::command]
-fn history_export_csv(j: State<Arc<journal::Journal>>, work_id: String, path: String) -> AppResult<()> {
-    history::export_csv(&j, &work_id, &PathBuf::from(path))
+fn history_export_xlsx(j: State<Arc<journal::Journal>>, work_id: String, started: String, path: String) -> AppResult<()> {
+    history::export_xlsx(&j, &work_id, &started, &PathBuf::from(path))
 }
 
 // ── Открытие .test двойным щелчком ────────────────────────────────────────
@@ -325,6 +325,23 @@ fn queue_files(app: &AppHandle, files: Vec<String>) {
 #[tauri::command]
 fn take_opened_files(state: State<OpenedFiles>) -> Vec<String> {
     std::mem::take(&mut *state.0.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[tauri::command]
+fn history_delete_work(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<()> {
+    j.delete_work(&work_id)
+}
+
+#[tauri::command]
+fn history_delete_lesson(j: State<Arc<journal::Journal>>, lesson_id: String) -> AppResult<()> {
+    j.delete_lesson(&lesson_id)
+}
+
+/// Очистить журнал: уроки старше `older_than_days` дней (все завершённые — если не указано).
+#[tauri::command]
+fn history_clear(j: State<Arc<journal::Journal>>, older_than_days: Option<u32>) -> AppResult<u32> {
+    let before = older_than_days.map(|d| now_ms().saturating_sub(u64::from(d) * 86_400_000));
+    j.clear_history(before)
 }
 
 pub fn run() {
@@ -383,7 +400,10 @@ pub fn run() {
             attempt_detail,
             history_overview,
             history_work,
-            history_export_csv,
+            history_export_xlsx,
+            history_delete_work,
+            history_delete_lesson,
+            history_clear,
             take_opened_files
         ])
         .build(tauri::generate_context!())

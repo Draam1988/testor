@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { formatScore, type LessonSummary, type WorkResults } from "@testor/shared";
-import { historyExportCsv, historyOverview, historyWork, testsDir } from "../api";
+import { historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, testsDir } from "../api";
+import { Radio } from "../components/Controls";
+import { useDialog } from "../components/Dialog";
 import { AttemptDetail } from "../components/AttemptDetail";
 import { QuestionStats } from "../components/QuestionStats";
 import { Icon } from "../components/Icon";
@@ -18,20 +20,50 @@ export function History() {
   const [lessons, setLessons] = useState<LessonSummary[] | null>(null);
   const [workId, setWorkId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [clearOpen, setClearOpen] = useState(false);
+  const [dialog, ask] = useDialog();
 
-  useEffect(() => {
+  const load = () =>
     historyOverview()
       .then(setLessons)
       .catch((e) => setError(String(e)));
+
+  useEffect(() => {
+    load();
   }, [workId]);
+
+  const deleteLesson = async (l: LessonSummary) => {
+    const ok = await ask({
+      title: "Удалить урок из журнала?",
+      text: `${dateTime(l.lesson.startedAt)}, ${l.lesson.className ?? "открытый урок"}: работ — ${l.works.length}. Результаты удалятся безвозвратно. Классы и тесты не затрагиваются.`,
+      buttons: [
+        { id: "cancel", label: "Отмена" },
+        { id: "delete", label: "Удалить", kind: "danger" },
+      ],
+    });
+    if (ok !== "delete") return;
+    try {
+      await historyDeleteLesson(l.lesson.id);
+      load();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   if (workId) return <WorkResultsView workId={workId} onBack={() => setWorkId(null)} />;
 
   return (
     <div className="page">
-      <div className="title-block" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <div className="kicker">История работ</div>
-        <h1 className="page-title">Журнал</h1>
+      <div className="page-head">
+        <div className="title-block">
+          <div className="kicker">История работ</div>
+          <h1 className="page-title">Журнал</h1>
+        </div>
+        {lessons && lessons.length > 0 && (
+          <button className="btn btn-secondary btn-tall" onClick={() => setClearOpen(true)}>
+            <Icon name="trash" /> Очистить журнал…
+          </button>
+        )}
       </div>
       {error && <div className="alert">{error}</div>}
       {lessons && lessons.length === 0 && (
@@ -45,6 +77,15 @@ export function History() {
             <span className={lesson.endedAt ? "italic small muted" : "italic small ok-text"}>
               {lesson.endedAt ? "завершён" : "идёт сейчас"}
             </span>
+            {lesson.endedAt && (
+              <button
+                className="btn btn-icon jr-delete"
+                title="Удалить урок из журнала"
+                onClick={() => deleteLesson({ lesson, works })}
+              >
+                <Icon name="trash" />
+              </button>
+            )}
           </div>
           {works.map((w) => (
             <button key={w.work.id} className="jr-row" onClick={() => setWorkId(w.work.id)}>
@@ -72,6 +113,84 @@ export function History() {
           ))}
         </div>
       ))}
+      {clearOpen && lessons && (
+        <ClearHistory
+          lessons={lessons}
+          onClose={() => setClearOpen(false)}
+          onCleared={() => {
+            setClearOpen(false);
+            load();
+          }}
+          onError={setError}
+        />
+      )}
+      {dialog}
+    </div>
+  );
+}
+
+const PERIODS: [number | null, string][] = [
+  [30, "старше месяца"],
+  [182, "старше полугода"],
+  [365, "старше года"],
+  [null, "всё"],
+];
+
+/** Очистка журнала: удалить завершённые уроки старше выбранного срока или все. */
+function ClearHistory({
+  lessons,
+  onClose,
+  onCleared,
+  onError,
+}: {
+  lessons: LessonSummary[];
+  onClose: () => void;
+  onCleared: () => void;
+  onError: (e: string) => void;
+}) {
+  const [days, setDays] = useState<number | null>(30);
+  const [busy, setBusy] = useState(false);
+  const cutoff = days === null ? Infinity : Date.now() - days * 86_400_000;
+  const affected = lessons.filter((l) => l.lesson.endedAt !== null && l.lesson.startedAt < cutoff);
+  const works = affected.reduce((s, l) => s + l.works.length, 0);
+
+  const clear = async () => {
+    setBusy(true);
+    try {
+      await historyClear(days);
+      onCleared();
+    } catch (e) {
+      onError(String(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="dialog" role="dialog" aria-label="Очистить журнал">
+        <h3>Очистить журнал</h3>
+        <div className="dialog-text">Удалить проведённые уроки и их результаты. Классы и тесты не затрагиваются, идущий урок — тоже.</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {PERIODS.map(([d, label]) => (
+            <Radio key={label} checked={days === d} onChange={() => setDays(d)}>
+              {label === "всё" ? "Удалить всё" : `Уроки ${label}`}
+            </Radio>
+          ))}
+        </div>
+        <div className={affected.length ? "hint warn-text" : "hint"}>
+          {affected.length
+            ? `Будет удалено: ${count(affected.length, ["урок", "урока", "уроков"])}, ${count(works, ["работа", "работы", "работ"])}. Это нельзя отменить.`
+            : "Под выбранный срок уроков нет."}
+        </div>
+        <div className="dialog-actions">
+          <button className="btn btn-secondary" onClick={onClose}>
+            Отмена
+          </button>
+          <button className="btn btn-secondary danger" disabled={!affected.length || busy} onClick={clear}>
+            Удалить
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -83,6 +202,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [detailOf, setDetailOf] = useState<string | null>(null);
+  const [dialog, ask] = useDialog();
 
   useEffect(() => {
     historyWork(workId)
@@ -90,19 +210,40 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
       .catch((e) => setError(String(e)));
   }, [workId]);
 
-  const exportCsv = async () => {
+  const exportXlsx = async () => {
     if (!r) return;
-    const date = new Date(r.work.startedAt).toISOString().slice(0, 10);
+    const d = new Date(r.work.startedAt);
+    const date = d.toLocaleDateString("ru-RU");
     const name = `${r.work.title} ${r.lesson.className ?? ""} ${date}`.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
     const path = await saveDialog({
       title: "Сохранить результаты",
-      defaultPath: `${await testsDir()}/${name}.csv`,
-      filters: [{ name: "Таблица (CSV для Excel)", extensions: ["csv"] }],
+      defaultPath: `${await testsDir()}/${name}.xlsx`,
+      filters: [{ name: "Таблица Excel", extensions: ["xlsx"] }],
     });
     if (!path) return;
+    const target = path.toLowerCase().endsWith(".xlsx") ? path : `${path}.xlsx`;
     try {
-      await historyExportCsv(workId, path.toLowerCase().endsWith(".csv") ? path : `${path}.csv`);
-      setNotice(`Сохранено: ${path}`);
+      await historyExportXlsx(workId, `${date} ${d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`, target);
+      setNotice(`Сохранено: ${target}`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const remove = async () => {
+    if (!r) return;
+    const ok = await ask({
+      title: "Удалить работу из журнала?",
+      text: `«${r.work.title}»: результаты ${count(r.rows.length, ["ученика", "учеников", "учеников"])} удалятся безвозвратно. Тест в библиотеке останется.`,
+      buttons: [
+        { id: "cancel", label: "Отмена" },
+        { id: "delete", label: "Удалить", kind: "danger" },
+      ],
+    });
+    if (ok !== "delete") return;
+    try {
+      await historyDeleteWork(r.work.id);
+      onBack();
     } catch (e) {
       setError(String(e));
     }
@@ -128,9 +269,16 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
               </div>
               <h1 className="page-title">{r.work.title}</h1>
             </div>
-            <button className="btn btn-primary btn-tall" onClick={exportCsv} disabled={!r.rows.length}>
-              <Icon name="download" /> Выгрузить в Excel (CSV)
-            </button>
+            <div className="page-actions">
+              {r.work.endedAt !== null && (
+                <button className="btn btn-ghost danger" onClick={remove}>
+                  <Icon name="trash" /> Удалить
+                </button>
+              )}
+              <button className="btn btn-primary btn-tall" onClick={exportXlsx} disabled={!r.rows.length}>
+                <Icon name="download" /> Выгрузить в Excel
+              </button>
+            </div>
           </div>
           {notice && (
             <div className="notice">
@@ -220,6 +368,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
           {detailOf && <AttemptDetail workId={r.work.id} participantId={detailOf} onClose={() => setDetailOf(null)} />}
         </>
       )}
+      {dialog}
     </div>
   );
 }

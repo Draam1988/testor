@@ -570,3 +570,5 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .theme-toggle button:not(.on):hover { color: var(--text); background: var(--text-a07); }
 .topnav .right { margin-left: auto; display: flex; align-items: center; gap: 22px; }
 .topnav .right .live-tag { margin-left: 0; }
+.jr-delete { margin-left: auto; opacity: 0; }
+.jr-lesson:hover .jr-delete { opacity: 1; }

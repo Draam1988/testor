@@ -132,62 +132,212 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
     })
 }
 
+// ── Очистка журнала ─────────────────────────────────────────────────────────
+
+impl Journal {
+    /// Удалить работу со всеми попытками и ответами. Идущую работу удалить нельзя.
+    pub fn delete_work(&self, work_id: &str) -> AppResult<()> {
+        if self.active_work()?.is_some_and(|w| w.id == work_id) {
+            return Err(AppError::new("Работа ещё идёт — сначала завершите её"));
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE work_id = ?1)",
+            [work_id],
+        )?;
+        tx.execute("DELETE FROM attempts WHERE work_id = ?1", [work_id])?;
+        tx.execute("DELETE FROM works WHERE id = ?1", [work_id])?;
+        tx.commit()?;
+        drop(conn);
+        *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(())
+    }
+
+    /// Удалить урок целиком: работы, ответы, подписавшихся. Идущий урок удалить нельзя.
+    pub fn delete_lesson(&self, lesson_id: &str) -> AppResult<()> {
+        if self.active_lesson()?.is_some_and(|l| l.id == lesson_id) {
+            return Err(AppError::new("Урок ещё идёт — сначала завершите его"));
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM answers WHERE attempt_id IN
+               (SELECT a.id FROM attempts a JOIN works w ON w.id = a.work_id WHERE w.lesson_id = ?1)",
+            [lesson_id],
+        )?;
+        tx.execute("DELETE FROM attempts WHERE work_id IN (SELECT id FROM works WHERE lesson_id = ?1)", [lesson_id])?;
+        tx.execute("DELETE FROM works WHERE lesson_id = ?1", [lesson_id])?;
+        tx.execute("DELETE FROM participants WHERE lesson_id = ?1", [lesson_id])?;
+        tx.execute("DELETE FROM lessons WHERE id = ?1", [lesson_id])?;
+        tx.commit()?;
+        drop(conn);
+        *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(())
+    }
+
+    /// Удалить завершённые уроки, начатые раньше `before` (все — если None). Возвращает число уроков.
+    pub fn clear_history(&self, before: Option<u64>) -> AppResult<u32> {
+        let ids: Vec<String> = self
+            .conn()
+            .prepare("SELECT id FROM lessons WHERE ended_at IS NOT NULL AND started_at < ?1")?
+            .query_map([before.map_or(i64::MAX, |b| b as i64)], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in &ids {
+            self.delete_lesson(id)?;
+        }
+        // Освободить место на диске после массового удаления.
+        if !ids.is_empty() {
+            let _ = self.conn().execute_batch("VACUUM;");
+        }
+        Ok(ids.len() as u32)
+    }
+}
+
+// ── Выгрузка в Excel ────────────────────────────────────────────────────────
+
 const STATUS_TEXT: [(AttemptStatus, &str); 3] = [
-    (AttemptStatus::InProgress, "не сдал"),
-    (AttemptStatus::Submitted, "сдал"),
+    (AttemptStatus::InProgress, "не сдано"),
+    (AttemptStatus::Submitted, "сдано"),
     (AttemptStatus::Closed, "время вышло"),
 ];
 
+fn status_text(s: AttemptStatus) -> &'static str {
+    STATUS_TEXT.iter().find(|(x, _)| *x == s).map_or("", |(_, t)| t)
+}
+
+impl From<rust_xlsxwriter::XlsxError> for AppError {
+    fn from(e: rust_xlsxwriter::XlsxError) -> Self {
+        AppError::new(format!("Не удалось сохранить файл Excel: {e}"))
+    }
+}
+
+/// Результаты работы в Excel (.xlsx): лист «Результаты» и лист «По вопросам».
+/// Минималистично: заголовок, закреплённая шапка с фильтром, числа — числами.
+/// `started` — дата и время работы, подписанные окном программы по местному времени.
+pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path) -> AppResult<()> {
+    use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook};
+
+    let r = work_results(journal, work_id)?;
+    let stats = crate::reports::question_stats(journal, &r.work)?;
+    let class = r.lesson.class_name.clone().unwrap_or_else(|| "открытый урок".into());
+
+    let title = Format::new().set_bold().set_font_size(14);
+    let sub = Format::new().set_font_color(Color::RGB(0x7d7979));
+    let head = Format::new()
+        .set_bold()
+        .set_font_color(Color::RGB(0x605d5d))
+        .set_border_bottom(FormatBorder::Thin)
+        .set_border_bottom_color(Color::RGB(0x201f1d));
+    let head_c = head.clone().set_align(FormatAlign::Center);
+    let int = Format::new().set_num_format("0");
+    let dec = Format::new().set_num_format("0.##");
+    let center = Format::new().set_align(FormatAlign::Center);
+    let muted = Format::new().set_font_color(Color::RGB(0x9b9797)).set_italic();
+    let warn = Format::new().set_font_color(Color::RGB(0x9a6d1f));
+
+    let mut wb = Workbook::new();
+
+    // ── Результаты ──
+    let ws = wb.add_worksheet().set_name("Результаты")?;
+    let qn = r.question_points.len() as u16;
+    ws.write_string_with_format(0, 0, &r.work.title, &title)?;
+    ws.write_string_with_format(
+        1,
+        0,
+        format!("{started} · {class} · вопросов: {}, баллов: {}", r.work.question_count, num(r.work.max_score)),
+        &sub,
+    )?;
+    let headers = ["№", "Ученик", "Статус", "Баллы", "%", "Оценка"];
+    for (c, h) in headers.iter().enumerate() {
+        let f = if c == 1 || c == 2 { &head } else { &head_c };
+        ws.write_string_with_format(3, c as u16, *h, f)?;
+    }
+    for q in 0..qn {
+        ws.write_string_with_format(3, 6 + q, format!("В{}", q + 1), &head_c)?;
+    }
+
+    let mut row = 4u32;
+    for (i, x) in r.rows.iter().enumerate() {
+        ws.write_number_with_format(row, 0, (i + 1) as f64, &int)?;
+        ws.write_string(row, 1, &x.name)?;
+        let st = status_text(x.status);
+        match x.status {
+            AttemptStatus::Closed => ws.write_string_with_format(row, 2, st, &warn)?,
+            AttemptStatus::InProgress => ws.write_string_with_format(row, 2, st, &muted)?,
+            AttemptStatus::Submitted => ws.write_string(row, 2, st)?,
+        };
+        if let Some(score) = x.score {
+            ws.write_number_with_format(row, 3, score, &dec)?;
+        }
+        if let Some(p) = x.percent {
+            ws.write_number_with_format(row, 4, p.round(), &int)?;
+        }
+        if let Some(g) = x.grade {
+            ws.write_number_with_format(row, 5, f64::from(g), &center)?;
+        }
+        if x.status != AttemptStatus::InProgress {
+            for (q, v) in x.per_question.iter().enumerate() {
+                ws.write_number_with_format(row, 6 + q as u16, *v, &dec)?;
+            }
+        }
+        row += 1;
+    }
+    for name in &r.absent {
+        ws.write_string(row, 1, name)?;
+        ws.write_string_with_format(row, 2, "не писал", &muted)?;
+        row += 1;
+    }
+
+    ws.set_column_width(0, 5)?;
+    ws.set_column_width(1, 30)?;
+    ws.set_column_width(2, 14)?;
+    ws.set_column_width(3, 8)?;
+    ws.set_column_width(4, 7)?;
+    ws.set_column_width(5, 8)?;
+    for q in 0..qn {
+        ws.set_column_width(6 + q, 5)?;
+    }
+    ws.set_freeze_panes(4, 2)?;
+    if row > 4 {
+        ws.autofilter(3, 0, row - 1, 5 + qn)?;
+    }
+
+    // ── По вопросам ──
+    let ws = wb.add_worksheet().set_name("По вопросам")?;
+    ws.write_string_with_format(0, 0, &r.work.title, &title)?;
+    ws.write_string_with_format(1, 0, "Сколько учеников ответили на вопрос верно", &sub)?;
+    for (c, h) in ["№", "Вопрос", "Баллы", "Ответили", "Верно", "% верно"].iter().enumerate() {
+        ws.write_string_with_format(3, c as u16, *h, if c == 1 { &head } else { &head_c })?;
+    }
+    for (i, q) in stats.iter().enumerate() {
+        let row = 4 + i as u32;
+        ws.write_number_with_format(row, 0, f64::from(q.number), &int)?;
+        ws.write_string(row, 1, if q.text.trim().is_empty() { "(картинка)" } else { q.text.as_str() })?;
+        ws.write_number_with_format(row, 2, q.points, &dec)?;
+        ws.write_number_with_format(row, 3, f64::from(q.answered), &int)?;
+        ws.write_number_with_format(row, 4, f64::from(q.correct), &int)?;
+        if q.answered > 0 {
+            ws.write_number_with_format(row, 5, (100.0 * f64::from(q.correct) / f64::from(q.answered)).round(), &int)?;
+        }
+    }
+    ws.set_column_width(0, 5)?;
+    ws.set_column_width(1, 60)?;
+    for c in 2..6 {
+        ws.set_column_width(c, 11)?;
+    }
+    ws.set_freeze_panes(4, 0)?;
+
+    wb.save(path)?;
+    Ok(())
+}
+
 fn num(v: f64) -> String {
-    // Excel с русской локалью ждёт запятую в дробях.
     if v.fract() == 0.0 {
         format!("{}", v as i64)
     } else {
         format!("{v:.1}").replace('.', ",")
     }
-}
-
-fn cell(s: &str) -> String {
-    if s.contains([';', '"', '\n']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
-/// Таблица результатов в CSV для Excel: UTF-8 с BOM, разделитель «;».
-pub fn results_csv(r: &WorkResults) -> String {
-    let mut out = String::from("\u{feff}");
-    let mut header = vec!["№".to_string(), "Ученик".into(), "Статус".into(), "Баллы".into(), "Из".into(), "%".into(), "Оценка".into()];
-    header.extend((1..=r.question_points.len()).map(|i| format!("В{i}")));
-    out.push_str(&header.join(";"));
-    out.push_str("\r\n");
-
-    for (i, row) in r.rows.iter().enumerate() {
-        let status = STATUS_TEXT.iter().find(|(s, _)| *s == row.status).map_or("", |(_, t)| t);
-        let mut cells = vec![
-            (i + 1).to_string(),
-            cell(&row.name),
-            status.to_string(),
-            row.score.map(num).unwrap_or_default(),
-            num(r.work.max_score),
-            row.percent.map(|p| format!("{}", p.round() as i64)).unwrap_or_default(),
-            row.grade.map(|g| g.to_string()).unwrap_or_default(),
-        ];
-        cells.extend(row.per_question.iter().map(|v| num(*v)));
-        out.push_str(&cells.join(";"));
-        out.push_str("\r\n");
-    }
-    for name in &r.absent {
-        out.push_str(&format!(";{};не писал\r\n", cell(name)));
-    }
-    out
-}
-
-pub fn export_csv(journal: &Journal, work_id: &str, path: &Path) -> AppResult<()> {
-    let results = work_results(journal, work_id)?;
-    std::fs::write(path, results_csv(&results))?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -237,17 +387,59 @@ mod tests {
         assert_eq!(r.rows[0].status, AttemptStatus::Closed);
         assert_eq!(r.absent, ["Сидоров; Олег"]);
 
-        let csv = results_csv(&r);
-        assert!(csv.starts_with('\u{feff}'));
-        let lines: Vec<&str> = csv.trim_start_matches('\u{feff}').split("\r\n").collect();
-        assert_eq!(lines[0], "№;Ученик;Статус;Баллы;Из;%;Оценка;В1;В2");
-        assert_eq!(lines[1], "1;Иванов Иван;время вышло;0;3;0;2;0;0");
-        assert_eq!(lines[2], "2;Петрова Анна;сдал;3;3;100;5;1;2");
-        assert_eq!(lines[3], ";\"Сидоров; Олег\";не писал");
+        // Excel: настоящий .xlsx с двумя листами, имена и числа на месте.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Дроби.xlsx");
+        export_xlsx(&j, &w.id, "12.10.2026 14:05", &path).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut read = |name: &str| {
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut s).unwrap();
+            s
+        };
+        let wb = read("xl/workbook.xml");
+        assert!(wb.contains("Результаты") && wb.contains("По вопросам"));
+        let strings = read("xl/sharedStrings.xml");
+        for s in ["Иванов Иван", "Петрова Анна", "Сидоров; Олег", "не писал", "время вышло", "12.10.2026 14:05"] {
+            assert!(strings.contains(s), "нет «{s}» в файле");
+        }
+        let sheet = read("xl/worksheets/sheet1.xml");
+        assert!(sheet.contains("<pane"), "шапка закреплена");
+        assert!(sheet.contains("<autoFilter"), "есть фильтр");
     }
 
     #[test]
-    fn number_format_for_excel() {
+    fn deleting_history() {
+        let j = Journal::in_memory().unwrap();
+        // Старый урок с работой и ответом.
+        let old = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(&JoinRequest { lesson_id: old.id.clone(), student_id: None, name: Some("Иванов Иван".into()) }, 1_000)
+            .unwrap()
+            .participant;
+        let w = j.start_work(&old.id, &sample_doc(), None, &WorkSettings::default(), 1_100).unwrap();
+        let a = j.open_attempt(&w, &p.id, 1_200).unwrap();
+        j.save_answer(&w, &a, "q1", &["a".into()], 1_300).unwrap();
+        j.end_work(&w.id, 1_400).unwrap();
+        j.end_lesson(&old.id, 1_500).unwrap();
+        // Новый, идущий урок с идущей работой.
+        let cur = j.start_lesson(LessonMode::Open, None, 50_000).unwrap();
+        let running = j.start_work(&cur.id, &sample_doc(), None, &WorkSettings::default(), 50_100).unwrap();
+
+        assert!(j.delete_work(&running.id).is_err(), "идущую работу удалить нельзя");
+        assert!(j.delete_lesson(&cur.id).is_err(), "идущий урок удалить нельзя");
+
+        // «Старше 10 000» — только старый урок; идущий не трогаем никогда.
+        assert_eq!(j.clear_history(Some(10_000)).unwrap(), 1);
+        assert!(j.work(&w.id).unwrap().is_none());
+        let rows: i64 = j.conn().query_row("SELECT COUNT(*) FROM answers", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0);
+        assert_eq!(j.clear_history(None).unwrap(), 0);
+        assert!(j.active_work().unwrap().is_some());
+    }
+
+    #[test]
+    fn number_format() {
         assert_eq!(num(2.0), "2");
         assert_eq!(num(1.5), "1,5");
     }

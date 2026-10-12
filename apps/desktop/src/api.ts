@@ -65,7 +65,11 @@ export const attemptDetail = (workId: string, participantId: string) =>
 // Журнал работ
 export const historyOverview = () => invoke<LessonSummary[]>("history_overview");
 export const historyWork = (workId: string) => invoke<WorkResults>("history_work", { workId });
-export const historyExportCsv = (workId: string, path: string) => invoke<void>("history_export_csv", { workId, path });
+export const historyExportXlsx = (workId: string, started: string, path: string) =>
+  invoke<void>("history_export_xlsx", { workId, started, path });
+export const historyDeleteWork = (workId: string) => invoke<void>("history_delete_work", { workId });
+export const historyDeleteLesson = (lessonId: string) => invoke<void>("history_delete_lesson", { lessonId });
+export const historyClear = (olderThanDays: number | null) => invoke<number>("history_clear", { olderThanDays });
 
 // Файлы, открытые двойным щелчком
 export const takeOpenedFiles = () => invoke<string[]>("take_opened_files");
