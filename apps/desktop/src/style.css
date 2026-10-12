@@ -396,7 +396,7 @@ button.primary.distribute { background: var(--ok); border-color: var(--ok); }
 .q-bad { color: var(--danger); }
 .status-closed { color: #c27c0e; }
 .status-in_progress { color: var(--muted); }
-.absent { margin-top: 12px; }
+.absent-list { margin-top: 12px; }
 .help { margin-top: 10px; font-size: 13px; }
 .help summary { cursor: pointer; color: var(--accent); }
 .help ol { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }

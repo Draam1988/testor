@@ -188,7 +188,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
             </table>
             {r.rows.length === 0 && <p className="muted">Никто не открывал эту работу.</p>}
             {r.absent.length > 0 && (
-              <p className="muted small absent">
+              <p className="muted small absent-list">
                 Не писали ({r.absent.length}): {r.absent.join(", ")}
               </p>
             )}
