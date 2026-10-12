@@ -34,7 +34,7 @@ export interface DeviceConnected {
 // ── Тест (содержимое файла .test) ─────────────────────────────────────────
 
 /** Тип вопроса. */
-export type QuestionType = "single" | "multiple" | "truefalse" | "short" | "matching" | "ordering" | "cloze";
+export type QuestionType = "single" | "multiple" | "truefalse" | "short" | "matching" | "ordering" | "cloze" | "essay";
 
 /** Подписи типов в выпадающем списке — в этом порядке. */
 export const QUESTION_TYPES: { type: QuestionType; label: string }[] = [
@@ -45,6 +45,7 @@ export const QUESTION_TYPES: { type: QuestionType; label: string }[] = [
   { type: "matching", label: "Соответствие" },
   { type: "ordering", label: "Порядок" },
   { type: "cloze", label: "Пропуски в тексте" },
+  { type: "essay", label: "Развёрнутый ответ" },
 ];
 
 /** Настройки «краткого ответа» (Question.data). */
@@ -139,6 +140,15 @@ export interface ClozeData {
   passage: string;
   gaps: ClozeGap[];
 }
+/** Настройки «развёрнутого ответа». */
+export interface EssayData {
+  maxLength: number;
+}
+export function essayData(q: { data: Record<string, unknown> }): EssayData {
+  const n = typeof q.data.maxLength === "number" ? q.data.maxLength : 2000;
+  return { maxLength: Math.min(5000, Math.max(1, Math.round(n))) };
+}
+
 /** Что видит телефон: без верных ответов. */
 export interface ClozeParts {
   passage: string;
@@ -396,6 +406,25 @@ export interface Work {
 /** in_progress — отвечает; submitted — сдал сам; closed — закрыта по таймеру или учителем. */
 export type AttemptStatus = "in_progress" | "submitted" | "closed";
 
+/** Оценка учителя за развёрнутый ответ. */
+export interface Review {
+  score: number;
+  comment: string | null;
+  reviewedAt: number;
+}
+
+/** Один развёрнутый ответ в очереди проверки (команда `review_queue`). */
+export interface ReviewItem {
+  participantId: string;
+  name: string;
+  questionId: string;
+  number: number;
+  questionText: string;
+  points: number;
+  answer: string;
+  review: Review | null;
+}
+
 export interface AttemptProgress {
   participantId: string;
   status: AttemptStatus;
@@ -403,6 +432,8 @@ export interface AttemptProgress {
   score: number | null;
   /** Оценка — когда работа проверена. */
   grade: number | null;
+  /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
+  pendingReview: boolean;
 }
 
 /** Работа глазами ученика (в StudentState). */
@@ -417,6 +448,8 @@ export interface StudentWork {
   results: ResultsPolicy;
   /** Можно сохранить разбор картинкой. */
   allowDownload: boolean;
+  /** Работа сдана, но учитель ещё проверяет развёрнутые ответы. */
+  pendingReview: boolean;
 }
 
 /** Вопрос для телефона — без отметок правильных ответов. */
@@ -456,6 +489,8 @@ export interface AttemptReport {
   maxScore: number;
   percent: number;
   grade: number;
+  /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
+  pendingReview: boolean;
   questions: QuestionReport[];
 }
 
@@ -476,6 +511,10 @@ export interface QuestionReport {
   key: string[] | Record<string, string> | null;
   /** Состав вопроса, как его видел ученик (соответствие, порядок). */
   parts: MatchingParts | OrderingParts | ClozeParts | null;
+  /** Оценка учителя за развёрнутый ответ. */
+  review: Review | null;
+  /** Развёрнутый ответ ждёт проверки. */
+  pending: boolean;
   options: {
     id: string;
     text: string;
@@ -495,7 +534,10 @@ export interface QuestionStat {
   attempts: number;
   answered: number;
   correct: number;
-  options: { id: string; text: string; correct: boolean; chosen: number }[];
+  options: { id: string; text: string; correct: boolean; chosen: number   /** Развёрнутый ответ: сколько ответов оценено и средний балл. */
+  reviewed: number;
+  avgScore: number | null;
+}[];
   /** Частые неверные текстовые ответы. */
   wrongAnswers: { text: string; count: number }[];
 }
@@ -511,6 +553,8 @@ export interface WorkSummary {
   /** Сколько сдали или были закрыты по времени. */
   finished: number;
   avgPercent: number | null;
+  /** Сколько учеников ждут проверки развёрнутых ответов. */
+  pending: number;
 }
 
 export interface LessonSummary {
@@ -527,6 +571,7 @@ export interface ResultRow {
   percent: number | null;
   grade: number | null;
   /** Баллы за каждый вопрос в порядке исходного теста. */
+  pendingReview: boolean;
   perQuestion: number[];
 }
 

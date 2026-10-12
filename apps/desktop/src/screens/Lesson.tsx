@@ -19,6 +19,7 @@ import { Icon } from "../components/Icon";
 import { LaunchWork } from "../components/LaunchWork";
 import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../components/QrPanel";
 import { QuestionStats } from "../components/QuestionStats";
+import { ReviewDialog } from "../components/ReviewDialog";
 import { count, STUDENTS, STUDENTS_GEN } from "../text";
 
 /** Раздел «Урок»: начать урок, показать QR, видеть, кто подключился, вести работу. */
@@ -403,8 +404,13 @@ function Progress({ work, entry }: { work: Work; entry: RosterEntry }) {
   }
   return (
     <span className={p.status === "submitted" ? "progress ok-text" : "progress warn-text"}>
-      {p.status === "submitted" ? "сдано" : "время вышло"} · {formatScore(p.score ?? 0)}/{formatScore(work.maxScore)} б.
-      {p.grade !== null && <span className={`grade g${p.grade}`}>{p.grade}</span>}
+      {p.status === "submitted" ? "сдано" : "время вышло"} ·{" "}
+      {p.pendingReview ? <i>{formatScore(p.score ?? 0)}/{formatScore(work.maxScore)} б. · не проверено</i> : <>{formatScore(p.score ?? 0)}/{formatScore(work.maxScore)} б.</>}
+      {p.grade !== null && (
+        <span className={`grade g${p.grade}`} style={p.pendingReview ? { fontStyle: "italic", opacity: 0.6 } : undefined}>
+          {p.grade}
+        </span>
+      )}
     </span>
   );
 }
@@ -437,7 +443,9 @@ function WorkBar({
   // QR работы: скан подключает сразу к ней (и показывает только её учеников).
   const { address, url, qr } = useConnection(running ? work.joinCode : "");
   const [zoomed, setZoomed] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const showQr = running && !!address;
+  const pendingReview = entries.filter((e) => e.progress?.pendingReview).length;
 
   const newCode = async () => {
     const ok = await ask({
@@ -519,6 +527,16 @@ function WorkBar({
           dangerouslySetInnerHTML={{ __html: qr }}
         />
       )}
+      {reviewing && (
+        <ReviewDialog
+          workId={work.id}
+          title={work.title}
+          onClose={() => {
+            setReviewing(false);
+            onChanged();
+          }}
+        />
+      )}
       {zoomed && (
         <QrOverlay
           svg={qr}
@@ -561,6 +579,11 @@ function WorkBar({
         <span className="label">сдали</span>
       </div>
       <div className="workbar-actions">
+        {pendingReview > 0 && (
+          <button className="btn btn-primary" onClick={() => setReviewing(true)} title="Оценить развёрнутые ответы">
+            Проверить · {pendingReview}
+          </button>
+        )}
         {work.settings.results === "manual" &&
           (canRelease ? (
             <button className="btn btn-primary" onClick={release} disabled={finished === 0} title="Сдавшие увидят свой результат">

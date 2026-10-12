@@ -91,7 +91,9 @@ export function Preview({ doc, startIndex, onClose }: Props) {
             <div className="ph-qtext"><MathText text={q.text} /></div>
             {image(q.imageId)}
             <div className="ph-hint">
-              {q.type === "short"
+              {q.type === "essay"
+                ? "Напишите развёрнутый ответ"
+                : q.type === "short"
                 ? "Введите ответ"
                 : q.type === "multiple"
                   ? "Выберите все верные ответы"
@@ -103,6 +105,15 @@ export function Preview({ doc, startIndex, onClose }: Props) {
                       ? "Расставьте по порядку кнопками ↑ ↓"
                       : "Выберите один ответ"}
             </div>
+            {q.type === "essay" && (
+              <textarea
+                className="ph-input"
+                style={{ height: 120, padding: 10 }}
+                placeholder="Ваш ответ"
+                value={answerText(answers[q.id])}
+                onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))}
+              />
+            )}
             {q.type === "cloze" && <PreviewCloze q={q} value={answers[q.id]} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))} />}
             {q.type === "matching" && <PreviewMatching q={q} value={answers[q.id]} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))} image={image} />}
             {q.type === "ordering" && <PreviewOrdering q={q} value={answers[q.id]} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))} image={image} />}

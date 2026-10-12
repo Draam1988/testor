@@ -32,6 +32,19 @@ export function reviewLines(q: QuestionReport): ReviewLine[] {
         note: key && !ok ? `верно: ${rightText(key[l.id])}` : undefined,
       });
     });
+  } else if (q.type === "essay") {
+    if (q.given !== null) {
+      lines.push({ text: answerText(q.given), state: "plain" });
+      if (q.review) {
+        const mark = `Оценка учителя: ${formatNum(q.review.score)} из ${formatNum(q.points)}`;
+        lines.push({
+          text: q.review.comment ? `${mark} · ${q.review.comment}` : mark,
+          state: q.review.score >= q.points ? "right" : q.review.score > 0 ? "plain" : "wrong",
+        });
+      } else if (q.pending) {
+        lines.push({ text: "Ждёт проверки учителем", state: "plain" });
+      }
+    }
   } else if (q.type === "cloze" && q.parts) {
     const parts = q.parts as ClozeParts & { results?: Record<string, boolean> };
     const given = q.given && typeof q.given === "object" && !Array.isArray(q.given) ? (q.given as Record<string, string>) : {};
@@ -60,4 +73,6 @@ export function reviewLines(q: QuestionReport): ReviewLine[] {
 }
 
 /** Типы, у которых разбор строится из `reviewLines`, а не из вариантов. */
-export const hasReviewLines = (type: string) => type === "short" || type === "matching" || type === "ordering" || type === "cloze";
+const formatNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(".", ","));
+
+export const hasReviewLines = (type: string) => type === "essay" || type === "short" || type === "matching" || type === "ordering" || type === "cloze";

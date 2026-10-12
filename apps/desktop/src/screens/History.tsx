@@ -5,6 +5,7 @@ import { historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx
 import { Radio } from "../components/Controls";
 import { useDialog } from "../components/Dialog";
 import { AttemptDetail } from "../components/AttemptDetail";
+import { ReviewDialog } from "../components/ReviewDialog";
 import { QuestionStats } from "../components/QuestionStats";
 import { Icon } from "../components/Icon";
 import { count, plural, POINTS, QUESTIONS } from "../text";
@@ -202,7 +203,12 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [detailOf, setDetailOf] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState(false);
   const [dialog, ask] = useDialog();
+  const reload = () =>
+    historyWork(workId)
+      .then(setR)
+      .catch((e) => setError(String(e)));
 
   useEffect(() => {
     historyWork(workId)
@@ -270,6 +276,11 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
               <h1 className="page-title">{r.work.title}</h1>
             </div>
             <div className="page-actions">
+              {r.rows.some((x) => x.pendingReview) && (
+                <button className="btn btn-secondary btn-tall" onClick={() => setReviewing(true)}>
+                  Проверить развёрнутые ответы · {r.rows.filter((x) => x.pendingReview).length}
+                </button>
+              )}
               {r.work.endedAt !== null && (
                 <button className="btn btn-ghost danger" onClick={remove}>
                   <Icon name="trash" /> Удалить
@@ -327,8 +338,8 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                 >
                   <span className="muted num">{i + 1}</span>
                   <span className="res-name">{row.name}</span>
-                  <span className={`italic small ${row.status === "closed" ? "warn-text" : row.status === "in_progress" ? "muted" : ""}`}>
-                    {STATUS[row.status]}
+                  <span className={`italic small ${row.pendingReview || row.status === "closed" ? "warn-text" : row.status === "in_progress" ? "muted" : ""}`}>
+                    {row.pendingReview ? "не проверено" : STATUS[row.status]}
                   </span>
                   <span className="num">{row.score === null ? "—" : `${formatScore(row.score)} / ${formatScore(r.work.maxScore)}`}</span>
                   <span className="num">{row.percent === null ? "—" : Math.round(row.percent)}</span>
@@ -365,7 +376,26 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
               </div>
             )}
           </div>
-          {detailOf && <AttemptDetail workId={r.work.id} participantId={detailOf} onClose={() => setDetailOf(null)} />}
+          {detailOf && (
+            <AttemptDetail
+              workId={r.work.id}
+              participantId={detailOf}
+              onClose={() => {
+                setDetailOf(null);
+                reload();
+              }}
+            />
+          )}
+          {reviewing && (
+            <ReviewDialog
+              workId={r.work.id}
+              title={r.work.title}
+              onClose={() => {
+                setReviewing(false);
+                reload();
+              }}
+            />
+          )}
         </>
       )}
       {dialog}

@@ -171,4 +171,12 @@ $\\frac{2}{6}$`);
     expect(p.question.text).toBe("Вставьте слово");
     expect(clozeData(p.question).gaps).toHaveLength(2);
   });
+
+  it("развёрнутый ответ", () => {
+    const [p] = parseQuickInput(`Опишите свой день (3 балла)
+Ответ: развёрнутый`);
+    expect(p.question.type).toBe("essay");
+    expect(p.question.points).toBe(3);
+    expect(p.warnings).toEqual([]);
+  });
 });

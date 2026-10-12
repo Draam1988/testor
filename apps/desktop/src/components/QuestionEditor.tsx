@@ -5,6 +5,7 @@ import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
 import { ClozeEditor } from "./ClozeEditor";
+import { EssayEditor } from "./EssayEditor";
 import { MatchingEditor } from "./MatchingEditor";
 import { OrderingEditor } from "./OrderingEditor";
 import { ShortAnswerEditor } from "./ShortAnswerEditor";
@@ -222,6 +223,8 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
         <ShortAnswerEditor question={q} onChange={onChange} />
       ) : q.type === "matching" ? (
         <MatchingEditor question={q} assets={assets} onChange={onChange} addImage={addImage} />
+      ) : q.type === "essay" ? (
+        <EssayEditor question={q} onChange={onChange} />
       ) : q.type === "cloze" ? (
         <ClozeEditor question={q} onChange={onChange} />
       ) : q.type === "ordering" ? (

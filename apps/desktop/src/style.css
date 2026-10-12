@@ -635,3 +635,21 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .cloze-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ph-cloze { font-family: var(--font-heading); font-size: 19px; font-weight: 600; line-height: 2; white-space: pre-wrap; }
 .ph-cloze input, .ph-cloze select { font-family: inherit; font-size: 17px; height: 32px; width: 8em; margin: 0 4px; border: 0; border-bottom: 1.5px solid rgba(32, 31, 29, 0.4); background: rgba(182, 130, 53, 0.07); color: #201f1d; }
+
+/* ── Проверка развёрнутых ответов ─────────────────────────────── */
+.review-sheet { width: min(1000px, 100%); height: min(680px, calc(100vh - 48px)); }
+.sheet-head { display: flex; align-items: center; gap: 16px; }
+.sheet-head h2 { flex: 1; margin: 0; }
+.review-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 1fr; gap: 24px; }
+.review-list { list-style: none; margin: 0; padding: 0; overflow: auto; border-right: 1px solid var(--divider); }
+.review-list li button { width: 100%; display: flex; gap: 8px; align-items: baseline; padding: 8px 10px; border: 0; background: transparent; text-align: left; cursor: pointer; font-size: 14px; color: var(--text); }
+.review-list li.on button { background: var(--surface); }
+.review-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-main { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow: auto; }
+.review-question { font-family: var(--font-heading); font-size: 24px; font-weight: 600; }
+.review-answer { padding: 14px 16px; border: 1px solid var(--divider); border-radius: 4px; white-space: pre-wrap; font-size: 16px; line-height: 1.5; min-height: 100px; }
+.review-score { display: flex; align-items: flex-end; gap: 20px; flex-wrap: wrap; }
+.review-quick { display: flex; gap: 6px; flex-wrap: wrap; }
+.review-actions { display: flex; gap: 10px; margin-top: auto; }
+.essay-mark { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.essay-mark .input:not(.short) { flex: 1; min-width: 160px; }

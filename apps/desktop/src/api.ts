@@ -6,6 +6,7 @@ import type {
   LessonSummary,
   LibraryItem,
   QuestionStat,
+  ReviewItem,
   WorkResults,
   Lesson,
   LessonMode,
@@ -62,6 +63,9 @@ export const workExtend = (workId: string, minutes: number) => invoke<void>("wor
 export const workNewCode = (workId: string) => invoke<string>("work_new_code", { workId });
 export const workReleaseResults = (workId: string) => invoke<void>("work_release_results", { workId });
 export const workStats = (workId: string) => invoke<QuestionStat[]>("work_stats", { workId });
+export const reviewQueue = (workId: string) => invoke<ReviewItem[]>("review_queue", { workId });
+export const reviewAnswer = (workId: string, participantId: string, questionId: string, score: number | null, comment: string | null) =>
+  invoke<void>("review_answer", { workId, participantId, questionId, score, comment });
 export const attemptDetail = (workId: string, participantId: string) =>
   invoke<AttemptReport>("attempt_detail", { workId, participantId });
 

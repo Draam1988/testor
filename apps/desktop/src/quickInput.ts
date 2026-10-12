@@ -127,6 +127,12 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
   }
   q.text = questionText.trim();
 
+  // «Ответ: развёрнутый» без вариантов — развёрнутый ответ.
+  if (lines.length === 1 && (answerSpec as string | null)?.trim().toLowerCase().startsWith("развёрнут")) {
+    const essay = { ...newQuestion("essay"), id: q.id, text: q.text, points: q.points };
+    return { question: essay, warnings: [] };
+  }
+
   // Только текст вопроса и строка «Ответ» — краткий ответ.
   if (lines.length === 1 && answerSpec !== null) {
     const answers = (answerSpec as string).split(";").map((a) => a.trim()).filter(Boolean);

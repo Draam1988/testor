@@ -69,6 +69,8 @@ export function newQuestion(type: QuestionType = "single"): Question {
       const data: OrderingData = { items: [newPartItem(), newPartItem(), newPartItem()] };
       return { ...base, data: data as unknown as Record<string, unknown> };
     }
+    case "essay":
+      return { ...base, data: { maxLength: 2000 } };
     case "cloze": {
       const data: ClozeData = { passage: "", gaps: [] };
       return { ...base, text: CLOZE_TASK, data: data as unknown as Record<string, unknown> };
@@ -168,6 +170,8 @@ export function changeType(q: Question, type: QuestionType): Question {
   const keep = { id: q.id, text, imageId: q.imageId, points: q.points };
   const items = carried(q);
   switch (type) {
+    case "essay":
+      return { ...keep, type, options: [], data: { maxLength: 2000 } };
     case "cloze": {
       const data: ClozeData = { passage: q.text, gaps: [] };
       return { id: q.id, type, text: CLOZE_TASK, imageId: q.imageId, points: q.points, options: [], data: data as unknown as Record<string, unknown> };
@@ -240,6 +244,8 @@ export function questionIssues(q: Question): string[] {
     if (d.pairs.length < 2) issues.push("Нужно минимум 2 пары");
     if (d.pairs.some((p) => blank(p.left, p.leftImageId) || blank(p.right, p.rightImageId))) issues.push("Есть пустая сторона пары");
     if (d.extras.some((x) => blank(x.text, x.imageId))) issues.push("Есть пустой лишний вариант");
+  } else if (q.type === "essay") {
+    // Только текст вопроса и баллы.
   } else if (q.type === "cloze") {
     const d = clozeData(q);
     const ids = passageGapIds(d.passage);
@@ -278,6 +284,7 @@ export function isQuestionEmpty(q: Question): boolean {
     );
   }
   if (q.type === "cloze") return !clozeData(q).passage.trim() && !q.imageId;
+  if (q.type === "essay") return !q.text.trim() && !q.imageId;
   if (q.type === "ordering") {
     return !q.text.trim() && !q.imageId && orderingData(q).items.every((i) => !i.text.trim() && !i.imageId);
   }

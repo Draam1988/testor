@@ -54,6 +54,29 @@ export function QuestionInput({ q, workId, value, locked, onChange, onBlur }: Pr
     );
   }
 
+  if (q.type === "essay") {
+    const text = answerText(value);
+    const max = Number((q.data as { maxLength?: number }).maxLength) || 2000;
+    return (
+      <div class="essay">
+        <textarea
+          class={`essay-input${locked ? " locked" : ""}`}
+          rows={6}
+          maxLength={max}
+          autoCapitalize="sentences"
+          placeholder="Ваш ответ"
+          readOnly={locked}
+          value={text}
+          onInput={(e) => onChange((e.target as HTMLTextAreaElement).value, false)}
+          onBlur={onBlur}
+        />
+        <div class="essay-count">
+          {text.length} / {max}
+        </div>
+      </div>
+    );
+  }
+
   if (q.type === "cloze") {
     const parts = q.data as unknown as ClozeParts;
     const map = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, string>) : {};

@@ -154,6 +154,8 @@ const handlers: Record<string, (args: any) => unknown> = {
   work_release_results: () => {
     if (work) work.resultsReleasedAt = Date.now();
   },
+  review_queue: () => [],
+  review_answer: () => null,
   work_stats: () =>
     work.doc.questions.map((q: any, i: number) => ({
       number: i + 1,
@@ -165,6 +167,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       correct: i % 2 ? 0 : 2,
       options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, correct: o.correct, chosen: k === 0 ? 2 : 0 })),
       wrongAnswers: q.type === "short" ? [{ text: "0,25", count: 2 }] : [],
+      reviewed: 0,
+      avgScore: null,
     })),
   attempt_detail: ({ participantId }) => {
     const p = participants.find((p) => p.id === participantId);
@@ -187,6 +191,9 @@ const handlers: Record<string, (args: any) => unknown> = {
         earned: i === 0 ? q.points : 0,
         answered: true,
         isCorrect: i === 0,
+        review: null,
+        pending: false,
+        parts: null,
         given: q.type === "short" ? "0,25" : null,
         key: q.type === "short" ? q.data?.answers ?? [] : null,
         options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, imageId: null, chosen: k === 0, correct: o.correct })),

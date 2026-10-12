@@ -254,3 +254,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .gap-input, .gap-select { font-family: var(--font-heading); font-size: 20px; font-weight: 600; height: 40px; padding: 0 8px; margin: 0 4px; border: 0; border-bottom: 1.5px solid var(--n500); border-radius: 0; background: var(--accent-a07); color: var(--text); vertical-align: baseline; max-width: 100%; }
 .gap-input:focus, .gap-select:focus { outline: none; border-bottom-color: var(--accent); }
 .gap-input.locked, .gap-select.locked { color: var(--n600); }
+
+/* ── Развёрнутый ответ ────────────────────────────────────────── */
+.essay-input { width: 100%; min-height: 160px; padding: 12px 14px; border-radius: 4px; border: 1px solid var(--divider); background: transparent; font-family: var(--font-body); font-size: 17px; line-height: 1.45; color: var(--text); resize: vertical; }
+.essay-input:focus { outline: none; border-color: var(--accent); background: var(--accent-a07); }
+.essay-input.locked { color: var(--n600); }
+.essay-count { margin-top: 4px; text-align: right; font-size: 12px; color: var(--n500); }

@@ -256,6 +256,8 @@ fn demo_test() -> TestDoc {
               "options": [{ "id": "o1", "text": "4" }, { "id": "o2", "text": "5" }, { "id": "o3", "text": "22" }], "correct": "o1" }
         ]
     });
+    let mut essay = q("q10", "essay", "Объясните, как сложить дроби с разными знаменателями", 3.0, vec![]);
+    essay.data = serde_json::json!({ "maxLength": 1000 });
     TestDoc {
         title: "Дроби — демо".into(),
         subject: "Математика".into(),
@@ -281,6 +283,7 @@ fn demo_test() -> TestDoc {
             matching,
             ordering,
             cloze,
+            essay,
         ],
         assets,
     }

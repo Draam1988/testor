@@ -36,9 +36,11 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
     workResult(token)
       .then(setReport)
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [work.id, work.resultsAvailable, token]);
+  }, [work.id, work.resultsAvailable, work.pendingReview, token]);
 
-  if (!report) {
+  // Пока учитель проверяет развёрнутые ответы, оценки нет: она появится сама.
+  const waiting = work.pendingReview || !!report?.pendingReview;
+  if (!report || waiting) {
     const closed = work.myStatus === "closed";
     return (
       <div class="state">
@@ -54,7 +56,8 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
         <div class="rule" />
         <p class="lead">
           {closed ? "Работа сдана автоматически: засчитаны ответы, которые вы успели дать." : "Ответы приняты."}
-          {work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
+          {waiting && " Развёрнутые ответы проверяет учитель — результат появится здесь."}
+          {!waiting && work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
         </p>
         {error && <p class="error-text">{error}</p>}
         <p class="note small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
