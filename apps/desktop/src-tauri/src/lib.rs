@@ -308,6 +308,13 @@ fn work_release_results(j: State<Arc<journal::Journal>>, room: State<Arc<room::R
     Ok(())
 }
 
+/// Системный диалог печати окна (в WKWebView `window.print()` может не открыть диалог).
+#[tauri::command]
+fn print_window(window: tauri::WebviewWindow) -> AppResult<()> {
+    window.print()?;
+    Ok(())
+}
+
 /// Подсказки из журнала по вопросам теста, который уже проводился.
 #[tauri::command]
 fn question_history(
@@ -493,6 +500,7 @@ pub fn run() {
             drafts_new,
             review_queue,
             question_history,
+            print_window,
             review_answer,
             attempt_detail,
             history_overview,

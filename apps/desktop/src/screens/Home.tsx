@@ -3,6 +3,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { DraftInfo, LibraryItem, TestDoc } from "@testor/shared";
 import { draftLoad, draftRemove, draftsNew, libraryList, testOpen, testsDir } from "../api";
 import { LaunchWork } from "../components/LaunchWork";
+import { PrintView } from "../print/PrintView";
 import { Icon } from "../components/Icon";
 import { LibraryFilterBar, Level } from "../components/LibraryFilterBar";
 import { filterLibrary, recallFilters, rememberFilters, usageText, type LibraryFilters } from "../library";
@@ -26,6 +27,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
   const [folder, setFolder] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [distribute, setDistribute] = useState<{ doc: TestDoc; path: string } | null>(null);
+  const [printDoc, setPrintDoc] = useState<TestDoc | null>(null);
 
   const load = () =>
     libraryList()
@@ -154,6 +156,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
               <Level difficulty={i.difficulty} />
               <span className="num">{i.questionCount}</span>
               <span className={i.usage.count ? "lib-usage" : "lib-usage new"}>{usageText(i)}</span>
+              <span className="lib-actions">
               <button
                 className="btn btn-primary"
                 onClick={(e) => {
@@ -164,6 +167,21 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
               >
                 Раздать
               </button>
+              <button
+                className="btn btn-ghost"
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  try {
+                    setPrintDoc(await testOpen(i.path));
+                  } catch (err) {
+                    setError(`Не удалось открыть «${fileName(i.path)}»: ${err}`);
+                  }
+                }}
+                title="Печать теста и ключа ответов"
+              >
+                Печать…
+              </button>
+              </span>
             </div>
           ))}
           {shown.length === 0 && <p className="empty-note">Под выбранные фильтры тестов нет.</p>}
@@ -175,6 +193,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
           <span className="italic">{folder}</span>
         </div>
       )}
+      {printDoc && <PrintView doc={printDoc} onClose={() => setPrintDoc(null)} />}
       {distribute && (
         <LaunchWork
           doc={distribute.doc}

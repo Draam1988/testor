@@ -1,0 +1,54 @@
+/* Печать теста и ключа: лист A4 всегда чёрно-белый, независимо от темы окна. */
+@page { size: A4; margin: 15mm; }
+
+.print-root { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; background: #8a8785; overflow: auto; }
+.print-controls { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 12px 20px; background: var(--bg); border-bottom: 1px solid var(--divider); }
+.print-variant { display: inline-flex; align-items: center; gap: 8px; }
+.print-pages { display: flex; flex-direction: column; align-items: center; gap: 24px; padding: 24px 0 48px; font-size: 12pt; }
+.print-pages.large { font-size: 14pt; }
+
+.print-sheet { width: 210mm; min-height: 297mm; padding: 15mm; background: #fff; color: #000; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35); font-family: var(--font-body); line-height: 1.35; }
+.print-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.print-title { font-family: var(--font-heading); font-size: 1.6em; font-weight: 600; }
+.print-variant-mark { font-weight: 600; white-space: nowrap; }
+.print-fill { margin-top: 8px; display: flex; align-items: flex-end; gap: 8px; }
+.print-rule { margin: 8px 0 12px; border-top: 1px solid #000; }
+.print-line { display: inline-block; border-bottom: 1px solid #000; height: 1em; vertical-align: baseline; }
+.print-line.wide { flex: 1; min-width: 60mm; }
+.print-line.mid { width: 30mm; margin: 0 2px; }
+.print-line.short { width: 20mm; }
+
+.print-q { margin-bottom: 10px; break-inside: avoid; }
+.print-q-head { display: flex; justify-content: space-between; gap: 16px; }
+.print-points { white-space: nowrap; font-size: 0.85em; }
+.print-hint { font-weight: 400; font-size: 0.9em; }
+.print-img { display: block; max-height: 60mm; max-width: 100%; margin: 4px 0; }
+.print-options { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 4px 0 0 18px; }
+.print-opt { white-space: nowrap; }
+.print-opt img { max-height: 30mm; vertical-align: middle; }
+.print-circle, .print-box { display: inline-block; width: 0.8em; height: 0.8em; border: 1px solid #000; vertical-align: -0.1em; }
+.print-circle { border-radius: 50%; }
+.print-box.wide { width: 1.4em; }
+.print-answer { margin: 6px 0 0 18px; display: flex; align-items: flex-end; gap: 8px; }
+.print-match { margin-left: 18px; }
+.print-match-right { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-bottom: 6px; }
+.print-match-left { display: flex; flex-wrap: wrap; gap: 6px 28px; }
+.print-passage { margin: 4px 0 0 18px; line-height: 1.8; }
+.print-essay { margin: 6px 0 0 18px; }
+.print-essay-line { height: 8mm; border-bottom: 1px solid #000; }
+
+.print-key { border-collapse: collapse; width: 100%; margin-top: 12px; }
+.print-key th, .print-key td { border-bottom: 1px solid #000; padding: 4px 8px; text-align: left; }
+.print-key th { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.05em; }
+.print-scale { margin-top: 12px; font-size: 0.9em; }
+.print-sheet .math svg { font-size: 1.1em; }
+
+@media print {
+  body * { visibility: hidden; }
+  .print-root, .print-root * { visibility: visible; }
+  .print-root { position: absolute; inset: 0; background: #fff; overflow: visible; display: block; }
+  .print-controls { display: none; }
+  .print-pages { display: block; padding: 0; }
+  .print-sheet { box-shadow: none; width: auto; min-height: 0; padding: 0; margin: 0; }
+  .print-sheet.after { break-before: page; }
+}

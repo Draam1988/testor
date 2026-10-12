@@ -8,6 +8,7 @@ import { count, POINTS, QUESTIONS } from "../text";
 import { optionsOf } from "../library";
 import { useDialog } from "../components/Dialog";
 import { Preview } from "../components/Preview";
+import { PrintView } from "../print/PrintView";
 import { QuestionEditor } from "../components/QuestionEditor";
 import { QuestionList } from "../components/QuestionList";
 import { QuickInput } from "../components/QuickInput";
@@ -39,6 +40,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
   const [path, setPath] = useState(initialPath);
   const [selectedId, setSelectedId] = useState(initialDoc.questions[0]?.id ?? "");
   const [preview, setPreview] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [addedId, setAddedId] = useState<string | null>(null);
   const [quickInput, setQuickInput] = useState(false);
   const [distributing, setDistributing] = useState(false);
@@ -385,6 +387,9 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
           <button className="btn btn-icon" onClick={() => travel(true)} disabled={!history.current.canRedo} title="Повторить (Cmd/Ctrl+Shift+Z)">
             <Icon name="redo" />
           </button>
+          <button className="btn btn-ghost ink" onClick={() => setPrinting(true)} title="Печать теста и ключа ответов">
+            Печать…
+          </button>
           <button className="btn btn-ghost ink" onClick={() => setPreview(true)}>
             <Icon name="eye" /> Предпросмотр
           </button>
@@ -512,6 +517,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
         />
       )}
       {quickInput && <QuickInput onAdd={addParsed} onClose={() => setQuickInput(false)} />}
+      {printing && <PrintView doc={doc} onClose={() => setPrinting(false)} />}
       {preview && <Preview doc={doc} startIndex={index} onClose={() => setPreview(false)} />}
       {dialog}
     </div>
