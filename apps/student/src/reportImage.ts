@@ -1,5 +1,5 @@
 // Разбор работы картинкой (JPG): рисуется на canvas теми же шрифтами, что на экране.
-import { formatScore, type AttemptReport } from "@testor/shared";
+import { answerText, formatScore, type AttemptReport } from "@testor/shared";
 import { assetUrl } from "./api";
 
 const W = 1080;
@@ -143,10 +143,24 @@ function draw(
       text("Нет ответа", PAD, `italic 24px ${BODY}`, C.muted);
       y += 6;
     }
-    for (const o of q.options) {
-      const color =
-        o.correct === true ? C.ok : !o.chosen ? C.muted : o.correct === false ? C.bad : q.isCorrect ? C.ok : C.bad;
-      const note = o.chosen && o.correct === true ? "ваш ответ · верно" : o.correct === true ? "верный" : o.chosen ? "ваш ответ" : "";
+    // Строки разбора: варианты ответа либо (краткий ответ) «ваш ответ» и верный ответ.
+    const rows: { text: string; imageId: string | null; chosen: boolean; color: string; note: string }[] =
+      q.type === "short"
+        ? [
+            ...(q.given !== null
+              ? [{ text: answerText(q.given), imageId: null, chosen: true, color: q.isCorrect ? C.ok : C.bad, note: q.isCorrect ? "ваш ответ · верно" : "ваш ответ" }]
+              : []),
+            ...(q.key && !q.isCorrect ? [{ text: q.key.join(" · "), imageId: null, chosen: false, color: C.ok, note: "верный" }] : []),
+          ]
+        : q.options.map((o) => ({
+            text: o.text,
+            imageId: o.imageId,
+            chosen: o.chosen,
+            color: o.correct === true ? C.ok : !o.chosen ? C.muted : o.correct === false ? C.bad : q.isCorrect ? C.ok : C.bad,
+            note: o.chosen && o.correct === true ? "ваш ответ · верно" : o.correct === true ? "верный" : o.chosen ? "ваш ответ" : "",
+          }));
+    for (const o of rows) {
+      const { color, note } = o;
       ctx.font = `28px ${BODY}`;
       const lines = wrap(ctx, o.text || "(картинка)", INNER - 240);
       y += 38;

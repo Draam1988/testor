@@ -155,6 +155,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .opt-body { flex: 1; min-width: 0; font-family: var(--font-heading); font-size: 24px; font-weight: 600; line-height: 1.2; font-variant-numeric: lining-nums tabular-nums; overflow-wrap: anywhere; }
 .opt-body .q-img { margin-top: 6px; }
 .opt-letter { margin-left: auto; font-size: 11px; letter-spacing: 0.12em; color: var(--n500); flex: none; }
+.short-input { width: 100%; height: 58px; padding: 0 16px; border-radius: 4px; border: 1px solid var(--divider); background: transparent; font-family: var(--font-heading); font-size: 24px; font-weight: 600; font-variant-numeric: lining-nums tabular-nums; color: var(--text); }
+.short-input:focus { outline: none; border-color: var(--accent); background: var(--accent-a07); }
+.short-input.locked { color: var(--n600); }
 
 .work-foot { position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column; gap: 12px; padding: 16px 24px calc(20px + env(safe-area-inset-bottom)); border-top: 1px solid var(--divider); background: var(--bg); }
 .sync { display: flex; justify-content: center; align-items: center; gap: 6px; font-size: 12px; font-style: italic; color: var(--n600); text-align: center; }

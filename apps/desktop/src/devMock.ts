@@ -164,6 +164,7 @@ const handlers: Record<string, (args: any) => unknown> = {
       answered: 2,
       correct: i % 2 ? 0 : 2,
       options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, correct: o.correct, chosen: k === 0 ? 2 : 0 })),
+      wrongAnswers: q.type === "short" ? [{ text: "0,25", count: 2 }] : [],
     })),
   attempt_detail: ({ participantId }) => {
     const p = participants.find((p) => p.id === participantId);
@@ -186,6 +187,8 @@ const handlers: Record<string, (args: any) => unknown> = {
         earned: i === 0 ? q.points : 0,
         answered: true,
         isCorrect: i === 0,
+        given: q.type === "short" ? "0,25" : null,
+        key: q.type === "short" ? q.data?.answers ?? [] : null,
         options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, imageId: null, chosen: k === 0, correct: o.correct })),
       })),
     };

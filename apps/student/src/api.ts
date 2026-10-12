@@ -2,6 +2,7 @@
 import {
   CODE_HEADER,
   TOKEN_HEADER,
+  type Answer,
   type AttemptReport,
   type JoinRequest,
   type JoinResponse,
@@ -34,8 +35,8 @@ export const ping = () => request<unknown>("/api/ping");
 
 // Работа
 export const workOpen = (token: string) => request<WorkPayload>("/api/work/open", { method: "POST", body: "{}" }, token);
-export const workAnswer = (token: string, questionId: string, optionIds: string[]) =>
-  request<null>("/api/work/answer", { method: "POST", body: JSON.stringify({ questionId, optionIds }) }, token);
+export const workAnswer = (token: string, questionId: string, answer: Answer) =>
+  request<null>("/api/work/answer", { method: "POST", body: JSON.stringify({ questionId, answer }) }, token);
 export const workSubmit = (token: string) => request<null>("/api/work/submit", { method: "POST", body: "{}" }, token);
 export const assetUrl = (workId: string, assetId: string) => `/api/work/${workId}/asset/${assetId}`;
 export const workResult = (token: string) => request<AttemptReport>("/api/work/result", {}, token);

@@ -231,6 +231,9 @@ fn demo_test() -> TestDoc {
         vec![opt("g", "1/2", true), opt("h", "1/3", false), opt("i", "2/3", false)],
     );
     with_image.image_id = Some("pie".into());
+    let mut short = q("q5", "short", "Запишите 1/4 + 1/4 десятичной дробью", 1.0, vec![]);
+    short.data = serde_json::json!({ "answers": ["0,5"], "numeric": true });
+    let true_false = q("q6", "truefalse", "1/2 больше 1/3", 1.0, vec![opt("t", "Верно", true), opt("f", "Неверно", false)]);
     TestDoc {
         title: "Дроби — демо".into(),
         subject: "Математика".into(),
@@ -251,6 +254,8 @@ fn demo_test() -> TestDoc {
             ),
             with_image,
             q("q4", "single", "Какая дробь больше?", 1.0, vec![opt("l", "3/4", true), opt("m", "2/3", false)]),
+            short,
+            true_false,
         ],
         assets,
     }

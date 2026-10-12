@@ -44,6 +44,13 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
                     <span className="num">выбрали {o.chosen}</span>
                   </div>
                 ))}
+                {q.wrongAnswers.length > 0 && <div className="kicker" style={{ marginTop: 6 }}>Частые ошибки</div>}
+                {q.wrongAnswers.map((w) => (
+                  <div key={w.text} className="bad-text">
+                    <span>{w.text}</span>
+                    <span className="num">{w.count}</span>
+                  </div>
+                ))}
                 {q.attempts > q.answered && (
                   <div className="muted">
                     <span>без ответа</span>
