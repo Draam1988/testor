@@ -3891,6 +3891,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "fastrand",
  "futures-util",
  "local-ip-address",
  "mime_guess",

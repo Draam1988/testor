@@ -10,6 +10,8 @@ import type {
   ServerInfo,
   Student,
   TestDoc,
+  Work,
+  WorkSettings,
 } from "@testor/shared";
 
 export const serverInfo = () => invoke<ServerInfo>("server_info");
@@ -39,3 +41,13 @@ export const lessonStart = (mode: LessonMode, classId: string | null) =>
 export const lessonEnd = () => invoke<void>("lesson_end");
 export const lessonView = () => invoke<LessonView | null>("lesson_view");
 export const participantRemove = (participantId: string) => invoke<void>("participant_remove", { participantId });
+
+// Работа
+export const workStart = (
+  doc: TestDoc,
+  sourcePath: string | null,
+  settings: WorkSettings,
+  newLesson: { mode: LessonMode; classId: string | null } | null,
+) => invoke<Work>("work_start", { doc, sourcePath, settings, newLesson });
+export const workEnd = () => invoke<void>("work_end");
+export const workExtend = (minutes: number) => invoke<void>("work_extend", { minutes });

@@ -34,6 +34,6 @@ pnpm build:student
 cd apps/desktop/src-tauri && cargo run --features devserver --bin devserver
 ```
 
-Затем http://localhost:8765 в браузере; действия учителя — адресами `/dev/start?mode=named|open`, `/dev/end`, `/dev/kick?name=…`, `/dev/view`.
+Затем http://localhost:8765 в браузере; действия учителя — адресами `/dev/start?mode=named|open`, `/dev/end`, `/dev/kick?name=…`, `/dev/view`, `/dev/work?timer=2&shuffle=1` (демо-тест), `/dev/work_end`, `/dev/extend?min=1`.
 
 Сервер для учеников слушает порт 8765 (если занят — следующие по порядку).

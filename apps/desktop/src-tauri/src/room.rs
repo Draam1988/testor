@@ -4,6 +4,7 @@
 use crate::error::AppResult;
 use crate::journal::Journal;
 use crate::lessons::{Lesson, LessonMode, Participant};
+use crate::works::{AttemptProgress, AttemptStatus, Work};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,10 @@ pub enum RoomEvent {
     Refresh,
     LessonStarted,
     LessonEnded,
+    WorkStarted,
+    WorkEnded,
+    /// Учитель добавил время.
+    TimeChanged,
     /// Учитель сбросил подпись ученика — телефон возвращается к выбору имени.
     Kicked {
         #[serde(rename = "participantId")]
@@ -134,12 +139,16 @@ pub struct RosterEntry {
     pub participant_id: Option<String>,
     pub name: String,
     pub presence: Presence,
+    /// Прогресс по текущей (или последней) работе урока.
+    pub progress: Option<AttemptProgress>,
 }
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct LessonView {
     pub lesson: Lesson,
+    /// Идущая работа или последняя завершённая в этом уроке.
+    pub work: Option<Work>,
     pub entries: Vec<RosterEntry>,
 }
 
@@ -148,6 +157,15 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         return Ok(None);
     };
     let participants = journal.participants(&lesson.id)?;
+    let work = match journal.active_work()? {
+        Some(w) => Some(w),
+        None => journal.last_work(&lesson.id)?,
+    };
+    let progress = match &work {
+        Some(w) => journal.work_progress(&w.id)?,
+        None => Vec::new(),
+    };
+    let progress_of = |pid: &str| progress.iter().find(|p| p.participant_id == pid).cloned();
     let presence = |p: &Participant| {
         if room.is_online(&p.id) {
             Presence::Online
@@ -160,6 +178,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         participant_id: Some(p.id.clone()),
         name: p.name.clone(),
         presence: presence(p),
+        progress: progress_of(&p.id),
     };
 
     let entries = match (lesson.mode, lesson.class_id.as_deref()) {
@@ -175,6 +194,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
                         participant_id: None,
                         name: s.name,
                         presence: Presence::Absent,
+                        progress: None,
                     },
                 })
                 .collect();
@@ -189,7 +209,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         }
         _ => participants.iter().map(entry).collect(),
     };
-    Ok(Some(LessonView { lesson, entries }))
+    Ok(Some(LessonView { lesson, work, entries }))
 }
 
 // ── Что видит ученик ────────────────────────────────────────────────────
@@ -217,6 +237,19 @@ pub struct RosterChoice {
     pub taken: bool,
 }
 
+/// Работа глазами ученика: без вопросов (их выдаёт /api/work/open).
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StudentWork {
+    pub id: String,
+    pub title: String,
+    /// Работа идёт (можно отвечать).
+    pub active: bool,
+    pub deadline_at: Option<u64>,
+    /// Состояние попытки ученика; None — ещё не открывал.
+    pub my_status: Option<AttemptStatus>,
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StudentState {
@@ -224,11 +257,15 @@ pub struct StudentState {
     pub me: Option<Me>,
     /// Список класса для выбора себя — только в именном режиме и пока ученик не подписан.
     pub roster: Option<Vec<RosterChoice>>,
+    /// Идущая работа или последняя, в которой ученик участвовал.
+    pub work: Option<StudentWork>,
+    /// Время программы — телефон сверяет по нему таймер.
+    pub server_now: u64,
 }
 
-pub fn student_state(journal: &Journal, token: Option<&str>) -> AppResult<StudentState> {
+pub fn student_state(journal: &Journal, token: Option<&str>, now: u64) -> AppResult<StudentState> {
     let Some(lesson) = journal.active_lesson()? else {
-        return Ok(StudentState { lesson: None, me: None, roster: None });
+        return Ok(StudentState { lesson: None, me: None, roster: None, work: None, server_now: now });
     };
     let me = match token {
         Some(t) => journal.participant_by_token(t)?.filter(|p| p.lesson_id == lesson.id),
@@ -251,11 +288,39 @@ pub fn student_state(journal: &Journal, token: Option<&str>) -> AppResult<Studen
         }
         _ => None,
     };
+    let work = match &me {
+        Some(p) => student_work(journal, &lesson.id, &p.id)?,
+        None => None,
+    };
     Ok(StudentState {
         lesson: Some(PublicLesson { id: lesson.id, mode: lesson.mode, class_name: lesson.class_name }),
         me: me.map(|p| Me { participant_id: p.id, name: p.name }),
         roster,
+        work,
+        server_now: now,
     })
+}
+
+fn student_work(journal: &Journal, lesson_id: &str, participant_id: &str) -> AppResult<Option<StudentWork>> {
+    let (work, active) = match journal.active_work()? {
+        Some(w) => (w, true),
+        None => match journal.last_work(lesson_id)? {
+            Some(w) => (w, false),
+            None => return Ok(None),
+        },
+    };
+    let my_status = journal.attempt(&work.id, participant_id)?.map(|a| a.status);
+    // Завершённую работу, в которой ученик не участвовал, не показываем.
+    if !active && my_status.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(StudentWork {
+        id: work.id,
+        title: work.title,
+        active,
+        deadline_at: work.deadline_at,
+        my_status,
+    }))
 }
 
 #[cfg(test)]
@@ -317,13 +382,13 @@ mod tests {
     #[test]
     fn student_state_flow() {
         let j = Journal::in_memory().unwrap();
-        assert!(student_state(&j, None).unwrap().lesson.is_none());
+        assert!(student_state(&j, None, 0).unwrap().lesson.is_none());
 
         let c = j.create_class("5А", 1).unwrap();
         let s = j.add_students(&c.id, &["Иванов Иван".into(), "Петрова Анна".into()], 1).unwrap().added;
         let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
 
-        let before = student_state(&j, None).unwrap();
+        let before = student_state(&j, None, 0).unwrap();
         assert_eq!(before.lesson.unwrap().class_name.as_deref(), Some("5А"));
         assert!(before.roster.unwrap().iter().all(|r| !r.taken));
 
@@ -332,13 +397,13 @@ mod tests {
             .unwrap();
 
         // Другой телефон видит имя занятым.
-        let other = student_state(&j, Some("чужой-токен")).unwrap();
+        let other = student_state(&j, Some("чужой-токен"), 0).unwrap();
         let roster = other.roster.unwrap();
         assert!(roster.iter().find(|r| r.student_id == s[0].id).unwrap().taken);
         assert!(other.me.is_none());
 
         // Сам ученик — подписан, список ему уже не нужен.
-        let mine = student_state(&j, Some(&joined.token)).unwrap();
+        let mine = student_state(&j, Some(&joined.token), 0).unwrap();
         assert_eq!(mine.me.unwrap().name, "Иванов Иван");
         assert!(mine.roster.is_none());
     }

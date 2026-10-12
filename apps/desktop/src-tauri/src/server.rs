@@ -12,8 +12,8 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use rust_embed::RustEmbed;
-use serde::Serialize;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +22,8 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::error::AppError;
 use crate::journal::Journal;
-use crate::lessons::JoinRequest;
+use crate::lessons::{JoinRequest, Participant};
+use crate::works::{AttemptStatus, Work};
 use crate::now_ms;
 use crate::room::{self, Room, RoomEvent};
 
@@ -64,12 +65,29 @@ pub fn router(ctx: ServerCtx) -> Router {
         .route("/api/state", get(state))
         .route("/api/join", post(join))
         .route("/api/leave", post(leave))
+        .route("/api/work/open", post(work_open))
+        .route("/api/work/answer", post(work_answer))
+        .route("/api/work/submit", post(work_submit))
+        .route("/api/work/{work_id}/asset/{asset_id}", get(work_asset))
         .route("/ws", get(ws))
         .fallback(static_file)
         .with_state(ctx)
 }
 
+/// Таймер работы: время выходит на стороне программы, а не телефона.
+/// Раз в секунду закрывает работу, у которой истёк срок.
+pub async fn deadline_watcher(journal: Arc<Journal>, room: Arc<Room>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tick.tick().await;
+        if let Ok(Some(_)) = journal.close_expired_work(now_ms()) {
+            room.broadcast(RoomEvent::WorkEnded);
+        }
+    }
+}
+
 pub fn spawn(listener: TcpListener, ctx: ServerCtx) {
+    tauri::async_runtime::spawn(deadline_watcher(ctx.journal.clone(), ctx.room.clone()));
     tauri::async_runtime::spawn(async move {
         let router = router(ctx);
         let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
@@ -149,7 +167,7 @@ fn token(headers: &HeaderMap) -> Option<&str> {
 }
 
 async fn state(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<room::StudentState> {
-    let state = room::student_state(&ctx.journal, token(&headers))?;
+    let state = room::student_state(&ctx.journal, token(&headers), now_ms())?;
     if let Some(me) = &state.me {
         ctx.room.polled(&me.participant_id);
     }
@@ -177,6 +195,156 @@ async fn leave(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()
         ctx.room.broadcast(RoomEvent::Refresh);
     }
     Ok(Json(()))
+}
+
+// ── Работа: вопросы, ответы, сдача ────────────────────────────────────────
+
+/// Участник по токену и идущая работа — для запросов во время работы.
+fn current_work(ctx: &ServerCtx, headers: &HeaderMap) -> Result<(Participant, Work), ApiError> {
+    let participant = token(headers)
+        .map(|t| ctx.journal.participant_by_token(t))
+        .transpose()?
+        .flatten()
+        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+    let work = ctx
+        .journal
+        .active_work()?
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа уже завершена".into()))?;
+    Ok((participant, work))
+}
+
+/// Вопрос для телефона — без отметок правильных ответов.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicQuestion {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    text: String,
+    image_id: Option<String>,
+    points: f64,
+    options: Vec<PublicOption>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicOption {
+    id: String,
+    text: String,
+    image_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkPayload {
+    work_id: String,
+    title: String,
+    deadline_at: Option<u64>,
+    server_now: u64,
+    questions: Vec<PublicQuestion>,
+    answers: HashMap<String, Vec<String>>,
+}
+
+/// Ученик открывает работу: создаётся (или продолжается) его попытка.
+async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<WorkPayload> {
+    let (participant, work) = current_work(&ctx, &headers)?;
+    let attempt = ctx.journal.open_attempt(&work, &participant.id, now_ms())?;
+    if attempt.status != AttemptStatus::InProgress {
+        return Err(ApiError(StatusCode::CONFLICT, "Работа уже сдана".into()));
+    }
+    ctx.room.notify_teacher();
+
+    let doc = ctx.journal.work_doc(&work.id)?;
+    let questions = attempt
+        .question_order
+        .iter()
+        .filter_map(|qid| doc.questions.iter().find(|q| &q.id == qid))
+        .map(|q| {
+            let order = attempt.option_order.get(&q.id);
+            let options = match order {
+                Some(ids) => ids.iter().filter_map(|id| q.options.iter().find(|o| &o.id == id)).collect(),
+                None => q.options.iter().collect::<Vec<_>>(),
+            };
+            PublicQuestion {
+                id: q.id.clone(),
+                kind: q.kind.clone(),
+                text: q.text.clone(),
+                image_id: q.image_id.clone(),
+                points: q.points,
+                options: options
+                    .into_iter()
+                    .map(|o| PublicOption { id: o.id.clone(), text: o.text.clone(), image_id: o.image_id.clone() })
+                    .collect(),
+            }
+        })
+        .collect();
+
+    Ok(Json(WorkPayload {
+        work_id: work.id,
+        title: work.title,
+        deadline_at: work.deadline_at,
+        server_now: now_ms(),
+        questions,
+        answers: ctx.journal.answers(&attempt.id)?,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerRequest {
+    question_id: String,
+    option_ids: Vec<String>,
+}
+
+async fn work_answer(
+    State(ctx): State<ServerCtx>,
+    headers: HeaderMap,
+    Json(req): Json<AnswerRequest>,
+) -> ApiResult<()> {
+    let (participant, work) = current_work(&ctx, &headers)?;
+    let attempt = ctx
+        .journal
+        .attempt(&work.id, &participant.id)?
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа не открыта".into()))?;
+    ctx.journal.save_answer(&work, &attempt, &req.question_id, &req.option_ids, now_ms())?;
+    ctx.room.notify_teacher();
+    Ok(Json(()))
+}
+
+async fn work_submit(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
+    let (participant, work) = current_work(&ctx, &headers)?;
+    let attempt = ctx
+        .journal
+        .attempt(&work.id, &participant.id)?
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа не открыта".into()))?;
+    ctx.journal.submit_attempt(&work, &attempt, now_ms())?;
+    ctx.room.notify_teacher();
+    Ok(Json(()))
+}
+
+/// Картинки из копии теста. Неизменны — кэшируются телефоном навсегда.
+async fn work_asset(
+    State(ctx): State<ServerCtx>,
+    axum::extract::Path((work_id, asset_id)): axum::extract::Path<(String, String)>,
+) -> Response {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    let Ok(doc) = ctx.journal.work_doc(&work_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(asset) = doc.assets.get(&asset_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(bytes) = B64.decode(&asset.data) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, asset.mime.clone()),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -450,6 +618,114 @@ mod tests {
         assert!(s.state(Some(token)).await["me"].is_null());
         let (code, _) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": "Сидоров Олег" })).await;
         assert_eq!(code, 200);
+    }
+
+    impl TestServer {
+        async fn post(&self, path: &str, token: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+            let res = self
+                .http
+                .post(format!("http://{}{path}", self.base))
+                .header(TOKEN_HEADER, token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let code = res.status().as_u16();
+            (code, res.json().await.unwrap_or(serde_json::Value::Null))
+        }
+    }
+
+    #[tokio::test]
+    async fn work_flow_hides_correct_answers_and_grades_on_server() {
+        use crate::works::{tests::sample_doc, WorkSettings};
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+
+        // Работы ещё нет.
+        assert!(s.state(Some(&token)).await["work"].is_null());
+        let (code, _) = s.post("/api/work/open", &token, serde_json::json!({})).await;
+        assert_eq!(code, 409);
+
+        let mut doc = sample_doc();
+        doc.assets.insert(
+            "img".into(),
+            crate::test_file::Asset { mime: "image/png".into(), data: "iVBORw0KGgo=".into() },
+        );
+        doc.questions[0].image_id = Some("img".into());
+        let work = s
+            .journal
+            .start_work(&lesson.id, &doc, None, &WorkSettings { timer_minutes: Some(10), ..Default::default() }, now_ms())
+            .unwrap();
+
+        let st = s.state(Some(&token)).await;
+        assert_eq!(st["work"]["active"], true);
+        assert!(st["work"]["myStatus"].is_null());
+
+        // Открыть работу: вопросы есть, правильных ответов нет нигде в ответе сервера.
+        let (code, payload) = s.post("/api/work/open", &token, serde_json::json!({})).await;
+        assert_eq!(code, 200);
+        assert_eq!(payload["questions"].as_array().unwrap().len(), 2);
+        assert!(payload["deadlineAt"].as_u64().is_some());
+        assert!(!payload.to_string().contains("correct"), "правильные ответы утекли: {payload}");
+        assert_eq!(s.state(Some(&token)).await["work"]["myStatus"], "in_progress");
+
+        // Картинка вопроса отдаётся по своему адресу.
+        let img = s
+            .http
+            .get(format!("http://{}/api/work/{}/asset/img", s.base, work.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(img.headers()["content-type"], "image/png");
+        assert_eq!(img.bytes().await.unwrap().len(), 8);
+
+        // Ответы: неверный вариант отклоняется с понятной ошибкой.
+        let (code, body) = s
+            .post("/api/work/answer", &token, serde_json::json!({ "questionId": "q1", "optionIds": ["a", "b"] }))
+            .await;
+        assert_eq!(code, 409);
+        assert!(body["error"].as_str().unwrap().contains("только один"));
+        for (q, ids) in [("q1", vec!["a"]), ("q2", vec!["d"])] {
+            let (code, _) = s
+                .post("/api/work/answer", &token, serde_json::json!({ "questionId": q, "optionIds": ids }))
+                .await;
+            assert_eq!(code, 200);
+        }
+
+        // Перезагрузка страницы: открытие возвращает сохранённые ответы.
+        let (_, again) = s.post("/api/work/open", &token, serde_json::json!({})).await;
+        assert_eq!(again["answers"]["q1"], serde_json::json!(["a"]));
+
+        // Сдача — проверка на сервере: 1 из 3 баллов.
+        let (code, _) = s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        assert_eq!(code, 200);
+        let a = s.journal.attempt(&work.id, &body_participant(&s, &token)).unwrap().unwrap();
+        assert_eq!(a.score, Some(1.0));
+        assert_eq!(s.state(Some(&token)).await["work"]["myStatus"], "submitted");
+
+        // После сдачи — ни ответов, ни повторного открытия.
+        let (code, _) = s
+            .post("/api/work/answer", &token, serde_json::json!({ "questionId": "q2", "optionIds": ["d", "f"] }))
+            .await;
+        assert_eq!(code, 409);
+        let (code, _) = s.post("/api/work/open", &token, serde_json::json!({})).await;
+        assert_eq!(code, 409);
+
+        // Работа завершена — ученик видит её как сданную, но неактивную.
+        s.journal.end_work(&work.id, now_ms()).unwrap();
+        let st = s.state(Some(&token)).await;
+        assert_eq!(st["work"]["active"], false);
+        assert_eq!(st["work"]["myStatus"], "submitted");
+    }
+
+    #[tokio::test]
+    async fn work_requests_need_a_signed_in_phone() {
+        let s = start().await;
+        let (code, body) = s.post("/api/work/open", "чужой", serde_json::json!({})).await;
+        assert_eq!(code, 401);
+        assert_eq!(body["error"], "Вы не подписаны в уроке");
     }
 
     #[tokio::test]

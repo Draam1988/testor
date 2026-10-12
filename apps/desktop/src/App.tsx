@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { TestDoc } from "@testor/shared";
 import { TopNav, type Section } from "./components/TopNav";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { lessonView } from "./api";
 import { newTest } from "./model";
 import { Classes } from "./screens/Classes";
@@ -27,9 +28,23 @@ export function App() {
       .catch(() => {});
   }, []);
 
+  // Редактор пишет в заголовок окна название теста — после выхода возвращаем обычный.
+  useEffect(() => {
+    if (!editor) getCurrentWindow().setTitle("Тестор").catch(() => {});
+  }, [editor]);
+
   if (editor) {
     return (
-      <Editor key={editor.key} initialDoc={editor.doc} initialPath={editor.path} onClose={() => setEditor(null)} />
+      <Editor
+        key={editor.key}
+        initialDoc={editor.doc}
+        initialPath={editor.path}
+        onClose={() => setEditor(null)}
+        onDistributed={() => {
+          setEditor(null);
+          setSection("lesson");
+        }}
+      />
     );
   }
 
@@ -42,6 +57,7 @@ export function App() {
           <Home
             onNew={() => setEditor({ doc: newTest(), path: null, key: Date.now() })}
             onOpen={(doc, path) => setEditor({ doc, path, key: Date.now() })}
+            onDistributed={() => setSection("lesson")}
           />
         )}
         {section === "classes" && <Classes />}

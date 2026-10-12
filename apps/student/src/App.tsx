@@ -3,11 +3,12 @@ import type { StudentState } from "@testor/shared";
 import { join, leave, ping } from "./api";
 import { loadWasInLesson, saveWasInLesson } from "./token";
 import { useRoom } from "./useRoom";
+import { WorkScreen } from "./WorkScreen";
 
 type Roster = NonNullable<StudentState["roster"]>;
 
 export function App() {
-  const { state, online, loadError, refresh, setToken, token } = useRoom();
+  const { state, online, loadError, refresh, setToken, token, clockOffset } = useRoom();
   // Был ли ученик в уроке — чтобы после завершения показать «урок завершён», а не «ещё не начался».
   const [wasInLesson, setWasInLesson] = useState(loadWasInLesson);
 
@@ -47,6 +48,36 @@ export function App() {
         <Card title="Урок ещё не начался">
           <p class="muted">Не закрывайте страницу — она обновится сама, когда учитель начнёт урок.</p>
           <div class="spinner" />
+        </Card>
+      );
+    }
+
+    const work = state.work;
+    if (state.me && token && work?.active && (work.myStatus === null || work.myStatus === "in_progress")) {
+      return (
+        <WorkScreen
+          key={work.id}
+          token={token}
+          deadlineAt={work.deadlineAt}
+          clockOffset={clockOffset}
+          onFinished={refresh}
+        />
+      );
+    }
+
+    if (state.me && work && (work.myStatus === "submitted" || work.myStatus === "closed")) {
+      return (
+        <Card tone="ok" title={work.myStatus === "closed" ? "Время вышло — работа сдана" : "Работа сдана"}>
+          <div class="big">✓</div>
+          <p>
+            «{work.title}» — {state.me.name}
+          </p>
+          <p class="muted">
+            {work.myStatus === "closed"
+              ? "Засчитаны ответы, которые вы успели дать."
+              : "Ответы приняты. Изменить их уже нельзя."}
+          </p>
+          <p class="muted small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
         </Card>
       );
     }

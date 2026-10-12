@@ -1,0 +1,666 @@
+//! Работы (запущенный в уроке тест), попытки учеников, ответы и проверка.
+//!
+//! Правильные ответы живут только здесь: на телефон уходят вопросы без них,
+//! проверка — на стороне программы.
+
+use crate::error::{AppError, AppResult};
+use crate::journal::{new_id, Journal};
+use crate::test_file::{Question, TestDoc};
+use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// Ответы, пришедшие чуть позже дедлайна (задержка сети), ещё принимаются.
+pub const DEADLINE_GRACE_MS: u64 = 3_000;
+
+/// Параметры запуска работы. Хранятся и в тесте как значения по умолчанию.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkSettings {
+    /// Время на работу в минутах; None — без ограничения.
+    pub timer_minutes: Option<u32>,
+    pub shuffle_questions: bool,
+    pub shuffle_options: bool,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    pub id: String,
+    pub lesson_id: String,
+    pub title: String,
+    pub settings: WorkSettings,
+    pub question_count: u32,
+    pub max_score: f64,
+    pub started_at: u64,
+    pub deadline_at: Option<u64>,
+    pub ended_at: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptStatus {
+    InProgress,
+    /// Ученик сдал сам.
+    Submitted,
+    /// Закрыта по таймеру или учителем — засчитаны сохранённые ответы.
+    Closed,
+}
+
+impl AttemptStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::InProgress => "in_progress",
+            Self::Submitted => "submitted",
+            Self::Closed => "closed",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "submitted" => Self::Submitted,
+            "closed" => Self::Closed,
+            _ => Self::InProgress,
+        }
+    }
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Attempt {
+    pub id: String,
+    pub work_id: String,
+    pub participant_id: String,
+    pub status: AttemptStatus,
+    pub started_at: u64,
+    pub submitted_at: Option<u64>,
+    pub score: Option<f64>,
+    /// Порядок вопросов для этого ученика (с учётом перемешивания).
+    pub question_order: Vec<String>,
+    /// Порядок вариантов по вопросам.
+    pub option_order: HashMap<String, Vec<String>>,
+}
+
+/// Прогресс ученика по работе — для пульта учителя.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptProgress {
+    pub participant_id: String,
+    pub status: AttemptStatus,
+    pub answered: u32,
+    pub score: Option<f64>,
+}
+
+const WORK_COLUMNS: &str =
+    "id, lesson_id, title, settings, question_count, max_score, started_at, deadline_at, ended_at";
+
+fn work_from_row(r: &Row) -> rusqlite::Result<Work> {
+    let settings: String = r.get(3)?;
+    Ok(Work {
+        id: r.get(0)?,
+        lesson_id: r.get(1)?,
+        title: r.get(2)?,
+        settings: serde_json::from_str(&settings).unwrap_or_default(),
+        question_count: r.get(4)?,
+        max_score: r.get(5)?,
+        started_at: r.get::<_, i64>(6)? as u64,
+        deadline_at: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+        ended_at: r.get::<_, Option<i64>>(8)?.map(|v| v as u64),
+    })
+}
+
+const ATTEMPT_COLUMNS: &str =
+    "id, work_id, participant_id, status, started_at, submitted_at, score, question_order, option_order";
+
+fn attempt_from_row(r: &Row) -> rusqlite::Result<Attempt> {
+    let q: String = r.get(7)?;
+    let o: String = r.get(8)?;
+    Ok(Attempt {
+        id: r.get(0)?,
+        work_id: r.get(1)?,
+        participant_id: r.get(2)?,
+        status: AttemptStatus::parse(&r.get::<_, String>(3)?),
+        started_at: r.get::<_, i64>(4)? as u64,
+        submitted_at: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+        score: r.get(6)?,
+        question_order: serde_json::from_str(&q).unwrap_or_default(),
+        option_order: serde_json::from_str(&o).unwrap_or_default(),
+    })
+}
+
+/// Тест можно запускать: у каждого вопроса есть текст, ≥2 вариантов и правильный ответ.
+pub fn validate_test(doc: &TestDoc) -> AppResult<()> {
+    if doc.questions.is_empty() {
+        return Err(AppError::new("В тесте нет вопросов"));
+    }
+    for (i, q) in doc.questions.iter().enumerate() {
+        let problem = question_problem(q);
+        if let Some(p) = problem {
+            return Err(AppError::new(format!("Вопрос {}: {p}. Исправьте тест в конструкторе.", i + 1)));
+        }
+    }
+    Ok(())
+}
+
+fn question_problem(q: &Question) -> Option<&'static str> {
+    let correct = q.options.iter().filter(|o| o.correct).count();
+    if q.kind != "single" && q.kind != "multiple" {
+        Some("неизвестный тип вопроса")
+    } else if q.text.trim().is_empty() && q.image_id.is_none() {
+        Some("нет текста вопроса")
+    } else if q.options.len() < 2 {
+        Some("нужно минимум 2 варианта ответа")
+    } else if q.options.iter().any(|o| o.text.trim().is_empty() && o.image_id.is_none()) {
+        Some("есть пустой вариант ответа")
+    } else if correct == 0 {
+        Some("не отмечен правильный ответ")
+    } else if q.kind == "single" && correct > 1 {
+        Some("отмечено несколько правильных, а тип — «один ответ»")
+    } else if q.points <= 0.0 || !q.points.is_finite() {
+        Some("баллы должны быть больше нуля")
+    } else {
+        None
+    }
+}
+
+/// Баллы за вопрос: всё или ничего — выбранные варианты точно совпадают с правильными.
+pub fn grade_question(q: &Question, chosen: &[String]) -> f64 {
+    let correct: HashSet<&str> = q.options.iter().filter(|o| o.correct).map(|o| o.id.as_str()).collect();
+    let chosen: HashSet<&str> = chosen.iter().map(String::as_str).collect();
+    if !chosen.is_empty() && chosen == correct {
+        q.points
+    } else {
+        0.0
+    }
+}
+
+pub fn grade(doc: &TestDoc, answers: &HashMap<String, Vec<String>>) -> f64 {
+    doc.questions
+        .iter()
+        .map(|q| answers.get(&q.id).map_or(0.0, |a| grade_question(q, a)))
+        .sum()
+}
+
+impl Journal {
+    pub fn start_work(
+        &self,
+        lesson_id: &str,
+        doc: &TestDoc,
+        source_path: Option<&str>,
+        settings: &WorkSettings,
+        now: u64,
+    ) -> AppResult<Work> {
+        let lesson_active = self.active_lesson()?.is_some_and(|l| l.id == lesson_id);
+        if !lesson_active {
+            return Err(AppError::new("Урок не идёт — начните урок"));
+        }
+        if self.active_work()?.is_some() {
+            return Err(AppError::new("В уроке уже идёт работа — сначала завершите её"));
+        }
+        validate_test(doc)?;
+        if settings.timer_minutes == Some(0) {
+            return Err(AppError::new("Время на работу должно быть больше нуля"));
+        }
+
+        let id = new_id();
+        let title = if doc.title.trim().is_empty() { "Без названия".to_string() } else { doc.title.trim().to_string() };
+        let max_score: f64 = doc.questions.iter().map(|q| q.points).sum();
+        let deadline = settings.timer_minutes.map(|m| now + u64::from(m) * 60_000);
+        self.conn().execute(
+            "INSERT INTO works (id, lesson_id, title, source_path, test_snapshot, settings,
+                                question_count, max_score, started_at, deadline_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                lesson_id,
+                title,
+                source_path,
+                serde_json::to_string(doc)?,
+                serde_json::to_string(settings)?,
+                doc.questions.len() as i64,
+                max_score,
+                now as i64,
+                deadline.map(|d| d as i64),
+            ],
+        )?;
+        self.work(&id)?.ok_or_else(|| AppError::new("Не удалось запустить работу"))
+    }
+
+    pub fn work(&self, id: &str) -> AppResult<Option<Work>> {
+        Ok(self
+            .conn()
+            .query_row(&format!("SELECT {WORK_COLUMNS} FROM works WHERE id = ?1"), params![id], work_from_row)
+            .optional()?)
+    }
+
+    /// Идущая работа в идущем уроке.
+    pub fn active_work(&self) -> AppResult<Option<Work>> {
+        let Some(lesson) = self.active_lesson()? else { return Ok(None) };
+        Ok(self
+            .conn()
+            .query_row(
+                &format!(
+                    "SELECT {WORK_COLUMNS} FROM works WHERE lesson_id = ?1 AND ended_at IS NULL
+                     ORDER BY started_at DESC LIMIT 1"
+                ),
+                params![lesson.id],
+                work_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Копия теста, с которой запущена работа (с правильными ответами). Кэшируется:
+    /// копия неизменна, а читают её на каждый ответ каждого ученика.
+    pub fn work_doc(&self, work_id: &str) -> AppResult<Arc<TestDoc>> {
+        let mut cache = self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((id, doc)) = cache.as_ref() {
+            if id == work_id {
+                return Ok(doc.clone());
+            }
+        }
+        let json: String = self.conn().query_row(
+            "SELECT test_snapshot FROM works WHERE id = ?1",
+            params![work_id],
+            |r| r.get(0),
+        )?;
+        let doc = Arc::new(serde_json::from_str::<TestDoc>(&json)?);
+        *cache = Some((work_id.to_string(), doc.clone()));
+        Ok(doc)
+    }
+
+    /// Завершает работу: незаконченные попытки закрываются и проверяются по сохранённым ответам.
+    pub fn end_work(&self, work_id: &str, now: u64) -> AppResult<()> {
+        let doc = self.work_doc(work_id)?;
+        let open: Vec<String> = self
+            .conn()
+            .prepare("SELECT id FROM attempts WHERE work_id = ?1 AND status = 'in_progress'")?
+            .query_map(params![work_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for attempt_id in open {
+            self.finish_attempt(&attempt_id, &doc, AttemptStatus::Closed, now)?;
+        }
+        self.conn().execute(
+            "UPDATE works SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
+            params![work_id, now as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Добавляет время к работе с таймером.
+    pub fn extend_work(&self, work_id: &str, minutes: u32) -> AppResult<Work> {
+        let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+        if work.ended_at.is_some() {
+            return Err(AppError::new("Работа уже завершена"));
+        }
+        if work.deadline_at.is_none() {
+            return Err(AppError::new("У работы нет ограничения по времени"));
+        }
+        self.conn().execute(
+            "UPDATE works SET deadline_at = deadline_at + ?2 WHERE id = ?1",
+            params![work_id, i64::from(minutes) * 60_000],
+        )?;
+        self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))
+    }
+
+    /// Закрывает работу, если её время вышло. Возвращает id закрытой работы.
+    pub fn close_expired_work(&self, now: u64) -> AppResult<Option<String>> {
+        match self.active_work()? {
+            Some(w) if w.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) => {
+                self.end_work(&w.id, now)?;
+                Ok(Some(w.id))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn attempt(&self, work_id: &str, participant_id: &str) -> AppResult<Option<Attempt>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE work_id = ?1 AND participant_id = ?2"),
+                params![work_id, participant_id],
+                attempt_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Попытка ученика: существующая или новая (со своим порядком вопросов и вариантов).
+    pub fn open_attempt(&self, work: &Work, participant_id: &str, now: u64) -> AppResult<Attempt> {
+        if let Some(a) = self.attempt(&work.id, participant_id)? {
+            return Ok(a);
+        }
+        if work.ended_at.is_some() {
+            return Err(AppError::new("Работа уже завершена"));
+        }
+        let doc = self.work_doc(&work.id)?;
+        let mut question_order: Vec<String> = doc.questions.iter().map(|q| q.id.clone()).collect();
+        if work.settings.shuffle_questions {
+            fastrand::shuffle(&mut question_order);
+        }
+        let option_order: HashMap<String, Vec<String>> = doc
+            .questions
+            .iter()
+            .map(|q| {
+                let mut ids: Vec<String> = q.options.iter().map(|o| o.id.clone()).collect();
+                if work.settings.shuffle_options {
+                    fastrand::shuffle(&mut ids);
+                }
+                (q.id.clone(), ids)
+            })
+            .collect();
+
+        self.conn().execute(
+            "INSERT OR IGNORE INTO attempts (id, work_id, participant_id, status, started_at, question_order, option_order)
+             VALUES (?1, ?2, ?3, 'in_progress', ?4, ?5, ?6)",
+            params![
+                new_id(),
+                work.id,
+                participant_id,
+                now as i64,
+                serde_json::to_string(&question_order)?,
+                serde_json::to_string(&option_order)?
+            ],
+        )?;
+        // INSERT OR IGNORE: при одновременном открытии с двух вкладок выживет одна попытка.
+        self.attempt(&work.id, participant_id)?
+            .ok_or_else(|| AppError::new("Не удалось начать работу"))
+    }
+
+    pub fn answers(&self, attempt_id: &str) -> AppResult<HashMap<String, Vec<String>>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT question_id, option_ids FROM answers WHERE attempt_id = ?1")?;
+        let rows = stmt.query_map(params![attempt_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (q, ids) = row?;
+            map.insert(q, serde_json::from_str(&ids).unwrap_or_default());
+        }
+        Ok(map)
+    }
+
+    /// Сохраняет ответ на вопрос. Пустой список — ответ снят.
+    pub fn save_answer(
+        &self,
+        work: &Work,
+        attempt: &Attempt,
+        question_id: &str,
+        option_ids: &[String],
+        now: u64,
+    ) -> AppResult<()> {
+        if attempt.status != AttemptStatus::InProgress || work.ended_at.is_some() {
+            return Err(AppError::new("Работа уже сдана"));
+        }
+        if work.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) {
+            return Err(AppError::new("Время вышло"));
+        }
+        let doc = self.work_doc(&work.id)?;
+        let q = doc
+            .questions
+            .iter()
+            .find(|q| q.id == question_id)
+            .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
+        let unique: HashSet<&String> = option_ids.iter().collect();
+        if unique.len() != option_ids.len() || !option_ids.iter().all(|id| q.options.iter().any(|o| &o.id == id)) {
+            return Err(AppError::new("Нет такого варианта ответа"));
+        }
+        if q.kind == "single" && option_ids.len() > 1 {
+            return Err(AppError::new("В этом вопросе можно выбрать только один ответ"));
+        }
+
+        if option_ids.is_empty() {
+            self.conn().execute(
+                "DELETE FROM answers WHERE attempt_id = ?1 AND question_id = ?2",
+                params![attempt.id, question_id],
+            )?;
+        } else {
+            self.conn().execute(
+                "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = ?3, answered_at = ?4",
+                params![attempt.id, question_id, serde_json::to_string(option_ids)?, now as i64],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Ученик сдаёт работу. Возвращает набранные баллы.
+    pub fn submit_attempt(&self, work: &Work, attempt: &Attempt, now: u64) -> AppResult<f64> {
+        if attempt.status != AttemptStatus::InProgress {
+            return Ok(attempt.score.unwrap_or(0.0));
+        }
+        let doc = self.work_doc(&work.id)?;
+        self.finish_attempt(&attempt.id, &doc, AttemptStatus::Submitted, now)
+    }
+
+    fn finish_attempt(&self, attempt_id: &str, doc: &TestDoc, status: AttemptStatus, now: u64) -> AppResult<f64> {
+        let score = grade(doc, &self.answers(attempt_id)?);
+        self.conn().execute(
+            "UPDATE attempts SET status = ?2, submitted_at = ?3, score = ?4 WHERE id = ?1 AND status = 'in_progress'",
+            params![attempt_id, status.as_str(), now as i64, score],
+        )?;
+        Ok(score)
+    }
+
+    /// Прогресс всех учеников по работе.
+    pub fn work_progress(&self, work_id: &str) -> AppResult<Vec<AttemptProgress>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT a.participant_id, a.status, a.score,
+                    (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id)
+             FROM attempts a WHERE a.work_id = ?1",
+        )?;
+        let list = stmt
+            .query_map(params![work_id], |r| {
+                Ok(AttemptProgress {
+                    participant_id: r.get(0)?,
+                    status: AttemptStatus::parse(&r.get::<_, String>(1)?),
+                    score: r.get(2)?,
+                    answered: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(list)
+    }
+
+    /// Последняя работа урока (идущая или уже завершённая) — для пульта.
+    pub fn last_work(&self, lesson_id: &str) -> AppResult<Option<Work>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {WORK_COLUMNS} FROM works WHERE lesson_id = ?1 ORDER BY started_at DESC LIMIT 1"),
+                params![lesson_id],
+                work_from_row,
+            )
+            .optional()?)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::lessons::{JoinRequest, LessonMode};
+    use crate::test_file::AnswerOption;
+    use std::collections::BTreeMap;
+
+    pub fn sample_doc() -> TestDoc {
+        let opt = |id: &str, correct: bool| AnswerOption { id: id.into(), text: id.into(), image_id: None, correct };
+        TestDoc {
+            title: "Дроби".into(),
+            subject: String::new(),
+            author: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            settings: serde_json::json!({}),
+            questions: vec![
+                Question {
+                    id: "q1".into(),
+                    kind: "single".into(),
+                    text: "1/2+1/4".into(),
+                    image_id: None,
+                    points: 1.0,
+                    data: serde_json::json!({}),
+                    options: vec![opt("a", true), opt("b", false), opt("c", false)],
+                },
+                Question {
+                    id: "q2".into(),
+                    kind: "multiple".into(),
+                    text: "=1/2".into(),
+                    image_id: None,
+                    points: 2.0,
+                    data: serde_json::json!({}),
+                    options: vec![opt("d", true), opt("e", false), opt("f", true)],
+                },
+            ],
+            assets: BTreeMap::new(),
+        }
+    }
+
+    /// Урок с одним подписавшимся учеником и запущенной работой.
+    pub fn setup(settings: WorkSettings) -> (Journal, Work, String) {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()) }, 1_000)
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &sample_doc(), None, &settings, 10_000).unwrap();
+        (j, w, p.id)
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn grading_is_all_or_nothing() {
+        let doc = sample_doc();
+        let q2 = &doc.questions[1];
+        assert_eq!(grade_question(q2, &ids(&["d", "f"])), 2.0);
+        assert_eq!(grade_question(q2, &ids(&["f", "d"])), 2.0);
+        assert_eq!(grade_question(q2, &ids(&["d"])), 0.0);
+        assert_eq!(grade_question(q2, &ids(&["d", "e", "f"])), 0.0);
+        assert_eq!(grade_question(q2, &[]), 0.0);
+
+        let mut answers = HashMap::new();
+        answers.insert("q1".to_string(), ids(&["a"]));
+        answers.insert("q2".to_string(), ids(&["d"]));
+        assert_eq!(grade(&doc, &answers), 1.0);
+    }
+
+    #[test]
+    fn validation_messages_point_to_question() {
+        let mut doc = sample_doc();
+        doc.questions[1].options.iter_mut().for_each(|o| o.correct = false);
+        assert_eq!(
+            validate_test(&doc).unwrap_err().0,
+            "Вопрос 2: не отмечен правильный ответ. Исправьте тест в конструкторе."
+        );
+        doc.questions.clear();
+        assert!(validate_test(&doc).is_err());
+
+        let mut doc = sample_doc();
+        doc.questions[0].options[1].correct = true;
+        assert!(validate_test(&doc).unwrap_err().0.contains("«один ответ»"));
+    }
+
+    #[test]
+    fn start_work_rules() {
+        let (j, w, _) = setup(WorkSettings { timer_minutes: Some(15), ..Default::default() });
+        assert_eq!(w.max_score, 3.0);
+        assert_eq!(w.question_count, 2);
+        assert_eq!(w.deadline_at, Some(10_000 + 15 * 60_000));
+        assert_eq!(j.active_work().unwrap().unwrap().id, w.id);
+        // Вторая работа, пока идёт первая, — нельзя.
+        assert!(j.start_work(&w.lesson_id, &sample_doc(), None, &WorkSettings::default(), 11_000).is_err());
+        // После завершения — можно.
+        j.end_work(&w.id, 12_000).unwrap();
+        assert!(j.active_work().unwrap().is_none());
+        assert!(j.start_work(&w.lesson_id, &sample_doc(), None, &WorkSettings::default(), 13_000).is_ok());
+    }
+
+    #[test]
+    fn answer_submit_and_score() {
+        let (j, w, pid) = setup(WorkSettings::default());
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        // Повторное открытие — та же попытка.
+        assert_eq!(j.open_attempt(&w, &pid, 12_000).unwrap().id, a.id);
+
+        j.save_answer(&w, &a, "q1", &ids(&["b"]), 12_000).unwrap();
+        j.save_answer(&w, &a, "q1", &ids(&["a"]), 13_000).unwrap(); // передумал
+        j.save_answer(&w, &a, "q2", &ids(&["d", "f"]), 13_000).unwrap();
+        j.save_answer(&w, &a, "q2", &[], 14_000).unwrap(); // снял ответ
+        j.save_answer(&w, &a, "q2", &ids(&["f", "d"]), 15_000).unwrap();
+
+        let progress = j.work_progress(&w.id).unwrap();
+        assert_eq!(progress[0].answered, 2);
+        assert_eq!(progress[0].status, AttemptStatus::InProgress);
+
+        assert_eq!(j.submit_attempt(&w, &a, 16_000).unwrap(), 3.0);
+        let a = j.attempt(&w.id, &pid).unwrap().unwrap();
+        assert_eq!(a.status, AttemptStatus::Submitted);
+        assert_eq!(a.score, Some(3.0));
+        // После сдачи ответы не принимаются.
+        assert!(j.save_answer(&w, &a, "q1", &ids(&["b"]), 17_000).is_err());
+    }
+
+    #[test]
+    fn invalid_answers_rejected() {
+        let (j, w, pid) = setup(WorkSettings::default());
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        assert!(j.save_answer(&w, &a, "q1", &ids(&["a", "b"]), 12_000).is_err()); // один ответ
+        assert!(j.save_answer(&w, &a, "q1", &ids(&["zzz"]), 12_000).is_err());
+        assert!(j.save_answer(&w, &a, "q1", &ids(&["d"]), 12_000).is_err()); // вариант из другого вопроса
+        assert!(j.save_answer(&w, &a, "q9", &ids(&["a"]), 12_000).is_err());
+        assert!(j.save_answer(&w, &a, "q2", &ids(&["d", "d"]), 12_000).is_err());
+    }
+
+    #[test]
+    fn timer_closes_work_and_grades_saved_answers() {
+        let (j, w, pid) = setup(WorkSettings { timer_minutes: Some(1), ..Default::default() });
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        j.save_answer(&w, &a, "q1", &ids(&["a"]), 20_000).unwrap();
+        let deadline = w.deadline_at.unwrap();
+
+        // В пределах запаса на задержку сети ответ ещё принимается.
+        j.save_answer(&w, &a, "q2", &ids(&["e"]), deadline + 1_000).unwrap();
+        assert!(j.save_answer(&w, &a, "q2", &ids(&["d", "f"]), deadline + DEADLINE_GRACE_MS + 1).is_err());
+
+        assert_eq!(j.close_expired_work(deadline).unwrap(), None);
+        assert_eq!(j.close_expired_work(deadline + DEADLINE_GRACE_MS + 1).unwrap(), Some(w.id.clone()));
+        let a = j.attempt(&w.id, &pid).unwrap().unwrap();
+        assert_eq!(a.status, AttemptStatus::Closed);
+        assert_eq!(a.score, Some(1.0));
+        // Опоздавший ученик не может начать завершённую работу.
+        let w = j.work(&w.id).unwrap().unwrap();
+        assert!(j.open_attempt(&w, "другой", 1).is_err());
+    }
+
+    #[test]
+    fn extend_moves_deadline() {
+        let (j, w, _) = setup(WorkSettings { timer_minutes: Some(10), ..Default::default() });
+        let w2 = j.extend_work(&w.id, 5).unwrap();
+        assert_eq!(w2.deadline_at, Some(w.deadline_at.unwrap() + 5 * 60_000));
+
+        let (j, w, _) = setup(WorkSettings::default());
+        assert!(j.extend_work(&w.id, 5).is_err());
+    }
+
+    #[test]
+    fn shuffle_gives_each_student_a_complete_order() {
+        let (j, w, pid) = setup(WorkSettings { shuffle_questions: true, shuffle_options: true, ..Default::default() });
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        let mut q = a.question_order.clone();
+        q.sort();
+        assert_eq!(q, ["q1", "q2"]);
+        let mut o = a.option_order["q2"].clone();
+        o.sort();
+        assert_eq!(o, ["d", "e", "f"]);
+    }
+
+    #[test]
+    fn ending_lesson_hides_work() {
+        let (j, w, _) = setup(WorkSettings::default());
+        j.end_lesson(&w.lesson_id, 20_000).unwrap();
+        assert!(j.active_work().unwrap().is_none());
+    }
+}

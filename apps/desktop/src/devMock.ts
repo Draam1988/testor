@@ -8,6 +8,7 @@ let callbackId = 0;
 const classes: (SchoolClass & { archived?: boolean })[] = [];
 const students: (Student & { archived?: boolean })[] = [];
 let lesson: any = null;
+let work: any = null;
 const participants: { id: string; studentId: string | null; name: string; presence: string }[] = [];
 const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
@@ -93,7 +94,40 @@ const handlers: Record<string, (args: any) => unknown> = {
     } else {
       entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence }));
     }
-    return { lesson, entries };
+    // имитация прогресса: первый сдал, второй отвечает
+    entries = entries.map((e: any, i: number) => ({
+      ...e,
+      progress:
+        work && e.participantId
+          ? i % 2 === 0
+            ? { participantId: e.participantId, status: "submitted", answered: work.questionCount, score: work.maxScore - 1 }
+            : { participantId: e.participantId, status: "in_progress", answered: 1, score: null }
+          : null,
+    }));
+    return { lesson, work, entries };
+  },
+  work_start: ({ doc, settings, newLesson }) => {
+    if (!lesson) handlers.lesson_start(newLesson);
+    if (work && !work.endedAt) throw "В уроке уже идёт работа — сначала завершите её";
+    const now = Date.now();
+    work = {
+      id: crypto.randomUUID(),
+      lessonId: lesson.id,
+      title: doc.title || "Без названия",
+      settings,
+      questionCount: doc.questions.length,
+      maxScore: doc.questions.reduce((s: number, q: any) => s + q.points, 0),
+      startedAt: now,
+      deadlineAt: settings.timerMinutes ? now + settings.timerMinutes * 60_000 : null,
+      endedAt: null,
+    };
+    return work;
+  },
+  work_end: () => {
+    if (work) work.endedAt = Date.now();
+  },
+  work_extend: ({ minutes }) => {
+    if (work?.deadlineAt) work.deadlineAt += minutes * 60_000;
   },
   lesson_start: ({ mode, classId }) => {
     const c = classes.find((c) => c.id === classId);
@@ -111,6 +145,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   lesson_end: () => {
     lesson = null;
+    work = null;
   },
   participant_remove: ({ participantId }) => {
     const i = participants.findIndex((p) => p.id === participantId);

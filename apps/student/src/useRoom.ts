@@ -14,6 +14,8 @@ export function useRoom() {
   const [token, setTokenState] = useState<string | null>(loadToken);
   const [wsOpen, setWsOpen] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // «Время программы − время телефона»: часы телефона могут спешить или отставать.
+  const [clockOffset, setClockOffset] = useState(0);
   const tokenRef = useRef(token);
   tokenRef.current = token;
 
@@ -25,8 +27,11 @@ export function useRoom() {
 
   const refresh = useCallback(async () => {
     const sentWith = tokenRef.current;
+    const sentAt = Date.now();
     try {
       const s = await getState(sentWith);
+      // Середина запроса — лучшая оценка момента, когда сервер прочитал часы.
+      setClockOffset(s.serverNow - Math.round((sentAt + Date.now()) / 2));
       // Пока шёл запрос, ученик подписался или его сбросили — ответ устарел.
       if (sentWith !== tokenRef.current) return;
       // Токен больше не действует (урок завершён или учитель сбросил подпись).
@@ -103,5 +108,5 @@ export function useRoom() {
   }, [wsOpen, refresh]);
 
   const online = wsOpen || (state !== null && loadError === null);
-  return { state, online, loadError, refresh, setToken, token };
+  return { state, online, loadError, refresh, setToken, token, clockOffset };
 }

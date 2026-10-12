@@ -7,11 +7,16 @@
 //!   /dev/end                      завершить урок
 //!   /dev/kick?name=Иванов         сбросить ученика
 //!   /dev/view                     что видит учитель
+//!   /dev/work?timer=2&shuffle=1   запустить демо-тест (таймер в минутах, перемешивание)
+//!   /dev/work_end                 завершить работу
+//!   /dev/extend?min=1             добавить время
 
 use crate::journal::Journal;
 use crate::lessons::LessonMode;
 use crate::room::{lesson_view, Room, RoomEvent};
-use crate::server::{router, ServerCtx};
+use crate::test_file::{AnswerOption, Question, TestDoc};
+use crate::works::WorkSettings;
+use crate::server::{deadline_watcher, router, ServerCtx};
 use crate::now_ms;
 use axum::{extract::Query, routing::get, Json, Router};
 use std::collections::HashMap;
@@ -80,10 +85,53 @@ pub fn run() {
                 }),
             )
             .route(
+                "/dev/work",
+                get({
+                    let (j, r) = (j.clone(), r.clone());
+                    move |Query(q): Query<HashMap<String, String>>| async move {
+                        let Ok(Some(l)) = j.active_lesson() else { return "нет урока".to_string() };
+                        let settings = WorkSettings {
+                            timer_minutes: q.get("timer").and_then(|t| t.parse().ok()),
+                            shuffle_questions: q.contains_key("shuffle"),
+                            shuffle_options: q.contains_key("shuffle"),
+                        };
+                        let res = j.start_work(&l.id, &demo_test(), None, &settings, now_ms());
+                        r.broadcast(RoomEvent::WorkStarted);
+                        format!("{:?}", res.map(|w| w.id))
+                    }
+                }),
+            )
+            .route(
+                "/dev/work_end",
+                get({
+                    let (j, r) = (j.clone(), r.clone());
+                    move || async move {
+                        if let Ok(Some(w)) = j.active_work() {
+                            let _ = j.end_work(&w.id, now_ms());
+                        }
+                        r.broadcast(RoomEvent::WorkEnded);
+                        "ok"
+                    }
+                }),
+            )
+            .route(
+                "/dev/extend",
+                get({
+                    let (j, r) = (j.clone(), r.clone());
+                    move |Query(q): Query<HashMap<String, String>>| async move {
+                        let min = q.get("min").and_then(|m| m.parse().ok()).unwrap_or(1);
+                        let res = j.active_work().ok().flatten().map(|w| j.extend_work(&w.id, min));
+                        r.broadcast(RoomEvent::TimeChanged);
+                        format!("{:?}", res.map(|r| r.map(|w| w.deadline_at)))
+                    }
+                }),
+            )
+            .route(
                 "/dev/view",
                 get(move || async move { Json(serde_json::to_value(lesson_view(&j, &r).ok().flatten()).unwrap_or_default()) }),
             );
 
+        tokio::spawn(deadline_watcher(journal.clone(), room.clone()));
         let app = dev.merge(router(ServerCtx { app: None, journal, room }));
         let listener = tokio::net::TcpListener::bind("0.0.0.0:8765").await.expect("порт 8765 занят");
         println!("Отладочный сервер: http://localhost:8765  (команды: /dev/start, /dev/end, /dev/kick?name=, /dev/view)");
@@ -91,4 +139,56 @@ pub fn run() {
             .await
             .expect("serve");
     });
+}
+
+/// Демо-тест: оба типа вопросов и картинка.
+fn demo_test() -> TestDoc {
+    let opt = |id: &str, text: &str, correct: bool| AnswerOption {
+        id: id.into(),
+        text: text.into(),
+        image_id: None,
+        correct,
+    };
+    let q = |id: &str, kind: &str, text: &str, points: f64, options: Vec<AnswerOption>| Question {
+        id: id.into(),
+        kind: kind.into(),
+        text: text.into(),
+        image_id: None,
+        points,
+        data: serde_json::json!({}),
+        options,
+    };
+    // Картинка 2×1: синий и жёлтый пиксели (PNG).
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGNk+M/AwMDAxAAAEAMBAXRmKZ8AAAAASUVORK5CYII=";
+    let mut assets = std::collections::BTreeMap::new();
+    assets.insert("pie".to_string(), crate::test_file::Asset { mime: "image/png".into(), data: png.into() });
+    let mut with_image = q(
+        "q3",
+        "single",
+        "Какая часть полоски закрашена синим?",
+        1.0,
+        vec![opt("g", "1/2", true), opt("h", "1/3", false), opt("i", "2/3", false)],
+    );
+    with_image.image_id = Some("pie".into());
+    TestDoc {
+        title: "Дроби — демо".into(),
+        subject: "Математика".into(),
+        author: String::new(),
+        created_at: 0,
+        updated_at: 0,
+        settings: serde_json::json!({}),
+        questions: vec![
+            q("q1", "single", "Чему равно 1/2 + 1/4?", 1.0, vec![opt("a", "3/4", true), opt("b", "2/6", false), opt("c", "1/6", false)]),
+            q(
+                "q2",
+                "multiple",
+                "Какие дроби равны 1/2?",
+                2.0,
+                vec![opt("d", "2/4", true), opt("e", "3/5", false), opt("f", "5/10", true), opt("k", "4/6", false)],
+            ),
+            with_image,
+            q("q4", "single", "Какая дробь больше?", 1.0, vec![opt("l", "3/4", true), opt("m", "2/3", false)]),
+        ],
+        assets,
+    }
 }

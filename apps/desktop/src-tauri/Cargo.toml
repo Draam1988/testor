@@ -3,6 +3,8 @@ name = "testor"
 version = "0.1.0"
 description = "Тестор — тесты для учеников по локальной сети"
 edition = "2021"
+# Вторая программа — отладочный сервер (devserver); по умолчанию запускается Тестор.
+default-run = "testor"
 
 [lib]
 name = "testor_lib"
@@ -27,6 +29,7 @@ tauri-build = { version = "2.7.2", features = [] }
 [dependencies]
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
+fastrand = "2.5.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 local-ip-address = "0.6.13"
 mime_guess = "2.0.5"

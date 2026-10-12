@@ -8,6 +8,7 @@ import { Preview } from "../components/Preview";
 import { QuestionEditor } from "../components/QuestionEditor";
 import { QuestionList } from "../components/QuestionList";
 import { QuickInput } from "../components/QuickInput";
+import { LaunchWork } from "../components/LaunchWork";
 import {
   duplicateQuestion,
   imageToAsset,
@@ -23,15 +24,18 @@ interface Props {
   initialDoc: TestDoc;
   initialPath: string | null;
   onClose: () => void;
+  /** Тест раздан — редактор закрывается, открывается урок. */
+  onDistributed: () => void;
 }
 
-export function Editor({ initialDoc, initialPath, onClose }: Props) {
+export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Props) {
   const [doc, setDoc] = useState(initialDoc);
   const [path, setPath] = useState(initialPath);
   const [selectedId, setSelectedId] = useState(initialDoc.questions[0]?.id ?? "");
   const [preview, setPreview] = useState(false);
   const [addedId, setAddedId] = useState<string | null>(null);
   const [quickInput, setQuickInput] = useState(false);
+  const [distributing, setDistributing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [dialog, ask] = useDialog();
@@ -202,6 +206,24 @@ export function Editor({ initialDoc, initialPath, onClose }: Props) {
     getCurrentWindow().setTitle(title).catch(() => {});
   }, [doc.title, dirty]);
 
+  /** «Раздать»: несохранённые изменения раздаются как есть, но сначала предлагаем сохранить. */
+  const distribute = async () => {
+    if (revRef.current !== savedRevRef.current) {
+      const choice = await ask({
+        title: "Сохранить тест перед раздачей?",
+        text: "Ученики получат тест в текущем виде в любом случае.",
+        buttons: [
+          { id: "cancel", label: "Отмена" },
+          { id: "skip", label: "Не сохранять" },
+          { id: "save", label: "Сохранить", kind: "primary" },
+        ],
+      });
+      if (choice === null || choice === "cancel") return;
+      if (choice === "save" && !(await save())) return;
+    }
+    setDistributing(true);
+  };
+
   const back = async () => {
     if (await confirmLeave()) onClose();
   };
@@ -246,6 +268,9 @@ export function Editor({ initialDoc, initialPath, onClose }: Props) {
         <button className="primary" onClick={() => save()} disabled={saving} title="Cmd/Ctrl+S">
           Сохранить
         </button>
+        <button className="primary distribute" onClick={distribute} title="Раздать тест ученикам по QR-коду">
+          Раздать
+        </button>
       </header>
 
       {error && (
@@ -284,6 +309,17 @@ export function Editor({ initialDoc, initialPath, onClose }: Props) {
         )}
       </div>
 
+      {distributing && (
+        <LaunchWork
+          doc={doc}
+          path={path}
+          onClose={() => setDistributing(false)}
+          onLaunched={() => {
+            setDistributing(false);
+            onDistributed();
+          }}
+        />
+      )}
       {quickInput && <QuickInput onAdd={addParsed} onClose={() => setQuickInput(false)} />}
       {preview && <Preview doc={doc} startIndex={index} onClose={() => setPreview(false)} />}
       {dialog}

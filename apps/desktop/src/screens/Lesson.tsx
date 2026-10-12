@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import type { LessonMode, LessonView, Presence, RosterEntry, SchoolClass } from "@testor/shared";
-import { classesList, lessonEnd, lessonStart, lessonView, participantRemove } from "../api";
+import type { LessonMode, LessonView, Presence, RosterEntry, SchoolClass, Work } from "@testor/shared";
+import { classesList, lessonEnd, lessonStart, lessonView, participantRemove, workEnd, workExtend } from "../api";
 import { useDialog } from "../components/Dialog";
+import { LaunchWork } from "../components/LaunchWork";
 import { QrPanel } from "../components/QrPanel";
 
 /** Раздел «Урок»: начать урок, показать QR, видеть, кто подключился. */
@@ -143,8 +144,10 @@ function ActiveLesson({
   onError: (e: string) => void;
 }) {
   const [dialog, ask] = useDialog();
-  const { lesson, entries } = view;
+  const [launchOpen, setLaunchOpen] = useState(false);
+  const { lesson, entries, work } = view;
   const count = (p: Presence) => entries.filter((e) => e.presence === p).length;
+  const workRunning = !!work && work.endedAt === null;
 
   const end = async () => {
     const ok = await ask({
@@ -194,13 +197,17 @@ function ActiveLesson({
           <span className="muted">начат в {new Date(lesson.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
         </div>
         <span className="spacer" />
-        <button className="primary" disabled title="Появится на следующем шаге">
-          Запустить работу…
-        </button>
+        {!workRunning && (
+          <button className="primary" onClick={() => setLaunchOpen(true)}>
+            {work ? "Запустить следующую работу…" : "Запустить работу…"}
+          </button>
+        )}
         <button className="ghost danger" onClick={end}>
           Завершить урок
         </button>
       </div>
+
+      {work && <WorkBar work={work} entries={entries} onChanged={onChanged} onError={onError} ask={ask} />}
 
       <QrPanel compact />
 
@@ -219,7 +226,11 @@ function ActiveLesson({
               <li key={e.participantId ?? e.studentId} className={e.presence}>
                 <span className="dot" title={PRESENCE_LABEL[e.presence]} />
                 <span className="roster-name">{e.name}</span>
-                <span className="roster-status muted">{PRESENCE_LABEL[e.presence]}</span>
+                {work && e.progress ? (
+                  <ProgressCell work={work} entry={e} />
+                ) : (
+                  <span className="roster-status muted">{PRESENCE_LABEL[e.presence]}</span>
+                )}
                 {e.participantId && (
                   <button className="icon-btn" title="Сбросить: ученик выберет имя заново" onClick={() => reset(e)}>
                     ✕
@@ -230,7 +241,131 @@ function ActiveLesson({
           </ul>
         )}
       </section>
+      {launchOpen && (
+        <LaunchWork
+          onClose={() => setLaunchOpen(false)}
+          onLaunched={() => {
+            setLaunchOpen(false);
+            onChanged();
+          }}
+        />
+      )}
       {dialog}
     </>
   );
+}
+
+/** Прогресс ученика по работе: «3/10», «сдал · 7/10 б.». */
+function ProgressCell({ work, entry }: { work: Work; entry: RosterEntry }) {
+  const p = entry.progress!;
+  if (p.status === "in_progress") {
+    return (
+      <span className="progress-cell">
+        <span className="progress-bar">
+          <span style={{ width: `${(100 * p.answered) / Math.max(1, work.questionCount)}%` }} />
+        </span>
+        <span className="muted">
+          {p.answered}/{work.questionCount}
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className={p.status === "submitted" ? "progress-cell done" : "progress-cell closed"}>
+      {p.status === "submitted" ? "сдал" : "время вышло"} · {formatScore(p.score ?? 0)}/{formatScore(work.maxScore)} б.
+    </span>
+  );
+}
+
+const formatScore = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+
+/** Панель работы: название, таймер, сколько сдали, управление. */
+function WorkBar({
+  work,
+  entries,
+  onChanged,
+  onError,
+  ask,
+}: {
+  work: Work;
+  entries: RosterEntry[];
+  onChanged: () => void;
+  onError: (e: string) => void;
+  ask: ReturnType<typeof useDialog>[1];
+}) {
+  const running = work.endedAt === null;
+  const started = entries.filter((e) => e.progress).length;
+  const finished = entries.filter((e) => e.progress && e.progress.status !== "in_progress").length;
+  const joined = entries.filter((e) => e.participantId).length;
+
+  const end = async () => {
+    const left = started - finished;
+    const ok = await ask({
+      title: "Завершить работу?",
+      text:
+        left > 0
+          ? `Ещё не сдали: ${left}. Им засчитаются ответы, которые они успели дать.`
+          : "Работа закроется для всех учеников.",
+      buttons: [
+        { id: "cancel", label: "Отмена" },
+        { id: "end", label: "Завершить", kind: "danger" },
+      ],
+    });
+    if (ok !== "end") return;
+    try {
+      await workEnd();
+      onChanged();
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  const extend = async (min: number) => {
+    try {
+      await workExtend(min);
+      onChanged();
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  return (
+    <section className={running ? "workbar running" : "workbar"}>
+      <div className="workbar-main">
+        <div>
+          <div className="muted small">{running ? "Идёт работа" : "Работа завершена"}</div>
+          <b className="workbar-title">{work.title}</b>
+        </div>
+        {running && work.deadlineAt !== null && <Countdown deadlineAt={work.deadlineAt} />}
+        <div className="workbar-stat">
+          <b>
+            {finished} из {joined}
+          </b>
+          <span className="muted small">сдали</span>
+        </div>
+        <span className="spacer" />
+        {running && work.deadlineAt !== null && (
+          <button className="ghost" onClick={() => extend(5)} title="Добавить всем 5 минут">
+            +5 мин
+          </button>
+        )}
+        {running && (
+          <button className="ghost danger" onClick={end}>
+            Завершить работу
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Countdown({ deadlineAt }: { deadlineAt: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, []);
+  const left = Math.max(0, Math.ceil((deadlineAt - now) / 1000));
+  const text = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  return <div className={left <= 60 ? "countdown low" : "countdown"}>{left === 0 ? "время вышло" : text}</div>;
 }

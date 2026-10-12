@@ -43,10 +43,46 @@ CREATE TABLE participants (
     removed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX participants_lesson ON participants(lesson_id);
+", "
+CREATE TABLE works (
+    id TEXT PRIMARY KEY,
+    lesson_id TEXT NOT NULL REFERENCES lessons(id),
+    title TEXT NOT NULL,
+    source_path TEXT,
+    test_snapshot TEXT NOT NULL,
+    settings TEXT NOT NULL,
+    question_count INTEGER NOT NULL,
+    max_score REAL NOT NULL,
+    started_at INTEGER NOT NULL,
+    deadline_at INTEGER,
+    ended_at INTEGER
+);
+CREATE INDEX works_lesson ON works(lesson_id);
+CREATE TABLE attempts (
+    id TEXT PRIMARY KEY,
+    work_id TEXT NOT NULL REFERENCES works(id),
+    participant_id TEXT NOT NULL REFERENCES participants(id),
+    status TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    submitted_at INTEGER,
+    score REAL,
+    question_order TEXT NOT NULL,
+    option_order TEXT NOT NULL,
+    UNIQUE (work_id, participant_id)
+);
+CREATE TABLE answers (
+    attempt_id TEXT NOT NULL REFERENCES attempts(id),
+    question_id TEXT NOT NULL,
+    option_ids TEXT NOT NULL,
+    answered_at INTEGER NOT NULL,
+    PRIMARY KEY (attempt_id, question_id)
+);
 "];
 
 pub struct Journal {
     conn: Mutex<Connection>,
+    /// Разобранная копия теста последней запрошенной работы: её читают на каждый ответ.
+    pub(crate) work_doc_cache: Mutex<Option<(String, std::sync::Arc<crate::test_file::TestDoc>)>>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -105,7 +141,7 @@ impl Journal {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&conn)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self { conn: Mutex::new(conn), work_doc_cache: Mutex::new(None) })
     }
 
     pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -348,6 +384,28 @@ mod tests {
         let r = j.add_students(&a.id, &["Иванов".into()], 1).unwrap();
         j.rename_student(&r.added[0].id, " Иванов  Иван ").unwrap();
         assert_eq!(j.students(&a.id).unwrap()[0].name, "Иванов Иван");
+    }
+
+    #[test]
+    fn upgrades_journal_from_first_version_keeping_classes() {
+        // Журнал, созданный версией M2 (только классы и ученики).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute("INSERT INTO classes (id, name, created_at) VALUES ('c1', '5А', 1)", []).unwrap();
+            conn.execute("INSERT INTO students (id, class_id, name, created_at) VALUES ('s1', 'c1', 'Иванов Иван', 1)", [])
+                .unwrap();
+        }
+        let j = Journal::open(&path).unwrap();
+        assert_eq!(j.classes().unwrap()[0].student_count, 1);
+        let version: i64 = j.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
+        // Новые таблицы работают.
+        let lesson = j.start_lesson(crate::lessons::LessonMode::Named, Some("c1"), 2).unwrap();
+        assert_eq!(lesson.class_name.as_deref(), Some("5А"));
     }
 
     #[test]

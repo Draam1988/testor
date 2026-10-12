@@ -6,6 +6,7 @@ mod recent;
 mod room;
 mod server;
 mod test_file;
+mod works;
 
 #[cfg(feature = "devserver")]
 pub mod devserver;
@@ -156,9 +157,64 @@ fn lesson_start(
 #[tauri::command]
 fn lesson_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> AppResult<()> {
     if let Some(lesson) = j.active_lesson()? {
+        // Идущая работа закрывается и проверяется по сохранённым ответам.
+        if let Some(work) = j.active_work()? {
+            j.end_work(&work.id, now_ms())?;
+        }
         j.end_lesson(&lesson.id, now_ms())?;
         room.broadcast(room::RoomEvent::LessonEnded);
     }
+    Ok(())
+}
+
+/// Новый урок для «Раздать», если урок ещё не идёт.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewLesson {
+    mode: lessons::LessonMode,
+    class_id: Option<String>,
+}
+
+/// Запуск работы: в идущем уроке или, для «Раздать», в новом уроке.
+/// Тест проверяется до начала урока, чтобы не создавать урок без работы.
+#[tauri::command]
+fn work_start(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+    doc: test_file::TestDoc,
+    source_path: Option<String>,
+    settings: works::WorkSettings,
+    new_lesson: Option<NewLesson>,
+) -> AppResult<works::Work> {
+    works::validate_test(&doc)?;
+    let lesson = match (j.active_lesson()?, new_lesson) {
+        (Some(lesson), _) => lesson,
+        (None, Some(n)) => {
+            let lesson = j.start_lesson(n.mode, n.class_id.as_deref(), now_ms())?;
+            room.broadcast(room::RoomEvent::LessonStarted);
+            lesson
+        }
+        (None, None) => return Err(AppError::new("Урок не идёт — начните урок")),
+    };
+    let work = j.start_work(&lesson.id, &doc, source_path.as_deref(), &settings, now_ms())?;
+    room.broadcast(room::RoomEvent::WorkStarted);
+    Ok(work)
+}
+
+#[tauri::command]
+fn work_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> AppResult<()> {
+    if let Some(work) = j.active_work()? {
+        j.end_work(&work.id, now_ms())?;
+        room.broadcast(room::RoomEvent::WorkEnded);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn work_extend(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>, minutes: u32) -> AppResult<()> {
+    let work = j.active_work()?.ok_or_else(|| AppError::new("Работа не идёт"))?;
+    j.extend_work(&work.id, minutes)?;
+    room.broadcast(room::RoomEvent::TimeChanged);
     Ok(())
 }
 
@@ -216,7 +272,10 @@ pub fn run() {
             lesson_start,
             lesson_end,
             lesson_view,
-            participant_remove
+            participant_remove,
+            work_start,
+            work_end,
+            work_extend
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска Тестора");
