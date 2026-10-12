@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { answerText, formatScore, type AttemptReport, type StudentWork } from "@testor/shared";
+import { formatScore, reviewLines, type AttemptReport, type StudentWork } from "@testor/shared";
 import { assetUrl, workResult } from "./api";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
@@ -113,24 +113,18 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
               {q.text && <div class="review-q"><MathText text={q.text} /></div>}
               {q.imageId && <img class="q-img" src={assetUrl(report.workId, q.imageId)} alt="" loading="lazy" />}
               {!q.answered && <div class="note small">Нет ответа</div>}
-              {q.type === "short" && (
-                <>
-                  {q.given !== null && (
-                    <div class={`review-opt chosen ${q.isCorrect ? "right" : "wrong"}`}>
-                      <span class="ring" />
-                      <span>{answerText(q.given)}</span>
-                      <span class="opt-note">{q.isCorrect ? "ваш ответ · верно" : "ваш ответ"}</span>
-                    </div>
-                  )}
-                  {q.key && !q.isCorrect && (
-                    <div class="review-opt right">
-                      <span class="ring" />
-                      <span>{q.key.join(" · ")}</span>
-                      <span class="opt-note">верный</span>
-                    </div>
-                  )}
-                </>
-              )}
+              {reviewLines(q).map((line, i) => (
+                <div
+                  key={i}
+                  class={`review-opt ${line.state === "plain" ? "" : line.state}${line.state === "wrong" || line.note?.startsWith("ваш") ? " chosen" : ""}`}
+                >
+                  <span class="ring" />
+                  <span>
+                    <MathText text={line.text} />
+                  </span>
+                  {line.note && <span class="opt-note">{line.note}</span>}
+                </div>
+              ))}
               {q.options.map((o) => {
                 // correct === null — учитель скрыл правильные ответы: судим по итогу вопроса.
                 const cls =

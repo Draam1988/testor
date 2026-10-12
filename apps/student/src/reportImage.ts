@@ -1,5 +1,5 @@
 // Разбор работы картинкой (JPG): рисуется на canvas теми же шрифтами, что на экране.
-import { answerText, formatScore, mathToPlain, splitMath, type AttemptReport } from "@testor/shared";
+import { formatScore, hasReviewLines, mathToPlain, reviewLines, splitMath, type AttemptReport } from "@testor/shared";
 import { assetUrl } from "./api";
 
 const W = 1080;
@@ -136,6 +136,7 @@ async function loadFormulas(report: AttemptReport): Promise<Formulas> {
   for (const q of report.questions) {
     add(q.text, 36, [C.text]);
     for (const o of q.options) add(o.text, 28, [C.ok, C.bad, C.muted]);
+    if (hasReviewLines(q.type)) for (const l of reviewLines(q)) add(l.text, 28, [C.ok, C.bad, C.muted]);
   }
   if (!wanted.length) return map;
   try {
@@ -284,22 +285,23 @@ function draw(
       text("Нет ответа", PAD, `italic 24px ${BODY}`, C.muted);
       y += 6;
     }
-    // Строки разбора: варианты ответа либо (краткий ответ) «ваш ответ» и верный ответ.
-    const rows: { text: string; imageId: string | null; chosen: boolean; color: string; note: string }[] =
-      q.type === "short"
-        ? [
-            ...(q.given !== null
-              ? [{ text: answerText(q.given), imageId: null, chosen: true, color: q.isCorrect ? C.ok : C.bad, note: q.isCorrect ? "ваш ответ · верно" : "ваш ответ" }]
-              : []),
-            ...(q.key && !q.isCorrect ? [{ text: q.key.join(" · "), imageId: null, chosen: false, color: C.ok, note: "верный" }] : []),
-          ]
-        : q.options.map((o) => ({
-            text: o.text,
-            imageId: o.imageId,
-            chosen: o.chosen,
-            color: o.correct === true ? C.ok : !o.chosen ? C.muted : o.correct === false ? C.bad : q.isCorrect ? C.ok : C.bad,
-            note: o.chosen && o.correct === true ? "ваш ответ · верно" : o.correct === true ? "верный" : o.chosen ? "ваш ответ" : "",
-          }));
+    // Строки разбора: варианты ответа либо строки типов без вариантов (краткий ответ, соответствие, порядок).
+    const stateColor = { right: C.ok, wrong: C.bad, plain: C.muted };
+    const rows: { text: string; imageId: string | null; chosen: boolean; color: string; note: string }[] = hasReviewLines(q.type)
+      ? reviewLines(q).map((l) => ({
+          text: l.text,
+          imageId: null,
+          chosen: l.state === "wrong" || !!l.note?.startsWith("ваш"),
+          color: stateColor[l.state],
+          note: l.note ?? "",
+        }))
+      : q.options.map((o) => ({
+          text: o.text,
+          imageId: o.imageId,
+          chosen: o.chosen,
+          color: o.correct === true ? C.ok : !o.chosen ? C.muted : o.correct === false ? C.bad : q.isCorrect ? C.ok : C.bad,
+          note: o.chosen && o.correct === true ? "ваш ответ · верно" : o.correct === true ? "верный" : o.chosen ? "ваш ответ" : "",
+        }));
     for (const o of rows) {
       const { color, note } = o;
       const optFont = `28px ${BODY}`;

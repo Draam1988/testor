@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { answerChoice, answerIsEmpty, answerText, type Answer, type PublicQuestion, type WorkPayload } from "@testor/shared";
+import { answerIsEmpty, type Answer, type MatchingParts, type PublicQuestion, type WorkPayload } from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
+import { QuestionInput } from "./QuestionInput";
 
 /** Как часто повторять отправку неотправленных ответов. */
 const FLUSH_MS = 2000;
@@ -141,9 +142,6 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   const isCommitted = (qid: string) => locked && !answerIsEmpty(answers[qid]);
   /** Что показано: принятый ответ или (при запрете перевыбора) черновик. */
   const shown = (qid: string) => (locked && answerIsEmpty(answers[qid]) ? drafts[qid] : answers[qid]);
-  const selected = (qid: string) => answerChoice(shown(qid));
-  const typed = (qid: string) => answerText(shown(qid));
-
   /** Ответ в очередь. Текст (`now = false`) уходит периодической отправкой, а не на каждую букву. */
   const send = (qid: string, answer: Answer, now = true) => {
     setAnswers((a) => ({ ...a, [qid]: answer }));
@@ -153,17 +151,23 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
     if (now) flush();
   };
 
-  const choose = (question: PublicQuestion, optionId: string) => {
-    if (isCommitted(question.id)) return;
-    const current = selected(question.id);
-    const next =
-      question.type !== "multiple"
-        ? [optionId]
-        : current.includes(optionId)
-          ? current.filter((id) => id !== optionId)
-          : [...current, optionId];
-    if (locked) setDrafts({ ...drafts, [question.id]: next });
-    else send(question.id, next);
+  /** Ввод ответа: черновик (запрет перевыбора) или сразу в очередь. */
+  const change = (qid: string, answer: Answer, now = true) => {
+    if (isCommitted(qid)) return;
+    if (locked) setDrafts({ ...drafts, [qid]: answer });
+    else send(qid, answer, now);
+  };
+
+  /** «Ответить» доступна, когда ответ полный: у соответствия выбраны все строки. */
+  const canCommit = (question: PublicQuestion) => {
+    const draft = drafts[question.id];
+    if (answerIsEmpty(draft)) return false;
+    if (question.type === "matching") {
+      const left = (question.data as unknown as MatchingParts).left;
+      const map = (draft ?? {}) as Record<string, string>;
+      return left.every((l) => !!map[l.id]);
+    }
+    return true;
   };
 
   /** Переход между вопросами: неотправленный текст уходит сразу. */
@@ -175,7 +179,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   /** «Ответить» (запрет перевыбора): закрепить черновик и перейти к следующему неотвеченному. */
   const commit = () => {
     const draft = drafts[q.id];
-    if (answerIsEmpty(draft)) return;
+    if (!canCommit(q)) return;
     send(q.id, draft);
     const nextOpen = work.questions.findIndex((x, i) => i > index && answerIsEmpty(answers[x.id]));
     if (nextOpen >= 0) go(nextOpen);
@@ -240,52 +244,14 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         )}
         {image(q.imageId)}
         <div class="note">{HINT[q.type]}</div>
-        {q.type === "short" ? (
-          <input
-            class={`short-input${isCommitted(q.id) ? " locked" : ""}`}
-            type="text"
-            inputMode="text"
-            autoComplete="off"
-            autoCapitalize="off"
-            spellcheck={false}
-            enterKeyHint="done"
-            maxLength={200}
-            placeholder={q.data.numeric ? "Число, например 0,5 или 1/2" : "Ваш ответ"}
-            readOnly={isCommitted(q.id)}
-            value={typed(q.id)}
-            onInput={(e) => {
-              const text = (e.target as HTMLInputElement).value;
-              if (locked) setDrafts({ ...drafts, [q.id]: text });
-              else send(q.id, text, false);
-            }}
-            onBlur={() => !locked && flush()}
-          />
-        ) : (
-          <div class="options">
-            {q.options.map((o, i) => {
-              const on = selected(q.id).includes(o.id);
-              return (
-                <button
-                  key={o.id}
-                  class={`opt${on ? " on" : ""}${isCommitted(q.id) ? " locked" : ""}`}
-                  aria-disabled={isCommitted(q.id)}
-                  role={q.type !== "multiple" ? "radio" : "checkbox"}
-                  aria-checked={on}
-                  onClick={() => choose(q, o.id)}
-                >
-                  <span class={q.type !== "multiple" ? "mark radio" : "mark"}>
-                    {on && (q.type !== "multiple" ? <span class="dot" /> : <Icon name="check" size={13} stroke={2.2} />)}
-                  </span>
-                  <span class="opt-body">
-                    <MathText text={o.text} />
-                    {image(o.imageId)}
-                  </span>
-                  <span class="opt-letter">{LETTERS[i] ?? ""}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        <QuestionInput
+          q={q}
+          workId={work.workId}
+          value={shown(q.id)}
+          locked={isCommitted(q.id)}
+          onChange={(answer, now) => change(q.id, answer, now)}
+          onBlur={() => !locked && flush()}
+        />
       </div>
 
       {isCommitted(q.id) && (
@@ -311,7 +277,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
             <Icon name="back" size={18} /> Назад
           </button>
           {locked && !isCommitted(q.id) ? (
-            <button class="btn btn-primary" disabled={answerIsEmpty(drafts[q.id])} onClick={commit}>
+            <button class="btn btn-primary" disabled={!canCommit(q)} onClick={commit}>
               Ответить <Icon name="check" size={18} />
             </button>
           ) : isLast ? (
@@ -373,14 +339,13 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
 }
 
 const HINT: Record<PublicQuestion["type"], string> = {
+  matching: "Сопоставьте: для каждой строки выберите букву",
+  ordering: "Расставьте по порядку кнопками ↑ ↓",
   single: "Выберите один ответ",
   truefalse: "Выберите один ответ",
   multiple: "Выберите все верные ответы",
   short: "Введите ответ",
 };
-
-/** Буквы вариантов ответа. */
-const LETTERS = "АБВГДЕЖЗИКЛМН";
 
 /** Обратный отсчёт по времени программы учителя. */
 function Timer({ deadlineAt, clockOffset }: { deadlineAt: number | null; clockOffset: number }) {

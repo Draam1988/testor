@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { shortData, type Question } from "@testor/shared";
+import { matchingData, shortData, type Question } from "@testor/shared";
 import { parseQuickInput } from "../quickInput";
 import { count, POINTS, QUESTIONS } from "../text";
 import { Icon } from "./Icon";
@@ -26,13 +26,20 @@ const EXAMPLE = `1. Чему равно 1/2 + 1/4?
 
 4. 1/2 больше 1/3
 *Верно
-Неверно`;
+Неверно
+
+5. Сопоставьте столицы
+Франция = Париж
+Италия = Рим
+= Лондон`;
 
 const TYPE_HINT: Record<Question["type"], string> = {
   single: "один ответ",
   multiple: "несколько",
   truefalse: "верно / неверно",
   short: "краткий ответ",
+  matching: "соответствие",
+  ordering: "порядок",
 };
 
 /** Окно быстрого ввода: вставить вопросы обычным текстом и сразу увидеть результат разбора. */
@@ -73,7 +80,7 @@ export function QuickInput({ onAdd, onClose }: Props) {
               <b>Вопросы</b> — через пустую строку, номер необязателен. <b>Верный ответ</b> — <code>*</code> или <code>+</code> в
               начале варианта либо строка <code>Ответ: а, в</code>. <b>Варианты</b> можно помечать <code>а)</code> <code>a.</code>{" "}
               <code>1)</code> <code>-</code>. <b>Баллы</b> — <code>(2 балла)</code> в конце вопроса. <b>Краткий ответ</b> — без вариантов,
-              строка <code>Ответ: 0,5; 1/2</code>. <b>Формулы</b> — <code>{"$\\frac{1}{2}$"}</code>.
+              строка <code>Ответ: 0,5; 1/2</code>. <b>Соответствие</b> — строки <code>слева = справа</code>, лишний вариант <code>= текст</code>. <b>Формулы</b> — <code>{"$\\frac{1}{2}$"}</code>.
             </div>
           </div>
           <div className="quick-right">
@@ -95,6 +102,13 @@ export function QuickInput({ onAdd, onClose }: Props) {
                         <span key={k} className="ok-text">
                           <Icon name="check" size={14} stroke={1.8} />
                           {a}
+                        </span>
+                      ))}
+                    {q.type === "matching" &&
+                      matchingData(q).pairs.map((p) => (
+                        <span key={p.id} className="ok-text">
+                          <Icon name="check" size={14} stroke={1.8} />
+                          {p.left} → {p.right}
                         </span>
                       ))}
                     {q.options.map((o) => (

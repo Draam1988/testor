@@ -16,6 +16,11 @@
 //   3. Сколько будет 1/4 + 1/4?       ← без вариантов, но со строкой «Ответ» — краткий ответ
 //   Ответ: 0,5; 1/2                   ← допустимые записи через «;» (запятая — десятичный знак)
 //
+//   5. Сопоставьте столицы            ← все строки вида «слева = справа» — соответствие
+//   Франция = Париж
+//   Италия = Рим
+//   = Лондон                          ← строка «= …» — лишний вариант справа
+//
 //   4. 1/2 больше 1/3                 ← варианты «Верно» / «Неверно» — вопрос «верно / неверно»
 //   *Верно
 //   Неверно
@@ -23,7 +28,7 @@
 // Несколько правильных → вопрос «несколько ответов».
 
 import type { Question } from "@testor/shared";
-import { looksNumeric, newOption, newQuestion } from "./model";
+import { looksNumeric, newOption, newPair, newPartItem, newQuestion } from "./model";
 
 export interface ParsedQuestion {
   question: Question;
@@ -147,6 +152,24 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     optionKeys.push(key);
     return { ...newOption(), text: rest.trim(), correct };
   });
+
+  // Все строки «слева = справа» — соответствие; «= текст» — лишний вариант справа.
+  if (q.options.length >= 2 && q.options.every((o) => o.text.startsWith("= ") || o.text.includes(" = "))) {
+    const pairs = [];
+    const extras = [];
+    for (const o of q.options) {
+      if (o.text.startsWith("= ")) extras.push({ ...newPartItem(), text: o.text.slice(2).trim() });
+      else {
+        const at = o.text.indexOf(" = ");
+        pairs.push({ ...newPair(), left: o.text.slice(0, at).trim(), right: o.text.slice(at + 3).trim() });
+      }
+    }
+    if (pairs.length >= 2) {
+      const m = { ...newQuestion("matching"), id: q.id, text: q.text, points: q.points };
+      m.data = { pairs, extras };
+      return { question: m, warnings: [] };
+    }
+  }
 
   // «Верно» / «Неверно» — вопрос «верно / неверно»; «Ответ: верно» отмечает вариант по тексту.
   const isTrueFalse =

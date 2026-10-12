@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { answerText, formatScore, type AttemptReport } from "@testor/shared";
+import { formatScore, reviewLines, type AttemptReport } from "@testor/shared";
 import { attemptDetail } from "../api";
 import { useAssetUrl } from "../serverUrl";
 import { count, POINTS } from "../text";
@@ -78,22 +78,15 @@ export function AttemptDetail({
                 </div>
                 {q.text && <div className="panel-q-text"><MathText text={q.text} /></div>}
                 {q.imageId && assetUrl && <img className="panel-img" src={assetUrl(report.workId, q.imageId)} alt="" />}
-                {q.type === "short" && (
-                  <>
-                    {q.given !== null && (
-                      <div className={`panel-opt ${q.isCorrect ? "ok-text" : "bad-text"}`}>
-                        <span className="ring filled" />
-                        <span>ответ: {answerText(q.given)}</span>
-                      </div>
-                    )}
-                    {q.key && !q.isCorrect && (
-                      <div className="panel-opt muted">
-                        <span className="ring" />
-                        <span>верно: {q.key.join(" · ")}</span>
-                      </div>
-                    )}
-                  </>
-                )}
+                {reviewLines(q).map((line, i) => (
+                  <div key={i} className={`panel-opt ${line.state === "right" ? "ok-text" : line.state === "wrong" ? "bad-text" : "muted"}`}>
+                    <span className={line.note?.startsWith("ваш") || line.state === "wrong" ? "ring filled" : "ring"} />
+                    <span>
+                      <MathText text={line.text} />
+                    </span>
+                    {line.note && <span className="panel-note">{line.note}</span>}
+                  </div>
+                ))}
                 {q.options.map((o) => {
                   const cls = o.correct ? "ok-text" : o.chosen ? "bad-text" : "muted";
                   const note = o.chosen && o.correct ? "выбран · верный" : o.correct ? "верный" : o.chosen ? "выбран" : "";

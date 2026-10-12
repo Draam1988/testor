@@ -4,6 +4,8 @@ import { changeType, move, newOption, questionIssues, toggleCorrect } from "../m
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
+import { MatchingEditor } from "./MatchingEditor";
+import { OrderingEditor } from "./OrderingEditor";
 import { ShortAnswerEditor } from "./ShortAnswerEditor";
 
 interface Props {
@@ -213,7 +215,15 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
         onRemove={() => onChange({ ...q, imageId: null })}
       />
 
-      {q.type === "short" ? <ShortAnswerEditor question={q} onChange={onChange} /> : choiceBody()}
+      {q.type === "short" ? (
+        <ShortAnswerEditor question={q} onChange={onChange} />
+      ) : q.type === "matching" ? (
+        <MatchingEditor question={q} assets={assets} onChange={onChange} addImage={addImage} />
+      ) : q.type === "ordering" ? (
+        <OrderingEditor question={q} assets={assets} onChange={onChange} addImage={addImage} />
+      ) : (
+        choiceBody()
+      )}
 
       {issues.length > 0 && (
         <div className="q-issues">

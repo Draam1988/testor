@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { matchingData } from "@testor/shared";
 import { parseQuickInput } from "./quickInput";
 
 const summary = (text: string) =>
@@ -138,5 +139,16 @@ ANSWER: B`);
 $\\frac{2}{6}$`);
     expect(p.question.text).toBe("Чему равно $\\frac{1}{2}+\\frac{1}{4}$?");
     expect(p.question.options.map((o) => o.text)).toEqual(["$\\frac{3}{4}$", "$\\frac{2}{6}$"]);
+  });
+
+  it("соответствие через «=»", () => {
+    const [p] = parseQuickInput(`Сопоставьте столицы
+Франция = Париж
+Италия = Рим
+= Лондон`);
+    expect(p.question.type).toBe("matching");
+    expect(matchingData(p.question).pairs.map((x) => [x.left, x.right])).toEqual([["Франция", "Париж"], ["Италия", "Рим"]]);
+    expect(matchingData(p.question).extras.map((x) => x.text)).toEqual(["Лондон"]);
+    expect(p.warnings).toEqual([]);
   });
 });

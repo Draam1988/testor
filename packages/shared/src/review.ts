@@ -1,0 +1,47 @@
+// Строки разбора для типов без вариантов: краткий ответ, соответствие, порядок.
+// Один набор строк для экрана ученика, окна учителя и картинки-разбора.
+import { answerChoice, answerText, type MatchingParts, type OrderingParts, type QuestionReport } from "./index";
+
+export interface ReviewLine {
+  /** Текст с возможными формулами $…$. */
+  text: string;
+  /** right — верно, wrong — неверно, plain — без оценки (правильность скрыта). */
+  state: "right" | "wrong" | "plain";
+  note?: string;
+}
+
+export function reviewLines(q: QuestionReport): ReviewLine[] {
+  const lines: ReviewLine[] = [];
+  if (q.type === "short") {
+    if (q.given !== null) {
+      lines.push({ text: answerText(q.given), state: q.isCorrect ? "right" : "wrong", note: q.isCorrect ? "ваш ответ · верно" : "ваш ответ" });
+    }
+    if (Array.isArray(q.key) && !q.isCorrect) lines.push({ text: q.key.join(" · "), state: "right", note: "верный" });
+  } else if (q.type === "matching" && q.parts) {
+    const parts = q.parts as MatchingParts;
+    const given = q.given && typeof q.given === "object" && !Array.isArray(q.given) ? (q.given as Record<string, string>) : {};
+    const key = q.key && !Array.isArray(q.key) ? q.key : null;
+    const rightText = (id: string | undefined) => parts.right.find((r) => r.id === id)?.text ?? "";
+    parts.left.forEach((l, i) => {
+      const chosen = given[l.id];
+      const ok = key ? chosen === key[l.id] : null;
+      lines.push({
+        text: `${i + 1}. ${l.text} → ${rightText(chosen) || "—"}`,
+        state: ok === null ? (q.isCorrect ? "right" : "plain") : ok ? "right" : "wrong",
+        note: key && !ok ? `верно: ${rightText(key[l.id])}` : undefined,
+      });
+    });
+  } else if (q.type === "ordering" && q.parts) {
+    const parts = q.parts as OrderingParts;
+    const textOf = (ids: string[]) => ids.map((id) => parts.items.find((i) => i.id === id)?.text ?? "").join(", ");
+    const given = answerChoice(q.given);
+    if (given.length) {
+      lines.push({ text: `Ваш порядок: ${textOf(given)}`, state: q.isCorrect ? "right" : "wrong" });
+    }
+    if (Array.isArray(q.key) && !q.isCorrect) lines.push({ text: `Верный: ${textOf(q.key)}`, state: "right" });
+  }
+  return lines;
+}
+
+/** Типы, у которых разбор строится из `reviewLines`, а не из вариантов. */
+export const hasReviewLines = (type: string) => type === "short" || type === "matching" || type === "ordering";

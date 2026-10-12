@@ -224,3 +224,27 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .math svg { display: inline-block; vertical-align: middle; max-width: 100%; }
 .math { white-space: nowrap; }
 .math svg { font-size: 1.15em; }
+
+/* ── Соответствие и порядок ───────────────────────────────────── */
+.matching { display: flex; flex-direction: column; gap: 14px; }
+.match-rights { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--divider); border-radius: 4px; }
+.match-right { display: flex; gap: 12px; align-items: baseline; font-family: var(--font-heading); font-size: 22px; font-weight: 600; line-height: 1.2; }
+.match-right.used { color: var(--n500); }
+.match-letter { flex: none; width: 22px; font-size: 13px; letter-spacing: 0.1em; color: var(--n600); font-family: var(--font-body); }
+.match-text { min-width: 0; overflow-wrap: anywhere; }
+.match-row { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--divider); }
+.match-left { display: flex; gap: 12px; align-items: baseline; font-family: var(--font-heading); font-size: 24px; font-weight: 600; line-height: 1.2; }
+.match-num { flex: none; width: 22px; font-size: 14px; color: var(--n600); font-family: var(--font-body); }
+.match-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.match-pick { width: 44px; height: 44px; border-radius: 4px; border: 1px solid var(--divider); background: transparent; font-family: var(--font-heading); font-size: 20px; font-weight: 600; color: var(--text); }
+.match-pick.on { border-color: var(--accent); background: var(--accent-a07); color: var(--accent-700); }
+.match-pick.busy { color: var(--n500); }
+.ordering { display: flex; flex-direction: column; gap: 8px; }
+.order-item { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 6px 8px 6px 14px; border: 1px solid var(--divider); border-radius: 4px; }
+.order-num { flex: none; width: 20px; font-size: 14px; color: var(--n600); }
+.order-text { flex: 1; min-width: 0; font-family: var(--font-heading); font-size: 24px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.order-btns { display: flex; gap: 6px; flex: none; }
+.order-btn { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid var(--divider); border-radius: 4px; background: transparent; color: var(--text); }
+.order-btn:disabled { opacity: 0.35; }
+.order-save { margin-top: 6px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
