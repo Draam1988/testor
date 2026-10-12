@@ -1,6 +1,7 @@
-export type Section = "tests" | "classes" | "connect";
+export type Section = "lesson" | "tests" | "classes" | "connect";
 
 const SECTIONS: [Section, string][] = [
+  ["lesson", "Урок"],
   ["tests", "Тесты"],
   ["classes", "Классы"],
   ["connect", "Проверка связи"],

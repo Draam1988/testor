@@ -27,4 +27,13 @@ cd apps/desktop/src-tauri && cargo test   # тесты Rust
 
 Интерфейс учителя можно разрабатывать и в обычном браузере: `pnpm --filter @testor/desktop dev` → http://localhost:1420. Команды Tauri там подменяет заглушка `apps/desktop/src/devMock.ts` (только в режиме разработки, в сборку не попадает).
 
+Сайт ученика удобно отлаживать без окна программы — отладочным сервером урока (журнал в памяти, тестовый класс «5А»):
+
+```bash
+pnpm build:student
+cd apps/desktop/src-tauri && cargo run --features devserver --bin devserver
+```
+
+Затем http://localhost:8765 в браузере; действия учителя — адресами `/dev/start?mode=named|open`, `/dev/end`, `/dev/kick?name=…`, `/dev/view`.
+
 Сервер для учеников слушает порт 8765 (если занят — следующие по порядку).

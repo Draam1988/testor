@@ -25,6 +25,24 @@ CREATE TABLE students (
     archived INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX students_class ON students(class_id);
+", "
+CREATE TABLE lessons (
+    id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    class_id TEXT REFERENCES classes(id),
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER
+);
+CREATE TABLE participants (
+    id TEXT PRIMARY KEY,
+    lesson_id TEXT NOT NULL REFERENCES lessons(id),
+    student_id TEXT REFERENCES students(id),
+    name TEXT NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    joined_at INTEGER NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX participants_lesson ON participants(lesson_id);
 "];
 
 pub struct Journal {
@@ -55,17 +73,17 @@ pub struct AddStudentsResult {
     pub skipped: Vec<String>,
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
 /// Пробелы схлопываются, края обрезаются.
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Ключ сортировки по алфавиту: без учёта регистра, «ё» как «е».
-fn sort_key(name: &str) -> String {
+pub(crate) fn sort_key(name: &str) -> String {
     name.to_lowercase().replace('ё', "е")
 }
 
@@ -77,7 +95,7 @@ impl Journal {
         Self::init(Connection::open(path)?)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "devserver"))]
     pub fn in_memory() -> AppResult<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -90,7 +108,7 @@ impl Journal {
         Ok(Self { conn: Mutex::new(conn) })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         // Если поток упал с захваченной блокировкой, соединение всё равно пригодно.
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }

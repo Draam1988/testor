@@ -1,0 +1,343 @@
+//! Уроки и участники (журнал): урок объединяет подписавшихся учеников,
+//! в нём учитель запускает работы.
+
+use crate::error::{AppError, AppResult};
+use crate::journal::{clean_name, new_id, sort_key, Journal};
+use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+
+/// Режим подписи учеников в уроке.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum LessonMode {
+    /// Ученик сам вводит фамилию и имя.
+    Open,
+    /// Ученик выбирает себя из списка класса.
+    Named,
+}
+
+impl LessonMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Named => "named",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        if s == "named" {
+            Self::Named
+        } else {
+            Self::Open
+        }
+    }
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Lesson {
+    pub id: String,
+    pub mode: LessonMode,
+    pub class_id: Option<String>,
+    pub class_name: Option<String>,
+    pub started_at: u64,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Participant {
+    pub id: String,
+    pub lesson_id: String,
+    pub student_id: Option<String>,
+    pub name: String,
+    pub joined_at: u64,
+}
+
+/// Как ученик подписывается: выбирает себя из списка или вводит имя.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinRequest {
+    pub lesson_id: String,
+    pub student_id: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Joined {
+    pub participant: Participant,
+    /// Секрет телефона: по нему ученик остаётся собой после перезагрузки страницы.
+    pub token: String,
+}
+
+/// Минимальная длина имени в открытом режиме.
+const MIN_NAME_LEN: usize = 2;
+
+const LESSON_SELECT: &str = "SELECT l.id, l.mode, l.class_id, c.name, l.started_at
+     FROM lessons l LEFT JOIN classes c ON c.id = l.class_id";
+
+fn lesson_from_row(r: &Row) -> rusqlite::Result<Lesson> {
+    Ok(Lesson {
+        id: r.get(0)?,
+        mode: LessonMode::parse(&r.get::<_, String>(1)?),
+        class_id: r.get(2)?,
+        class_name: r.get(3)?,
+        started_at: r.get::<_, i64>(4)? as u64,
+    })
+}
+
+fn participant_from_row(r: &Row) -> rusqlite::Result<Participant> {
+    Ok(Participant {
+        id: r.get(0)?,
+        lesson_id: r.get(1)?,
+        student_id: r.get(2)?,
+        name: r.get(3)?,
+        joined_at: r.get::<_, i64>(4)? as u64,
+    })
+}
+
+const PARTICIPANT_COLUMNS: &str = "id, lesson_id, student_id, name, joined_at";
+
+impl Journal {
+    pub fn start_lesson(&self, mode: LessonMode, class_id: Option<&str>, now: u64) -> AppResult<Lesson> {
+        if self.active_lesson()?.is_some() {
+            return Err(AppError::new("Урок уже идёт — сначала завершите его"));
+        }
+        let class_id = match mode {
+            LessonMode::Open => None,
+            LessonMode::Named => {
+                let id = class_id.ok_or_else(|| AppError::new("Выберите класс"))?;
+                if self.students(id)?.is_empty() {
+                    return Err(AppError::new("В классе нет учеников — добавьте их в разделе «Классы»"));
+                }
+                Some(id)
+            }
+        };
+        self.conn().execute(
+            "INSERT INTO lessons (id, mode, class_id, started_at) VALUES (?1, ?2, ?3, ?4)",
+            params![new_id(), mode.as_str(), class_id, now as i64],
+        )?;
+        self.active_lesson()?
+            .ok_or_else(|| AppError::new("Не удалось начать урок"))
+    }
+
+    pub fn active_lesson(&self) -> AppResult<Option<Lesson>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("{LESSON_SELECT} WHERE l.ended_at IS NULL ORDER BY l.started_at DESC LIMIT 1"),
+                [],
+                lesson_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn end_lesson(&self, id: &str, now: u64) -> AppResult<()> {
+        self.conn().execute(
+            "UPDATE lessons SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, now as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Завершает уроки, забытые открытыми дольше `max_age_ms` (например, программу закрыли на ночь).
+    pub fn end_stale_lessons(&self, now: u64, max_age_ms: u64) -> AppResult<()> {
+        self.conn().execute(
+            "UPDATE lessons SET ended_at = ?1 WHERE ended_at IS NULL AND started_at < ?2",
+            params![now as i64, now.saturating_sub(max_age_ms) as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn participants(&self, lesson_id: &str) -> AppResult<Vec<Participant>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {PARTICIPANT_COLUMNS} FROM participants WHERE lesson_id = ?1 AND removed = 0"
+        ))?;
+        let mut list = stmt
+            .query_map(params![lesson_id], participant_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        list.sort_by_key(|p| sort_key(&p.name));
+        Ok(list)
+    }
+
+    pub fn join_lesson(&self, req: &JoinRequest, now: u64) -> AppResult<Joined> {
+        let lesson = self
+            .active_lesson()?
+            .filter(|l| l.id == req.lesson_id)
+            .ok_or_else(|| AppError::new("Урок уже завершён"))?;
+        let taken = self.participants(&lesson.id)?;
+
+        let (student_id, name) = match lesson.mode {
+            LessonMode::Named => {
+                let student_id = req.student_id.as_deref().ok_or_else(|| AppError::new("Выберите себя из списка"))?;
+                let class_id = lesson.class_id.as_deref().unwrap_or_default();
+                let student = self
+                    .students(class_id)?
+                    .into_iter()
+                    .find(|s| s.id == student_id)
+                    .ok_or_else(|| AppError::new("Такого ученика нет в списке класса"))?;
+                if taken.iter().any(|p| p.student_id.as_deref() == Some(student_id)) {
+                    return Err(AppError::new(
+                        "Это имя уже выбрано на другом телефоне. Если это вы — попросите учителя сбросить его.",
+                    ));
+                }
+                (Some(student.id), student.name)
+            }
+            LessonMode::Open => {
+                let name = clean_name(req.name.as_deref().unwrap_or_default());
+                if name.chars().count() < MIN_NAME_LEN {
+                    return Err(AppError::new("Введите фамилию и имя"));
+                }
+                if taken.iter().any(|p| sort_key(&p.name) == sort_key(&name)) {
+                    return Err(AppError::new(
+                        "Ученик с таким именем уже подключён. Если это вы — попросите учителя сбросить его.",
+                    ));
+                }
+                (None, name)
+            }
+        };
+
+        let participant = Participant {
+            id: new_id(),
+            lesson_id: lesson.id,
+            student_id,
+            name,
+            joined_at: now,
+        };
+        let token = new_id();
+        self.conn().execute(
+            "INSERT INTO participants (id, lesson_id, student_id, name, token, joined_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                participant.id,
+                participant.lesson_id,
+                participant.student_id,
+                participant.name,
+                token,
+                now as i64
+            ],
+        )?;
+        Ok(Joined { participant, token })
+    }
+
+    /// Участник по токену телефона — только в идущем уроке и если его не сбросили.
+    pub fn participant_by_token(&self, token: &str) -> AppResult<Option<Participant>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT p.id, p.lesson_id, p.student_id, p.name, p.joined_at
+                 FROM participants p JOIN lessons l ON l.id = p.lesson_id
+                 WHERE p.token = ?1 AND p.removed = 0 AND l.ended_at IS NULL",
+                params![token],
+                participant_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Сбрасывает подпись: телефон вернётся к выбору имени, имя снова свободно.
+    pub fn remove_participant(&self, id: &str) -> AppResult<()> {
+        self.conn()
+            .execute("UPDATE participants SET removed = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named_setup() -> (Journal, Lesson, Vec<crate::journal::Student>) {
+        let j = Journal::in_memory().unwrap();
+        let c = j.create_class("5А", 1).unwrap();
+        let students = j
+            .add_students(&c.id, &["Иванов Иван".into(), "Петрова Анна".into()], 1)
+            .unwrap()
+            .added;
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 10).unwrap();
+        (j, l, students)
+    }
+
+    fn join_named(j: &Journal, l: &Lesson, student_id: &str) -> AppResult<Joined> {
+        j.join_lesson(
+            &JoinRequest { lesson_id: l.id.clone(), student_id: Some(student_id.into()), name: None },
+            20,
+        )
+    }
+
+    fn join_open(j: &Journal, l: &Lesson, name: &str) -> AppResult<Joined> {
+        j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()) }, 20)
+    }
+
+    #[test]
+    fn only_one_active_lesson() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        assert!(j.start_lesson(LessonMode::Open, None, 2).is_err());
+        j.end_lesson(&l.id, 3).unwrap();
+        assert!(j.active_lesson().unwrap().is_none());
+        assert!(j.start_lesson(LessonMode::Open, None, 4).is_ok());
+    }
+
+    #[test]
+    fn named_lesson_requires_class_with_students() {
+        let j = Journal::in_memory().unwrap();
+        assert!(j.start_lesson(LessonMode::Named, None, 1).is_err());
+        let c = j.create_class("5А", 1).unwrap();
+        assert!(j.start_lesson(LessonMode::Named, Some(&c.id), 1).is_err());
+    }
+
+    #[test]
+    fn named_join_takes_name_once_and_reset_frees_it() {
+        let (j, l, s) = named_setup();
+        assert_eq!(l.class_name.as_deref(), Some("5А"));
+        let joined = join_named(&j, &l, &s[0].id).unwrap();
+        assert_eq!(joined.participant.name, "Иванов Иван");
+        assert!(join_named(&j, &l, &s[0].id).is_err());
+
+        let me = j.participant_by_token(&joined.token).unwrap().unwrap();
+        assert_eq!(me.id, joined.participant.id);
+
+        j.remove_participant(&me.id).unwrap();
+        assert!(j.participant_by_token(&joined.token).unwrap().is_none());
+        assert!(join_named(&j, &l, &s[0].id).is_ok());
+    }
+
+    #[test]
+    fn named_join_rejects_student_from_other_class() {
+        let (j, l, _) = named_setup();
+        let other = j.create_class("6Б", 1).unwrap();
+        let stranger = j.add_students(&other.id, &["Чужой Ученик".into()], 1).unwrap().added;
+        assert!(join_named(&j, &l, &stranger[0].id).is_err());
+    }
+
+    #[test]
+    fn open_join_validates_and_dedupes_names() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        assert!(join_open(&j, &l, " я ").is_err());
+        join_open(&j, &l, "Сидоров  Олег").unwrap();
+        assert!(join_open(&j, &l, "сидоров олег").is_err());
+        let names: Vec<_> = j.participants(&l.id).unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Сидоров Олег"]);
+    }
+
+    #[test]
+    fn token_invalid_after_lesson_ends_and_join_rejected() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let joined = join_open(&j, &l, "Сидоров Олег").unwrap();
+        j.end_lesson(&l.id, 2).unwrap();
+        assert!(j.participant_by_token(&joined.token).unwrap().is_none());
+        assert_eq!(join_open(&j, &l, "Новиков Илья").unwrap_err().0, "Урок уже завершён");
+    }
+
+    #[test]
+    fn stale_lessons_are_ended() {
+        let j = Journal::in_memory().unwrap();
+        j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        j.end_stale_lessons(2_000, 5_000).unwrap();
+        assert!(j.active_lesson().unwrap().is_some());
+        j.end_stale_lessons(10_000, 5_000).unwrap();
+        assert!(j.active_lesson().unwrap().is_none());
+    }
+}

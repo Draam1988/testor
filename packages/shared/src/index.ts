@@ -95,3 +95,61 @@ export interface AddStudentsResult {
   /** Уже были в классе — не добавлены повторно. */
   skipped: string[];
 }
+
+// ── Урок и комната ожидания ───────────────────────────────────────────────
+
+/** open — ученик сам вводит имя; named — выбирает себя из списка класса. */
+export type LessonMode = "open" | "named";
+
+export interface Lesson {
+  id: string;
+  mode: LessonMode;
+  classId: string | null;
+  className: string | null;
+  startedAt: number;
+}
+
+/** absent — не подключался; online — на связи; offline — подписан, но связь пропала. */
+export type Presence = "absent" | "online" | "offline";
+
+export interface RosterEntry {
+  studentId: string | null;
+  participantId: string | null;
+  name: string;
+  presence: Presence;
+}
+
+/** Состояние урока для окна учителя (команда `lesson_view`). */
+export interface LessonView {
+  lesson: Lesson;
+  entries: RosterEntry[];
+}
+
+/** Состояние для телефона ученика (GET /api/state). */
+export interface StudentState {
+  lesson: { id: string; mode: LessonMode; className: string | null } | null;
+  me: { participantId: string; name: string } | null;
+  /** Список класса для выбора себя (именной режим, пока ученик не подписан). */
+  roster: { studentId: string; name: string; taken: boolean }[] | null;
+}
+
+export interface JoinRequest {
+  lessonId: string;
+  studentId?: string;
+  name?: string;
+}
+
+export interface JoinResponse {
+  token: string;
+  participantId: string;
+}
+
+/** События по WebSocket с ноутбука на телефон. */
+export type RoomEvent =
+  | { type: "refresh" }
+  | { type: "lesson_started" }
+  | { type: "lesson_ended" }
+  | { type: "kicked"; participantId: string };
+
+/** Заголовок с токеном телефона. */
+export const TOKEN_HEADER = "x-testor-token";

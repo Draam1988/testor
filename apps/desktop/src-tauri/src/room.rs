@@ -1,0 +1,352 @@
+//! Комната урока: кто из учеников на связи, рассылка событий на телефоны
+//! и то, что видят учитель и ученик.
+
+use crate::error::AppResult;
+use crate::journal::Journal;
+use crate::lessons::{Lesson, LessonMode, Participant};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::broadcast;
+
+/// Событие для телефонов. Получив любое, телефон перечитывает своё состояние.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RoomEvent {
+    /// Просто перечитать состояние (например, телефон пропустил часть событий).
+    Refresh,
+    LessonStarted,
+    LessonEnded,
+    /// Учитель сбросил подпись ученика — телефон возвращается к выбору имени.
+    Kicked {
+        #[serde(rename = "participantId")]
+        participant_id: String,
+    },
+}
+
+/// Событие Tauri для окна учителя: состав или статусы комнаты изменились.
+pub const TEACHER_EVENT: &str = "lesson-changed";
+
+/// Телефон без WebSocket (старый браузер, прокси) опрашивает сервер каждые ~3 с.
+/// Если запросов не было дольше — считаем, что связь пропала.
+const POLL_ONLINE_WINDOW: Duration = Duration::from_secs(10);
+
+pub struct Room {
+    tx: broadcast::Sender<RoomEvent>,
+    /// Число открытых соединений по участнику (у ученика может быть открыто несколько вкладок).
+    online: Mutex<HashMap<String, usize>>,
+    /// Время последнего запроса состояния от участника (запасной путь без WebSocket).
+    polled: Mutex<HashMap<String, Instant>>,
+    app: Option<AppHandle>,
+}
+
+impl Room {
+    pub fn new(app: Option<AppHandle>) -> Arc<Self> {
+        let (tx, _) = broadcast::channel(64);
+        Arc::new(Self {
+            tx,
+            online: Mutex::new(HashMap::new()),
+            polled: Mutex::new(HashMap::new()),
+            app,
+        })
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<RoomEvent> {
+        self.tx.subscribe()
+    }
+
+    /// Отправить событие всем телефонам и обновить окно учителя.
+    pub fn broadcast(&self, event: RoomEvent) {
+        let _ = self.tx.send(event);
+        self.notify_teacher();
+    }
+
+    pub fn notify_teacher(&self) {
+        if let Some(app) = &self.app {
+            let _ = app.emit(TEACHER_EVENT, ());
+        }
+    }
+
+    fn online(&self) -> std::sync::MutexGuard<'_, HashMap<String, usize>> {
+        self.online.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn connected(&self, participant_id: &str) {
+        *self.online().entry(participant_id.to_string()).or_default() += 1;
+        self.notify_teacher();
+    }
+
+    pub fn disconnected(&self, participant_id: &str) {
+        {
+            let mut online = self.online();
+            if let Some(n) = online.get_mut(participant_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    online.remove(participant_id);
+                }
+            }
+        }
+        self.notify_teacher();
+    }
+
+    /// Телефон запросил своё состояние — он на связи, даже если WebSocket недоступен.
+    pub fn polled(&self, participant_id: &str) {
+        let was_online = self.is_online(participant_id);
+        self.polled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(participant_id.to_string(), Instant::now());
+        if !was_online {
+            self.notify_teacher();
+        }
+    }
+
+    pub fn is_online(&self, participant_id: &str) -> bool {
+        self.online().contains_key(participant_id)
+            || self
+                .polled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(participant_id)
+                .is_some_and(|t| t.elapsed() < POLL_ONLINE_WINDOW)
+    }
+}
+
+// ── Что видит учитель ────────────────────────────────────────────────────
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Presence {
+    /// Ещё не подключился (только в именном режиме).
+    Absent,
+    /// Страница открыта, связь есть.
+    Online,
+    /// Подписался, но связь пропала (заблокирован экран, закрыта вкладка).
+    Offline,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RosterEntry {
+    pub student_id: Option<String>,
+    pub participant_id: Option<String>,
+    pub name: String,
+    pub presence: Presence,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonView {
+    pub lesson: Lesson,
+    pub entries: Vec<RosterEntry>,
+}
+
+pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonView>> {
+    let Some(lesson) = journal.active_lesson()? else {
+        return Ok(None);
+    };
+    let participants = journal.participants(&lesson.id)?;
+    let presence = |p: &Participant| {
+        if room.is_online(&p.id) {
+            Presence::Online
+        } else {
+            Presence::Offline
+        }
+    };
+    let entry = |p: &Participant| RosterEntry {
+        student_id: p.student_id.clone(),
+        participant_id: Some(p.id.clone()),
+        name: p.name.clone(),
+        presence: presence(p),
+    };
+
+    let entries = match (lesson.mode, lesson.class_id.as_deref()) {
+        (LessonMode::Named, Some(class_id)) => {
+            // Весь класс по алфавиту: кто подключился — со статусом, остальные — «не подключился».
+            let mut entries: Vec<RosterEntry> = journal
+                .students(class_id)?
+                .into_iter()
+                .map(|s| match participants.iter().find(|p| p.student_id.as_deref() == Some(&s.id)) {
+                    Some(p) => entry(p),
+                    None => RosterEntry {
+                        student_id: Some(s.id),
+                        participant_id: None,
+                        name: s.name,
+                        presence: Presence::Absent,
+                    },
+                })
+                .collect();
+            // Ученик мог быть удалён из класса во время урока — всё равно показываем.
+            let orphans: Vec<RosterEntry> = participants
+                .iter()
+                .filter(|p| !entries.iter().any(|e| e.participant_id.as_deref() == Some(&p.id)))
+                .map(entry)
+                .collect();
+            entries.extend(orphans);
+            entries
+        }
+        _ => participants.iter().map(entry).collect(),
+    };
+    Ok(Some(LessonView { lesson, entries }))
+}
+
+// ── Что видит ученик ────────────────────────────────────────────────────
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicLesson {
+    pub id: String,
+    pub mode: LessonMode,
+    pub class_name: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Me {
+    pub participant_id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RosterChoice {
+    pub student_id: String,
+    pub name: String,
+    pub taken: bool,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StudentState {
+    pub lesson: Option<PublicLesson>,
+    pub me: Option<Me>,
+    /// Список класса для выбора себя — только в именном режиме и пока ученик не подписан.
+    pub roster: Option<Vec<RosterChoice>>,
+}
+
+pub fn student_state(journal: &Journal, token: Option<&str>) -> AppResult<StudentState> {
+    let Some(lesson) = journal.active_lesson()? else {
+        return Ok(StudentState { lesson: None, me: None, roster: None });
+    };
+    let me = match token {
+        Some(t) => journal.participant_by_token(t)?.filter(|p| p.lesson_id == lesson.id),
+        None => None,
+    };
+    let roster = match (&me, lesson.mode, lesson.class_id.as_deref()) {
+        (None, LessonMode::Named, Some(class_id)) => {
+            let participants = journal.participants(&lesson.id)?;
+            Some(
+                journal
+                    .students(class_id)?
+                    .into_iter()
+                    .map(|s| RosterChoice {
+                        taken: participants.iter().any(|p| p.student_id.as_deref() == Some(&s.id)),
+                        student_id: s.id,
+                        name: s.name,
+                    })
+                    .collect(),
+            )
+        }
+        _ => None,
+    };
+    Ok(StudentState {
+        lesson: Some(PublicLesson { id: lesson.id, mode: lesson.mode, class_name: lesson.class_name }),
+        me: me.map(|p| Me { participant_id: p.id, name: p.name }),
+        roster,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lessons::JoinRequest;
+
+    #[test]
+    fn teacher_view_named_lesson_shows_whole_class_with_presence() {
+        let j = Journal::in_memory().unwrap();
+        let room = Room::new(None);
+        let c = j.create_class("5А", 1).unwrap();
+        let s = j
+            .add_students(&c.id, &["Петрова Анна".into(), "Иванов Иван".into(), "Сидоров Олег".into()], 1)
+            .unwrap()
+            .added;
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
+        let join = |sid: &str| {
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None }, 2)
+                .unwrap()
+        };
+        let ivanov = join(&s[1].id);
+        let petrova = join(&s[0].id);
+        room.connected(&ivanov.participant.id);
+        room.connected(&petrova.participant.id);
+        room.disconnected(&petrova.participant.id);
+
+        let view = lesson_view(&j, &room).unwrap().unwrap();
+        let got: Vec<_> = view.entries.iter().map(|e| (e.name.as_str(), e.presence)).collect();
+        assert_eq!(
+            got,
+            [
+                ("Иванов Иван", Presence::Online),
+                ("Петрова Анна", Presence::Offline),
+                ("Сидоров Олег", Presence::Absent)
+            ]
+        );
+    }
+
+    #[test]
+    fn presence_counts_multiple_tabs() {
+        let room = Room::new(None);
+        room.connected("p");
+        room.connected("p");
+        room.disconnected("p");
+        assert!(room.is_online("p"));
+        room.disconnected("p");
+        assert!(!room.is_online("p"));
+    }
+
+    #[test]
+    fn polling_counts_as_online() {
+        let room = Room::new(None);
+        assert!(!room.is_online("p"));
+        room.polled("p");
+        assert!(room.is_online("p"));
+    }
+
+    #[test]
+    fn student_state_flow() {
+        let j = Journal::in_memory().unwrap();
+        assert!(student_state(&j, None).unwrap().lesson.is_none());
+
+        let c = j.create_class("5А", 1).unwrap();
+        let s = j.add_students(&c.id, &["Иванов Иван".into(), "Петрова Анна".into()], 1).unwrap().added;
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
+
+        let before = student_state(&j, None).unwrap();
+        assert_eq!(before.lesson.unwrap().class_name.as_deref(), Some("5А"));
+        assert!(before.roster.unwrap().iter().all(|r| !r.taken));
+
+        let joined = j
+            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(s[0].id.clone()), name: None }, 2)
+            .unwrap();
+
+        // Другой телефон видит имя занятым.
+        let other = student_state(&j, Some("чужой-токен")).unwrap();
+        let roster = other.roster.unwrap();
+        assert!(roster.iter().find(|r| r.student_id == s[0].id).unwrap().taken);
+        assert!(other.me.is_none());
+
+        // Сам ученик — подписан, список ему уже не нужен.
+        let mine = student_state(&j, Some(&joined.token)).unwrap();
+        assert_eq!(mine.me.unwrap().name, "Иванов Иван");
+        assert!(mine.roster.is_none());
+    }
+
+    #[test]
+    fn room_event_json_shape() {
+        let json = serde_json::to_string(&RoomEvent::Kicked { participant_id: "p1".into() }).unwrap();
+        assert_eq!(json, r#"{"type":"kicked","participantId":"p1"}"#);
+        assert_eq!(serde_json::to_string(&RoomEvent::LessonStarted).unwrap(), r#"{"type":"lesson_started"}"#);
+    }
+}

@@ -252,3 +252,34 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
 .roster-body { display: flex; gap: 12px; height: 340px; }
 .roster-body textarea { flex: 1; resize: none; }
 .roster-preview { flex: 1; overflow-y: auto; margin: 0; padding: 8px 8px 8px 36px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 14px; }
+
+/* ── Урок ─────────────────────────────────────────────────────── */
+.start-lesson { max-width: 640px; }
+.mode-cards { display: flex; gap: 12px; margin: 16px 0; }
+.mode-card { flex: 1; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; text-align: left; padding: 14px 16px; border-radius: 12px; border: 2px solid var(--border); background: var(--card); }
+.mode-card b { font-size: 16px; }
+.mode-card .muted { font-size: 13px; }
+.mode-card.on { border-color: var(--accent); background: var(--accent-soft); }
+.class-select { display: block; margin-bottom: 16px; }
+.linklike { border: 0; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
+.lesson-head { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+.lesson-head h2 { margin: 0; font-size: 22px; }
+.lesson-mode { font-size: 12px; font-weight: 500; color: var(--muted); border: 1px solid var(--border); border-radius: 20px; padding: 2px 8px; margin-left: 10px; vertical-align: middle; }
+.connect.compact .qr { width: 180px; height: 180px; }
+.connect.compact .url { font-size: 20px; }
+.roster-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.roster-head h2 { margin: 0 8px 0 0; }
+.pill { font-size: 12px; padding: 3px 10px; border-radius: 20px; background: var(--bg); }
+.pill.online { color: var(--ok); }
+.pill.offline { color: #c27c0e; }
+.pill.absent { color: var(--muted); }
+.roster { list-style: none; margin: 12px 0 0; padding: 0; columns: 2 280px; column-gap: 24px; }
+.roster li { display: flex; align-items: center; gap: 10px; padding: 6px 4px; break-inside: avoid; border-bottom: 1px solid var(--border); }
+.roster .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--border); }
+.roster li.online .dot { background: var(--ok); }
+.roster li.offline .dot { background: #e8a33d; }
+.roster li.absent .roster-name { color: var(--muted); }
+.roster-name { flex: 1; }
+.roster-status { font-size: 12px; }
+.roster .icon-btn { opacity: 0; }
+.roster li:hover .icon-btn { opacity: 1; }

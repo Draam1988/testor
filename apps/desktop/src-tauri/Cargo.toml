@@ -8,12 +8,26 @@ edition = "2021"
 name = "testor_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Отладочный сервер урока без окна Tauri: cargo run --features devserver --bin devserver
+devserver = []
+
+[[bin]]
+name = "testor"
+path = "src/main.rs"
+
+[[bin]]
+name = "devserver"
+path = "src/bin/devserver.rs"
+required-features = ["devserver"]
+
 [build-dependencies]
 tauri-build = { version = "2.7.2", features = [] }
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 local-ip-address = "0.6.13"
 mime_guess = "2.0.5"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
@@ -23,7 +37,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2.12.3", features = [] }
 tauri-plugin-dialog = "2.8.2"
-tokio = { version = "1.53.2", features = ["rt-multi-thread", "net", "macros", "sync"] }
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
 uuid = { version = "1.28.0", features = ["v4"] }
 
 [profile.release]
@@ -34,4 +48,6 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 tempfile = "3.27.0"
+tokio-tungstenite = "0.30.0"

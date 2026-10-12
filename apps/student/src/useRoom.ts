@@ -1,0 +1,107 @@
+// Состояние урока для телефона: загрузка с сервера + WebSocket с переподключением.
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import type { StudentState } from "@testor/shared";
+import { getState } from "./api";
+import { loadToken, saveToken } from "./token";
+
+const RETRY_MIN_MS = 1000;
+const RETRY_MAX_MS = 5000;
+/** Пока WebSocket не подключён (старый браузер, прокси), состояние опрашивается так часто. */
+const POLL_MS = 3000;
+
+export function useRoom() {
+  const [state, setState] = useState<StudentState | null>(null);
+  const [token, setTokenState] = useState<string | null>(loadToken);
+  const [wsOpen, setWsOpen] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+
+  const setToken = useCallback((t: string | null) => {
+    saveToken(t);
+    tokenRef.current = t;
+    setTokenState(t);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const sentWith = tokenRef.current;
+    try {
+      const s = await getState(sentWith);
+      // Пока шёл запрос, ученик подписался или его сбросили — ответ устарел.
+      if (sentWith !== tokenRef.current) return;
+      // Токен больше не действует (урок завершён или учитель сбросил подпись).
+      if (sentWith && !s.me) setToken(null);
+      setState(s);
+      setLoadError(null);
+    } catch (e) {
+      if (sentWith === tokenRef.current) setLoadError(e instanceof Error ? e.message : String(e));
+    }
+  }, [setToken]);
+
+  // WebSocket: переподключается при смене токена и после обрывов.
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let retryTimer = 0;
+    let retryDelay = RETRY_MIN_MS;
+    let stopped = false;
+
+    const connect = () => {
+      if (stopped) return;
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const query = token ? `?token=${encodeURIComponent(token)}` : "";
+      ws = new WebSocket(`${proto}://${location.host}/ws${query}`);
+      ws.onopen = () => {
+        retryDelay = RETRY_MIN_MS;
+        setWsOpen(true);
+        refresh();
+      };
+      // Любое событие (урок начат/завершён, ученика сбросили…) — перечитываем состояние:
+      // сервер сам скажет, что теперь показывать. Если нас сбросили, me станет null.
+      ws.onmessage = () => refresh();
+      ws.onclose = () => {
+        setWsOpen(false);
+        if (stopped) return;
+        retryTimer = window.setTimeout(connect, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
+      };
+    };
+
+    // Телефон проснулся — сразу переподключаемся, не дожидаясь таймера.
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        clearTimeout(retryTimer);
+        retryDelay = RETRY_MIN_MS;
+        connect();
+      } else {
+        refresh();
+      }
+    };
+
+    connect();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      clearTimeout(retryTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      ws?.close();
+    };
+  }, [token, refresh]);
+
+  // Загрузка сразу при открытии и после подписи/сброса (смены токена), не дожидаясь WebSocket.
+  useEffect(() => {
+    refresh();
+  }, [token, refresh]);
+
+  // Запасной путь: без WebSocket опрашиваем сервер. Заодно сервер видит, что ученик на связи.
+  useEffect(() => {
+    if (wsOpen) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [wsOpen, refresh]);
+
+  const online = wsOpen || (state !== null && loadError === null);
+  return { state, online, loadError, refresh, setToken, token };
+}

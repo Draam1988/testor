@@ -1,13 +1,19 @@
 mod error;
 mod journal;
+mod lessons;
 mod net;
 mod recent;
+mod room;
 mod server;
 mod test_file;
+
+#[cfg(feature = "devserver")]
+pub mod devserver;
 
 use error::{AppError, AppResult};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
@@ -87,33 +93,33 @@ fn tests_dir(app: AppHandle) -> AppResult<String> {
 // ── Журнал: классы и ученики ───────────────────────────────────────────
 
 #[tauri::command]
-fn classes_list(j: State<journal::Journal>) -> AppResult<Vec<journal::Class>> {
+fn classes_list(j: State<Arc<journal::Journal>>) -> AppResult<Vec<journal::Class>> {
     j.classes()
 }
 
 #[tauri::command]
-fn class_create(j: State<journal::Journal>, name: String) -> AppResult<journal::Class> {
+fn class_create(j: State<Arc<journal::Journal>>, name: String) -> AppResult<journal::Class> {
     j.create_class(&name, now_ms())
 }
 
 #[tauri::command]
-fn class_rename(j: State<journal::Journal>, id: String, name: String) -> AppResult<()> {
+fn class_rename(j: State<Arc<journal::Journal>>, id: String, name: String) -> AppResult<()> {
     j.rename_class(&id, &name)
 }
 
 #[tauri::command]
-fn class_delete(j: State<journal::Journal>, id: String) -> AppResult<()> {
+fn class_delete(j: State<Arc<journal::Journal>>, id: String) -> AppResult<()> {
     j.delete_class(&id)
 }
 
 #[tauri::command]
-fn students_list(j: State<journal::Journal>, class_id: String) -> AppResult<Vec<journal::Student>> {
+fn students_list(j: State<Arc<journal::Journal>>, class_id: String) -> AppResult<Vec<journal::Student>> {
     j.students(&class_id)
 }
 
 #[tauri::command]
 fn students_add(
-    j: State<journal::Journal>,
+    j: State<Arc<journal::Journal>>,
     class_id: String,
     names: Vec<String>,
 ) -> AppResult<journal::AddStudentsResult> {
@@ -121,26 +127,74 @@ fn students_add(
 }
 
 #[tauri::command]
-fn student_rename(j: State<journal::Journal>, id: String, name: String) -> AppResult<()> {
+fn student_rename(j: State<Arc<journal::Journal>>, id: String, name: String) -> AppResult<()> {
     j.rename_student(&id, &name)
 }
 
 #[tauri::command]
-fn student_delete(j: State<journal::Journal>, id: String) -> AppResult<()> {
+fn student_delete(j: State<Arc<journal::Journal>>, id: String) -> AppResult<()> {
     j.delete_student(&id)
+}
+
+// ── Урок ───────────────────────────────────────────────────────────────
+
+/// Урок, забытый открытым дольше этого времени, при запуске программы завершается.
+const STALE_LESSON_MS: u64 = 12 * 60 * 60 * 1000;
+
+#[tauri::command]
+fn lesson_start(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+    mode: lessons::LessonMode,
+    class_id: Option<String>,
+) -> AppResult<lessons::Lesson> {
+    let lesson = j.start_lesson(mode, class_id.as_deref(), now_ms())?;
+    room.broadcast(room::RoomEvent::LessonStarted);
+    Ok(lesson)
+}
+
+#[tauri::command]
+fn lesson_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> AppResult<()> {
+    if let Some(lesson) = j.active_lesson()? {
+        j.end_lesson(&lesson.id, now_ms())?;
+        room.broadcast(room::RoomEvent::LessonEnded);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn lesson_view(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+) -> AppResult<Option<room::LessonView>> {
+    room::lesson_view(&j, &room)
+}
+
+#[tauri::command]
+fn participant_remove(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+    participant_id: String,
+) -> AppResult<()> {
+    j.remove_participant(&participant_id)?;
+    room.broadcast(room::RoomEvent::Kicked { participant_id });
+    Ok(())
 }
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let journal = journal::Journal::open(&app.path().app_data_dir()?.join("journal.db"))?;
-            app.manage(journal);
+            let journal = Arc::new(journal::Journal::open(&app.path().app_data_dir()?.join("journal.db"))?);
+            journal.end_stale_lessons(now_ms(), STALE_LESSON_MS)?;
+            let room = room::Room::new(Some(app.handle().clone()));
+            app.manage(journal.clone());
+            app.manage(room.clone());
 
             let listener = server::bind()?;
             let port = listener.local_addr()?.port();
             app.manage(ServerState { port });
-            server::spawn(listener, app.handle().clone());
+            server::spawn(listener, server::ServerCtx { app: Some(app.handle().clone()), journal, room });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -158,7 +212,11 @@ pub fn run() {
             students_list,
             students_add,
             student_rename,
-            student_delete
+            student_delete,
+            lesson_start,
+            lesson_end,
+            lesson_view,
+            participant_remove
         ])
         .run(tauri::generate_context!())
         .expect("ошибка запуска Тестора");

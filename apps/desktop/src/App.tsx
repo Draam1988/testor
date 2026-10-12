@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { TestDoc } from "@testor/shared";
 import { TopNav, type Section } from "./components/TopNav";
+import { lessonView } from "./api";
 import { newTest } from "./model";
 import { Classes } from "./screens/Classes";
 import { Connect } from "./screens/Connect";
 import { Editor } from "./screens/Editor";
 import { Home } from "./screens/Home";
+import { Lesson } from "./screens/Lesson";
 
 interface EditorState {
   doc: TestDoc;
@@ -18,6 +20,13 @@ export function App() {
   // Редактор теста открывается поверх разделов, на весь экран.
   const [editor, setEditor] = useState<EditorState | null>(null);
 
+  // Если урок уже идёт (программу перезапустили посреди урока) — сразу открываем его.
+  useEffect(() => {
+    lessonView()
+      .then((v) => v && setSection("lesson"))
+      .catch(() => {});
+  }, []);
+
   if (editor) {
     return (
       <Editor key={editor.key} initialDoc={editor.doc} initialPath={editor.path} onClose={() => setEditor(null)} />
@@ -28,6 +37,7 @@ export function App() {
     <div className="shell">
       <TopNav current={section} onChange={setSection} />
       <div className="shell-body">
+        {section === "lesson" && <Lesson onGoToClasses={() => setSection("classes")} />}
         {section === "tests" && (
           <Home
             onNew={() => setEditor({ doc: newTest(), path: null, key: Date.now() })}

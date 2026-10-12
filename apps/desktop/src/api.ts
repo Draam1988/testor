@@ -2,6 +2,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AddStudentsResult,
+  Lesson,
+  LessonMode,
+  LessonView,
   RecentTest,
   SchoolClass,
   ServerInfo,
@@ -29,3 +32,10 @@ export const studentsAdd = (classId: string, names: string[]) =>
   invoke<AddStudentsResult>("students_add", { classId, names });
 export const studentRename = (id: string, name: string) => invoke<void>("student_rename", { id, name });
 export const studentDelete = (id: string) => invoke<void>("student_delete", { id });
+
+// Урок
+export const lessonStart = (mode: LessonMode, classId: string | null) =>
+  invoke<Lesson>("lesson_start", { mode, classId });
+export const lessonEnd = () => invoke<void>("lesson_end");
+export const lessonView = () => invoke<LessonView | null>("lesson_view");
+export const participantRemove = (participantId: string) => invoke<void>("participant_remove", { participantId });

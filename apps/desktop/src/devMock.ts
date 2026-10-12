@@ -7,6 +7,8 @@ let recent: RecentTest[] = [];
 let callbackId = 0;
 const classes: (SchoolClass & { archived?: boolean })[] = [];
 const students: (Student & { archived?: boolean })[] = [];
+let lesson: any = null;
+const participants: { id: string; studentId: string | null; name: string; presence: string }[] = [];
 const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
 
@@ -76,6 +78,43 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   student_delete: ({ id }) => {
     students.find((s) => s.id === id)!.archived = true;
+  },
+  lesson_view: () => {
+    if (!lesson) return null;
+    let entries;
+    if (lesson.mode === "named") {
+      entries = students
+        .filter((s) => s.classId === lesson.classId && !s.archived)
+        .sort((a, b) => key(a.name).localeCompare(key(b.name)))
+        .map((s) => {
+          const p = participants.find((p) => p.studentId === s.id);
+          return { studentId: s.id, participantId: p?.id ?? null, name: s.name, presence: p?.presence ?? "absent" };
+        });
+    } else {
+      entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence }));
+    }
+    return { lesson, entries };
+  },
+  lesson_start: ({ mode, classId }) => {
+    const c = classes.find((c) => c.id === classId);
+    lesson = { id: crypto.randomUUID(), mode, classId: mode === "named" ? classId : null, className: mode === "named" ? c?.name : null, startedAt: Date.now() };
+    participants.length = 0;
+    // имитация: часть класса подключилась
+    if (mode === "named") {
+      students.filter((s) => s.classId === classId).slice(0, 2).forEach((s, i) =>
+        participants.push({ id: crypto.randomUUID(), studentId: s.id, name: s.name, presence: i ? "offline" : "online" }),
+      );
+    } else {
+      participants.push({ id: crypto.randomUUID(), studentId: null, name: "Сидоров Олег", presence: "online" });
+    }
+    return lesson;
+  },
+  lesson_end: () => {
+    lesson = null;
+  },
+  participant_remove: ({ participantId }) => {
+    const i = participants.findIndex((p) => p.id === participantId);
+    if (i >= 0) participants.splice(i, 1);
   },
   "plugin:dialog|save": ({ options }) => options?.defaultPath ?? "/tmp/test.test",
   "plugin:dialog|open": () => recent[0]?.path ?? null,
