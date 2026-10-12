@@ -29,16 +29,18 @@ export function Check({
   checked,
   onChange,
   inline,
+  disabled,
   children,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   inline?: boolean;
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
-    <label className={inline ? "check inline" : "check"}>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className={inline ? "check inline" : "check"} style={disabled ? { opacity: 0.45, cursor: "not-allowed" } : undefined}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className="box">
         <Icon name="check" size={12} stroke={2.2} />
       </span>

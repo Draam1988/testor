@@ -114,7 +114,19 @@ pub fn run() {
                             allow_download: !q.contains_key("nodl"),
                             ..Default::default()
                         };
-                        let res = j.start_work(&l.id, &demo_test(), None, &settings, now_ms());
+                        // for=Иванов,Петрова — выдать только им (по началу имени).
+                        let assignees: Option<Vec<String>> = q.get("for").map(|names| {
+                            let ps = j.participants(&l.id).unwrap_or_default();
+                            names
+                                .split(',')
+                                .filter_map(|n| ps.iter().find(|p| p.name.starts_with(n.trim())).map(|p| p.id.clone()))
+                                .collect()
+                        });
+                        let mut doc = demo_test();
+                        if let Some(t) = q.get("title") {
+                            doc.title = t.clone();
+                        }
+                        let res = j.start_work(&l.id, &doc, None, &settings, assignees.as_deref(), now_ms());
                         r.broadcast(RoomEvent::WorkStarted);
                         format!("{:?}", res.map(|w| w.id))
                     }
@@ -125,7 +137,7 @@ pub fn run() {
                 get({
                     let (j, r) = (j.clone(), r.clone());
                     move || async move {
-                        if let Ok(Some(w)) = j.active_work() {
+                        for w in j.active_works().unwrap_or_default() {
                             let _ = j.end_work(&w.id, now_ms());
                         }
                         r.broadcast(RoomEvent::WorkEnded);
@@ -139,9 +151,9 @@ pub fn run() {
                     let (j, r) = (j.clone(), r.clone());
                     move |Query(q): Query<HashMap<String, String>>| async move {
                         let min = q.get("min").and_then(|m| m.parse().ok()).unwrap_or(1);
-                        let res = j.active_work().ok().flatten().map(|w| j.extend_work(&w.id, min));
+                        let res: Vec<_> = j.active_works().unwrap_or_default().iter().map(|w| j.extend_work(&w.id, min)).collect();
                         r.broadcast(RoomEvent::TimeChanged);
-                        format!("{:?}", res.map(|r| r.map(|w| w.deadline_at)))
+                        format!("{:?}", res.into_iter().map(|r| r.map(|w| w.deadline_at)).collect::<Vec<_>>())
                     }
                 }),
             )
@@ -150,10 +162,8 @@ pub fn run() {
                 get({
                     let (j, r) = (j.clone(), r.clone());
                     move || async move {
-                        let w = j.active_work().ok().flatten().or_else(|| {
-                            j.active_lesson().ok().flatten().and_then(|l| j.last_work(&l.id).ok().flatten())
-                        });
-                        if let Some(w) = w {
+                        let l = j.active_lesson().ok().flatten();
+                        for w in l.and_then(|l| j.current_batch(&l.id).ok()).unwrap_or_default() {
                             let _ = j.release_results(&w.id, now_ms());
                         }
                         r.broadcast(RoomEvent::ResultsReleased);

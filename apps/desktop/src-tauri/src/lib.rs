@@ -172,8 +172,8 @@ fn lesson_start(
 #[tauri::command]
 fn lesson_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> AppResult<()> {
     if let Some(lesson) = j.active_lesson()? {
-        // Идущая работа закрывается и проверяется по сохранённым ответам.
-        if let Some(work) = j.active_work()? {
+        // Идущие работы закрываются и проверяются по сохранённым ответам.
+        for work in j.active_works()? {
             j.end_work(&work.id, now_ms())?;
         }
         j.end_lesson(&lesson.id, now_ms())?;
@@ -199,6 +199,7 @@ fn work_start(
     doc: test_file::TestDoc,
     source_path: Option<String>,
     settings: works::WorkSettings,
+    assignees: Option<Vec<String>>,
     new_lesson: Option<NewLesson>,
 ) -> AppResult<works::Work> {
     works::validate_test(&doc)?;
@@ -211,24 +212,26 @@ fn work_start(
         }
         (None, None) => return Err(AppError::new("Урок не идёт — начните урок")),
     };
-    let work = j.start_work(&lesson.id, &doc, source_path.as_deref(), &settings, now_ms())?;
+    let work = j.start_work(&lesson.id, &doc, source_path.as_deref(), &settings, assignees.as_deref(), now_ms())?;
     room.broadcast(room::RoomEvent::WorkStarted);
     Ok(work)
 }
 
 #[tauri::command]
-fn work_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> AppResult<()> {
-    if let Some(work) = j.active_work()? {
-        j.end_work(&work.id, now_ms())?;
-        room.broadcast(room::RoomEvent::WorkEnded);
-    }
+fn work_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>, work_id: String) -> AppResult<()> {
+    j.end_work(&work_id, now_ms())?;
+    room.broadcast(room::RoomEvent::WorkEnded);
     Ok(())
 }
 
 #[tauri::command]
-fn work_extend(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>, minutes: u32) -> AppResult<()> {
-    let work = j.active_work()?.ok_or_else(|| AppError::new("Работа не идёт"))?;
-    j.extend_work(&work.id, minutes)?;
+fn work_extend(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+    work_id: String,
+    minutes: u32,
+) -> AppResult<()> {
+    j.extend_work(&work_id, minutes)?;
     room.broadcast(room::RoomEvent::TimeChanged);
     Ok(())
 }

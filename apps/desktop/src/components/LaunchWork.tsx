@@ -6,6 +6,7 @@ import {
   type LessonMode,
   type LessonView,
   type ResultsPolicy,
+  type RosterEntry,
   type SchoolClass,
   type TestDoc,
   type WorkSettings,
@@ -60,6 +61,9 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   const [useCurrent, setUseCurrent] = useState(true);
   const [mode, setMode] = useState<LessonMode>("open");
   const [classId, setClassId] = useState("");
+  // Кому выдать в текущем уроке: всем (остальным) или отмеченным ученикам.
+  const [toAll, setToAll] = useState(true);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -102,7 +106,18 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
 
   const problems = doc ? doc.questions.map((q, i) => [i + 1, questionIssues(q)] as const).filter(([, x]) => x.length) : [];
   const newLessonNeeded = lesson === null || !useCurrent;
-  const workRunning = !!lesson?.work && lesson.work.endedAt === null;
+  const running = lesson?.works.filter((w) => w.endedAt === null) ?? [];
+  // Работа «для всех» уже идёт — новую можно выдать только отмеченным.
+  const allRunning = running.find((w) => w.assignees === null);
+  const forAll = toAll && !allRunning;
+  /** Чем занят ученик: работа, выданная ему явно, или начатая работа «для всех». */
+  const busyWith = (e: RosterEntry) => {
+    const w = running.find((w) => w.id === e.workId);
+    return w && (w.assignees !== null || e.progress) ? w : undefined;
+  };
+  const pickable = (lesson?.entries ?? []).filter((e) => !busyWith(e));
+  const keyOf = (e: RosterEntry) => e.studentId ?? e.participantId ?? "";
+  const assignees = newLessonNeeded || forAll ? null : pickable.map(keyOf).filter((k) => picked.has(k));
   const g = settings.gradeScale;
   const scaleValid = g.three >= 0 && g.three < g.four && g.four < g.five && g.five <= 100;
 
@@ -113,7 +128,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
     setError(null);
     try {
       if (lesson && !useCurrent) await lessonEnd();
-      await workStart(doc, path, finalSettings, newLessonNeeded ? { mode, classId: mode === "named" ? classId : null } : null);
+      await workStart(doc, path, finalSettings, assignees, newLessonNeeded ? { mode, classId: mode === "named" ? classId : null } : null);
       try {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(finalSettings));
       } catch {
@@ -134,7 +149,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
     !!doc &&
     problems.length === 0 &&
     !busy &&
-    !(!newLessonNeeded && workRunning) &&
+    !(assignees !== null && assignees.length === 0) &&
     !(newLessonNeeded && mode === "named" && !classId);
 
   const steps = (
@@ -193,9 +208,9 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                         <Radio checked={useCurrent} onChange={() => setUseCurrent(true)}>
                           В текущем уроке{lesson.lesson.className ? ` · ${lesson.lesson.className}` : ""}, подключено{" "}
                           {lesson.entries.filter((e) => e.participantId).length}
-                          {workRunning && (
+                          {running.length > 0 && (
                             <span className="hint" style={{ display: "block" }}>
-                              Сейчас идёт работа «{lesson.work!.title}» — сначала завершите её.
+                              Уже идёт: {running.map((w) => `«${w.title}»`).join(", ")}
                             </span>
                           )}
                         </Radio>
@@ -228,6 +243,73 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       </div>
                     )}
                   </div>
+
+                  {!newLessonNeeded && lesson && (
+                    <div className="launch-group">
+                      <div className="kicker">Кому</div>
+                      <Radio checked={forAll} disabled={!!allRunning} onChange={() => setToAll(true)}>
+                        {running.length ? "Всем остальным" : "Всем"}
+                        <span className="hint" style={{ display: "block" }}>
+                          {allRunning
+                            ? `Для всех уже идёт «${allRunning.title}»`
+                            : running.length
+                              ? "Кому не выдана идущая работа — и тем, кто подключится позже"
+                              : "И тем, кто подключится позже"}
+                        </span>
+                      </Radio>
+                      <Radio checked={!forAll} onChange={() => setToAll(false)}>
+                        Отмеченным ученикам <span className="hint">— например, второй вариант</span>
+                      </Radio>
+                      {!forAll &&
+                        (lesson.entries.length === 0 ? (
+                          <p className="hint launch-sub">Пока никто не подключился.</p>
+                        ) : (
+                          <div className="pick-list launch-sub">
+                            {lesson.entries.map((e) => {
+                              const busy = busyWith(e);
+                              const k = keyOf(e);
+                              return (
+                                <Check
+                                  key={k}
+                                  disabled={!!busy}
+                                  checked={!busy && picked.has(k)}
+                                  onChange={(v) => {
+                                    const next = new Set(picked);
+                                    if (v) next.add(k);
+                                    else next.delete(k);
+                                    setPicked(next);
+                                  }}
+                                >
+                                  {e.name}
+                                  {busy ? (
+                                    <span className="hint"> · пишет «{busy.title}»</span>
+                                  ) : (
+                                    e.presence === "absent" && <span className="hint"> · не подключился</span>
+                                  )}
+                                </Check>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      {!forAll && (
+                        <div className="hint" style={{ marginLeft: 26 }}>
+                          Отмечено: {assignees?.length ?? 0}
+                          {pickable.length > 0 && (
+                            <>
+                              {" · "}
+                              <button className="link" onClick={() => setPicked(new Set(pickable.map(keyOf)))}>
+                                отметить всех свободных
+                              </button>
+                              {" · "}
+                              <button className="link" onClick={() => setPicked(new Set())}>
+                                снять
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="launch-group">
                     <div className="kicker">Параметры</div>

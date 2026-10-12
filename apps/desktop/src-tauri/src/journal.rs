@@ -81,12 +81,14 @@ CREATE TABLE answers (
 ALTER TABLE works ADD COLUMN results_released_at INTEGER;
 ", "
 ALTER TABLE lessons ADD COLUMN join_code TEXT NOT NULL DEFAULT '';
+", "
+ALTER TABLE works ADD COLUMN assignees TEXT;
 "];
 
 pub struct Journal {
     conn: Mutex<Connection>,
-    /// Разобранная копия теста последней запрошенной работы: её читают на каждый ответ.
-    pub(crate) work_doc_cache: Mutex<Option<(String, std::sync::Arc<crate::test_file::TestDoc>)>>,
+    /// Разобранные копии тестов недавних работ: их читают на каждый ответ.
+    pub(crate) work_doc_cache: Mutex<std::collections::HashMap<String, std::sync::Arc<crate::test_file::TestDoc>>>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -145,7 +147,7 @@ impl Journal {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&conn)?;
-        Ok(Self { conn: Mutex::new(conn), work_doc_cache: Mutex::new(None) })
+        Ok(Self { conn: Mutex::new(conn), work_doc_cache: Mutex::default() })
     }
 
     pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {

@@ -5,6 +5,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
+use crate::lessons::Participant;
 use crate::test_file::{Question, TestDoc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -112,6 +113,33 @@ pub struct Work {
     pub ended_at: Option<u64>,
     /// Учитель открыл результаты (для политики «по кнопке»).
     pub results_released_at: Option<u64>,
+    /// Кому выдана: id учеников класса или участников урока. None — всем, кто не пишет
+    /// в это же время другую работу.
+    pub assignees: Option<Vec<String>>,
+}
+
+impl Work {
+    /// Работы шли одновременно (хотя бы какое-то время).
+    fn overlaps(&self, other: &Work) -> bool {
+        let ends = |w: &Work| w.ended_at.unwrap_or(u64::MAX);
+        self.started_at < ends(other) && other.started_at < ends(self)
+    }
+
+    /// Работа выдана ученику явно (в списке адресатов).
+    pub fn lists(&self, p: &Participant) -> bool {
+        self.assignees
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|k| *k == p.id || Some(k) == p.student_id.as_ref()))
+    }
+
+    /// Работа выдана ученику: явно или как «всем остальным» — если в то же время
+    /// ему не выдана другая работа.
+    pub fn covers(&self, p: &Participant, lesson_works: &[Work]) -> bool {
+        match self.assignees {
+            Some(_) => self.lists(p),
+            None => !lesson_works.iter().any(|o| o.id != self.id && o.lists(p) && o.overlaps(self)),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -171,7 +199,7 @@ pub struct AttemptProgress {
 }
 
 const WORK_COLUMNS: &str = "id, lesson_id, title, settings, question_count, max_score, started_at, deadline_at, \
-     ended_at, results_released_at";
+     ended_at, results_released_at, assignees";
 
 fn work_from_row(r: &Row) -> rusqlite::Result<Work> {
     let settings: String = r.get(3)?;
@@ -186,6 +214,7 @@ fn work_from_row(r: &Row) -> rusqlite::Result<Work> {
         deadline_at: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
         ended_at: r.get::<_, Option<i64>>(8)?.map(|v| v as u64),
         results_released_at: r.get::<_, Option<i64>>(9)?.map(|v| v as u64),
+        assignees: r.get::<_, Option<String>>(10)?.and_then(|s| serde_json::from_str(&s).ok()),
     })
 }
 
@@ -268,14 +297,43 @@ impl Journal {
         doc: &TestDoc,
         source_path: Option<&str>,
         settings: &WorkSettings,
+        assignees: Option<&[String]>,
         now: u64,
     ) -> AppResult<Work> {
         let lesson_active = self.active_lesson()?.is_some_and(|l| l.id == lesson_id);
         if !lesson_active {
             return Err(AppError::new("Урок не идёт — начните урок"));
         }
-        if self.active_work()?.is_some() {
-            return Err(AppError::new("В уроке уже идёт работа — сначала завершите её"));
+        let running = self.running_works(lesson_id)?;
+        match assignees {
+            None => {
+                if running.iter().any(|w| w.assignees.is_none()) {
+                    return Err(AppError::new(
+                        "Работа для всех уже идёт — новую можно выдать только отмеченным ученикам",
+                    ));
+                }
+            }
+            Some([]) => return Err(AppError::new("Отметьте учеников, которым выдать работу")),
+            Some(list) => {
+                // Ученик пишет одну работу за раз: занят, если работа выдана ему явно
+                // или он уже начал работу «для всех».
+                let participants = self.participants(lesson_id)?;
+                let key_of = |k: &String| participants.iter().find(|p| p.id == *k || p.student_id.as_ref() == Some(k));
+                for k in list {
+                    let p = key_of(k);
+                    for w in &running {
+                        let busy = match (&w.assignees, p) {
+                            (Some(l), _) => l.contains(k) || p.is_some_and(|p| w.lists(p)),
+                            (None, Some(p)) => self.attempt(&w.id, &p.id)?.is_some(),
+                            (None, None) => false,
+                        };
+                        if busy {
+                            let name = p.map(|p| p.name.clone()).or(self.student_name(k)?).unwrap_or_default();
+                            return Err(AppError::new(format!("{name} уже пишет «{}»", w.title)));
+                        }
+                    }
+                }
+            }
         }
         validate_test(doc)?;
         if settings.timer_minutes == Some(0) {
@@ -288,8 +346,8 @@ impl Journal {
         let deadline = settings.timer_minutes.map(|m| now + u64::from(m) * 60_000);
         self.conn().execute(
             "INSERT INTO works (id, lesson_id, title, source_path, test_snapshot, settings,
-                                question_count, max_score, started_at, deadline_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                                question_count, max_score, started_at, deadline_at, assignees)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id,
                 lesson_id,
@@ -301,6 +359,7 @@ impl Journal {
                 max_score,
                 now as i64,
                 deadline.map(|d| d as i64),
+                assignees.map(serde_json::to_string).transpose()?,
             ],
         )?;
         self.work(&id)?.ok_or_else(|| AppError::new("Не удалось запустить работу"))
@@ -313,30 +372,65 @@ impl Journal {
             .optional()?)
     }
 
-    /// Идущая работа в идущем уроке.
-    pub fn active_work(&self) -> AppResult<Option<Work>> {
-        let Some(lesson) = self.active_lesson()? else { return Ok(None) };
+    fn student_name(&self, student_id: &str) -> AppResult<Option<String>> {
         Ok(self
             .conn()
-            .query_row(
-                &format!(
-                    "SELECT {WORK_COLUMNS} FROM works WHERE lesson_id = ?1 AND ended_at IS NULL
-                     ORDER BY started_at DESC LIMIT 1"
-                ),
-                params![lesson.id],
-                work_from_row,
-            )
+            .query_row("SELECT name FROM students WHERE id = ?1", params![student_id], |r| r.get(0))
             .optional()?)
+    }
+
+    /// Идущие работы урока (по порядку запуска).
+    pub fn running_works(&self, lesson_id: &str) -> AppResult<Vec<Work>> {
+        Ok(self.lesson_works(lesson_id)?.into_iter().filter(|w| w.ended_at.is_none()).collect())
+    }
+
+    /// Идущие работы идущего урока.
+    pub fn active_works(&self) -> AppResult<Vec<Work>> {
+        match self.active_lesson()? {
+            Some(lesson) => self.running_works(&lesson.id),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Работа ученика: идущая, выданная ему (начатая — в первую очередь), иначе последняя,
+    /// которую он писал. Второе значение — работа идёт.
+    pub fn work_for(&self, p: &Participant) -> AppResult<Option<(Work, bool)>> {
+        let works = self.lesson_works(&p.lesson_id)?;
+        let attempts: HashMap<String, AttemptStatus> = self
+            .conn()
+            .prepare("SELECT work_id, status FROM attempts WHERE participant_id = ?1")?
+            .query_map(params![p.id], |r| Ok((r.get::<_, String>(0)?, AttemptStatus::parse(&r.get::<_, String>(1)?))))?
+            .collect::<Result<_, _>>()?;
+        let running = || works.iter().filter(|w| w.ended_at.is_none());
+        let pick = running()
+            .find(|w| attempts.get(&w.id) == Some(&AttemptStatus::InProgress))
+            .or_else(|| running().find(|w| w.lists(p)))
+            .or_else(|| running().find(|w| w.covers(p, &works)))
+            .or_else(|| works.iter().rev().find(|w| attempts.contains_key(&w.id)));
+        Ok(pick.map(|w| (w.clone(), w.ended_at.is_none())))
+    }
+
+    /// Работы, которые сейчас на пульте: последняя «пачка» шедших одновременно
+    /// (новая пачка начинается работой, запущенной, когда все прежние уже закончились).
+    pub fn current_batch(&self, lesson_id: &str) -> AppResult<Vec<Work>> {
+        let works = self.lesson_works(lesson_id)?;
+        let mut start = 0;
+        let mut ends = 0u64;
+        for (i, w) in works.iter().enumerate() {
+            if i > 0 && w.started_at >= ends {
+                start = i;
+            }
+            ends = ends.max(w.ended_at.unwrap_or(u64::MAX));
+        }
+        Ok(works.into_iter().skip(start).collect())
     }
 
     /// Копия теста, с которой запущена работа (с правильными ответами). Кэшируется:
     /// копия неизменна, а читают её на каждый ответ каждого ученика.
     pub fn work_doc(&self, work_id: &str) -> AppResult<Arc<TestDoc>> {
         let mut cache = self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((id, doc)) = cache.as_ref() {
-            if id == work_id {
-                return Ok(doc.clone());
-            }
+        if let Some(doc) = cache.get(work_id) {
+            return Ok(doc.clone());
         }
         let json: String = self.conn().query_row(
             "SELECT test_snapshot FROM works WHERE id = ?1",
@@ -344,7 +438,10 @@ impl Journal {
             |r| r.get(0),
         )?;
         let doc = Arc::new(serde_json::from_str::<TestDoc>(&json)?);
-        *cache = Some((work_id.to_string(), doc.clone()));
+        if cache.len() >= 8 {
+            cache.clear();
+        }
+        cache.insert(work_id.to_string(), doc.clone());
         Ok(doc)
     }
 
@@ -382,15 +479,16 @@ impl Journal {
         self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))
     }
 
-    /// Закрывает работу, если её время вышло. Возвращает id закрытой работы.
-    pub fn close_expired_work(&self, now: u64) -> AppResult<Option<String>> {
-        match self.active_work()? {
-            Some(w) if w.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) => {
+    /// Закрывает работы, у которых вышло время. Возвращает id закрытых.
+    pub fn close_expired_works(&self, now: u64) -> AppResult<Vec<String>> {
+        let mut closed = Vec::new();
+        for w in self.active_works()? {
+            if w.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) {
                 self.end_work(&w.id, now)?;
-                Ok(Some(w.id))
+                closed.push(w.id);
             }
-            _ => Ok(None),
         }
+        Ok(closed)
     }
 
     pub fn attempt(&self, work_id: &str, participant_id: &str) -> AppResult<Option<Attempt>> {
@@ -585,18 +683,6 @@ impl Journal {
         let list = stmt.query_map(params![lesson_id], work_from_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(list)
     }
-
-    /// Последняя работа урока (идущая или уже завершённая) — для пульта.
-    pub fn last_work(&self, lesson_id: &str) -> AppResult<Option<Work>> {
-        Ok(self
-            .conn()
-            .query_row(
-                &format!("SELECT {WORK_COLUMNS} FROM works WHERE lesson_id = ?1 ORDER BY started_at DESC LIMIT 1"),
-                params![lesson_id],
-                work_from_row,
-            )
-            .optional()?)
-    }
 }
 
 #[cfg(test)]
@@ -649,7 +735,7 @@ pub(crate) mod tests {
             .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
             .unwrap()
             .participant;
-        let w = j.start_work(&l.id, &sample_doc(), None, &settings, 10_000).unwrap();
+        let w = j.start_work(&l.id, &sample_doc(), None, &settings, None, 10_000).unwrap();
         (j, w, p.id)
     }
 
@@ -708,13 +794,13 @@ pub(crate) mod tests {
         assert_eq!(w.max_score, 3.0);
         assert_eq!(w.question_count, 2);
         assert_eq!(w.deadline_at, Some(10_000 + 15 * 60_000));
-        assert_eq!(j.active_work().unwrap().unwrap().id, w.id);
-        // Вторая работа, пока идёт первая, — нельзя.
-        assert!(j.start_work(&w.lesson_id, &sample_doc(), None, &WorkSettings::default(), 11_000).is_err());
+        assert_eq!(j.active_works().unwrap()[0].id, w.id);
+        // Вторая работа «для всех», пока идёт первая, — нельзя.
+        assert!(j.start_work(&w.lesson_id, &sample_doc(), None, &WorkSettings::default(), None, 11_000).is_err());
         // После завершения — можно.
         j.end_work(&w.id, 12_000).unwrap();
-        assert!(j.active_work().unwrap().is_none());
-        assert!(j.start_work(&w.lesson_id, &sample_doc(), None, &WorkSettings::default(), 13_000).is_ok());
+        assert!(j.active_works().unwrap().is_empty());
+        assert!(j.start_work(&w.lesson_id, &sample_doc(), None, &WorkSettings::default(), None, 13_000).is_ok());
     }
 
     #[test]
@@ -779,8 +865,8 @@ pub(crate) mod tests {
         j.save_answer(&w, &a, "q2", &ids(&["e"]), deadline + 1_000).unwrap();
         assert!(j.save_answer(&w, &a, "q2", &ids(&["d", "f"]), deadline + DEADLINE_GRACE_MS + 1).is_err());
 
-        assert_eq!(j.close_expired_work(deadline).unwrap(), None);
-        assert_eq!(j.close_expired_work(deadline + DEADLINE_GRACE_MS + 1).unwrap(), Some(w.id.clone()));
+        assert!(j.close_expired_works(deadline).unwrap().is_empty());
+        assert_eq!(j.close_expired_works(deadline + DEADLINE_GRACE_MS + 1).unwrap(), std::slice::from_ref(&w.id));
         let a = j.attempt(&w.id, &pid).unwrap().unwrap();
         assert_eq!(a.status, AttemptStatus::Closed);
         assert_eq!(a.score, Some(1.0));
@@ -812,9 +898,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn parallel_works_for_groups() {
+        let j = Journal::in_memory().unwrap();
+        let c = j.create_class("6Б", 1).unwrap();
+        let s = j.add_students(&c.id, &["Аов А".into(), "Бов Б".into(), "Вов В".into()], 1).unwrap().added;
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1_000).unwrap();
+        let join = |sid: &str, t| {
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None, code: Some(l.join_code.clone()) }, t)
+                .unwrap()
+                .participant
+        };
+        let a = join(&s[0].id, 2_000);
+        let b = join(&s[1].id, 2_000);
+        let set = WorkSettings::default();
+        let start = |list: Option<&[String]>, t| j.start_work(&l.id, &sample_doc(), None, &set, list, t);
+        let work_of = |p: &Participant| j.work_for(p).unwrap().map(|(w, active)| (w.id, active));
+
+        // Вариант 1 — Аову (по участнику) и ещё не подключившемуся Вову (по ученику класса).
+        let w1 = start(Some(&[a.id.clone(), s[2].id.clone()]), 10_000).unwrap();
+        // Вариант 2 — всем остальным.
+        let w2 = start(None, 11_000).unwrap();
+        assert_eq!(work_of(&a), Some((w1.id.clone(), true)));
+        assert_eq!(work_of(&b), Some((w2.id.clone(), true)));
+        let v = join(&s[2].id, 12_000);
+        assert_eq!(work_of(&v), Some((w1.id.clone(), true)));
+
+        // Ещё одна работа «для всех», пустой список, занятые ученики — нельзя.
+        assert!(start(None, 13_000).is_err());
+        assert!(start(Some(&[]), 13_000).is_err());
+        assert!(start(Some(&[s[0].id.clone()]), 13_000).unwrap_err().to_string().contains("Аов А"));
+        j.open_attempt(&w2, &b.id, 13_000).unwrap();
+        assert!(start(Some(std::slice::from_ref(&b.id)), 14_000).is_err());
+
+        // Вариант 1 завершён: Аов видит свою (завершённую) работу, а не вариант 2.
+        let att = j.open_attempt(&w1, &a.id, 15_000).unwrap();
+        j.submit_attempt(&w1, &att, 16_000).unwrap();
+        j.end_work(&w1.id, 17_000).unwrap();
+        assert_eq!(work_of(&a), Some((w1.id.clone(), false)));
+        assert_eq!(work_of(&b), Some((w2.id.clone(), true)));
+        assert_eq!(j.current_batch(&l.id).unwrap().len(), 2);
+
+        // Когда всё закончилось, следующая работа начинает новую «пачку» на пульте.
+        j.end_work(&w2.id, 18_000).unwrap();
+        let w3 = start(None, 19_000).unwrap();
+        let batch: Vec<String> = j.current_batch(&l.id).unwrap().into_iter().map(|w| w.id).collect();
+        assert_eq!(batch, std::slice::from_ref(&w3.id));
+        assert_eq!(work_of(&a), Some((w3.id, true)));
+    }
+
+    #[test]
     fn ending_lesson_hides_work() {
         let (j, w, _) = setup(WorkSettings::default());
         j.end_lesson(&w.lesson_id, 20_000).unwrap();
-        assert!(j.active_work().unwrap().is_none());
+        assert!(j.active_works().unwrap().is_empty());
     }
 }

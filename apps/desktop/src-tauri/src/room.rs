@@ -141,7 +141,9 @@ pub struct RosterEntry {
     pub participant_id: Option<String>,
     pub name: String,
     pub presence: Presence,
-    /// Прогресс по текущей (или последней) работе урока.
+    /// Работа ученика среди работ на пульте: начатая или выданная ему.
+    pub work_id: Option<String>,
+    /// Прогресс по этой работе.
     pub progress: Option<AttemptProgress>,
 }
 
@@ -149,8 +151,8 @@ pub struct RosterEntry {
 #[serde(rename_all = "camelCase")]
 pub struct LessonView {
     pub lesson: Lesson,
-    /// Идущая работа или последняя завершённая в этом уроке.
-    pub work: Option<Work>,
+    /// Работы на пульте: идущие одновременно (или последние завершённые) — по порядку запуска.
+    pub works: Vec<Work>,
     pub entries: Vec<RosterEntry>,
 }
 
@@ -159,15 +161,24 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         return Ok(None);
     };
     let participants = journal.participants(&lesson.id)?;
-    let work = match journal.active_work()? {
-        Some(w) => Some(w),
-        None => journal.last_work(&lesson.id)?,
+    let works = journal.current_batch(&lesson.id)?;
+    let mut progress: Vec<(String, AttemptProgress)> = Vec::new();
+    for w in &works {
+        progress.extend(journal.work_progress(w)?.into_iter().map(|p| (w.id.clone(), p)));
+    }
+    // Работа каждого подписавшегося — та же, что видит его телефон, если она на пульте.
+    let mut work_of: HashMap<String, String> = HashMap::new();
+    for p in &participants {
+        if let Some((w, _)) = journal.work_for(p)? {
+            if works.iter().any(|x| x.id == w.id) {
+                work_of.insert(p.id.clone(), w.id);
+            }
+        }
+    }
+    let progress_of = |pid: &str| {
+        let wid = work_of.get(pid)?;
+        progress.iter().find(|(w, p)| w == wid && p.participant_id == pid).map(|(_, p)| p.clone())
     };
-    let progress = match &work {
-        Some(w) => journal.work_progress(w)?,
-        None => Vec::new(),
-    };
-    let progress_of = |pid: &str| progress.iter().find(|p| p.participant_id == pid).cloned();
     let presence = |p: &Participant| {
         if room.is_online(&p.id) {
             Presence::Online
@@ -180,6 +191,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         participant_id: Some(p.id.clone()),
         name: p.name.clone(),
         presence: presence(p),
+        work_id: work_of.get(&p.id).cloned(),
         progress: progress_of(&p.id),
     };
 
@@ -192,6 +204,11 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
                 .map(|s| match participants.iter().find(|p| p.student_id.as_deref() == Some(&s.id)) {
                     Some(p) => entry(p),
                     None => RosterEntry {
+                        // Не подключился, но работа может быть уже выдана ему по списку.
+                        work_id: works
+                            .iter()
+                            .find(|w| w.ended_at.is_none() && w.assignees.as_ref().is_some_and(|l| l.contains(&s.id)))
+                            .map(|w| w.id.clone()),
                         student_id: Some(s.id),
                         participant_id: None,
                         name: s.name,
@@ -211,7 +228,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         }
         _ => participants.iter().map(entry).collect(),
     };
-    Ok(Some(LessonView { lesson, work, entries }))
+    Ok(Some(LessonView { lesson, works, entries }))
 }
 
 // ── Что видит ученик ────────────────────────────────────────────────────
@@ -310,7 +327,7 @@ pub fn student_state(journal: &Journal, token: Option<&str>, code: Option<&str>,
         _ => None,
     };
     let work = match &me {
-        Some(p) => student_work(journal, &lesson.id, &p.id)?,
+        Some(p) => student_work(journal, p)?,
         None => None,
     };
     Ok(StudentState {
@@ -323,21 +340,12 @@ pub fn student_state(journal: &Journal, token: Option<&str>, code: Option<&str>,
     })
 }
 
-fn student_work(journal: &Journal, lesson_id: &str, participant_id: &str) -> AppResult<Option<StudentWork>> {
-    let (work, active) = match journal.active_work()? {
-        Some(w) => (w, true),
-        None => match journal.last_work(lesson_id)? {
-            Some(w) => (w, false),
-            None => return Ok(None),
-        },
-    };
-    let attempt = journal.attempt(&work.id, participant_id)?;
+fn student_work(journal: &Journal, p: &Participant) -> AppResult<Option<StudentWork>> {
+    // Завершённые работы, в которых ученик не участвовал, work_for не возвращает.
+    let Some((work, active)) = journal.work_for(p)? else { return Ok(None) };
+    let attempt = journal.attempt(&work.id, &p.id)?;
     let my_status = attempt.as_ref().map(|a| a.status);
     let results_available = attempt.as_ref().is_some_and(|a| crate::reports::results_available(&work, a));
-    // Завершённую работу, в которой ученик не участвовал, не показываем.
-    if !active && my_status.is_none() {
-        return Ok(None);
-    }
     Ok(Some(StudentWork {
         id: work.id,
         title: work.title,

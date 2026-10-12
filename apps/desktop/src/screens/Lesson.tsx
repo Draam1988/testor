@@ -18,7 +18,7 @@ import { Icon } from "../components/Icon";
 import { LaunchWork } from "../components/LaunchWork";
 import { ConnectBlock, ConnectLine } from "../components/QrPanel";
 import { QuestionStats } from "../components/QuestionStats";
-import { count, STUDENTS } from "../text";
+import { count, STUDENTS, STUDENTS_GEN } from "../text";
 
 /** Раздел «Урок»: начать урок, показать QR, видеть, кто подключился, вести работу. */
 export function Lesson({ onGoToClasses }: { onGoToClasses: () => void }) {
@@ -174,9 +174,13 @@ function ActiveLesson({
 }) {
   const [dialog, ask] = useDialog();
   const [launchOpen, setLaunchOpen] = useState(false);
-  const [detailOf, setDetailOf] = useState<string | null>(null);
-  const { lesson, entries, work } = view;
-  const workRunning = !!work && work.endedAt === null;
+  const [detailOf, setDetailOf] = useState<{ workId: string; participantId: string } | null>(null);
+  const [statsId, setStatsId] = useState<string | null>(null);
+  const { lesson, entries, works } = view;
+  const running = works.filter((w) => w.endedAt === null);
+  const workOf = (e: RosterEntry) => works.find((w) => w.id === e.workId);
+  // Сводка по вопросам — по одной работе; если их несколько, учитель выбирает.
+  const statsWork = works.find((w) => w.id === statsId) ?? running[0] ?? works[works.length - 1];
   const n = (p: Presence) => entries.filter((e) => e.presence === p).length;
   const started = new Date(lesson.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const qrKicker = `${lesson.className ? `Урок ${lesson.className}` : "Урок"} · подключайтесь`;
@@ -259,18 +263,22 @@ function ActiveLesson({
       {entries.length === 0 ? (
         <p className="empty-note">Пока никто не подключился. Покажите классу QR-код.</p>
       ) : (
-        <div className={work ? "roster compact" : "roster"}>
+        <div className={works.length ? "roster compact" : "roster"}>
           {entries.map((e) => {
+            const work = workOf(e);
             const clickable = !!work && !!e.progress;
             return (
               <div
                 key={e.participantId ?? e.studentId}
                 className={`roster-row ${e.presence}${clickable ? " clickable" : ""}`}
-                onClick={() => clickable && setDetailOf(e.participantId)}
+                onClick={() => clickable && e.participantId && setDetailOf({ workId: work.id, participantId: e.participantId })}
                 title={clickable ? "Открыть работу ученика" : undefined}
               >
                 <span className={`sdot ${e.presence === "absent" ? "" : e.presence}`} />
-                <span className="roster-name">{e.name}</span>
+                <span className="roster-name">
+                  {e.name}
+                  {works.length > 1 && work && <span className="roster-work"> · {work.title}</span>}
+                </span>
                 <span className="roster-status">
                   {work && e.progress ? <Progress work={work} entry={e} /> : PRESENCE_LABEL[e.presence]}
                   {e.participantId && (
@@ -304,11 +312,10 @@ function ActiveLesson({
           <h1 className="page-title">{lesson.className ?? "Открытый урок"}</h1>
         </div>
         <div className="page-actions">
-          {!workRunning && (
-            <button className="btn btn-primary btn-tall" onClick={() => setLaunchOpen(true)}>
-              <Icon name="play" size={14} /> {work ? "Запустить следующую работу…" : "Запустить работу…"}
-            </button>
-          )}
+          <button className={running.length ? "btn btn-secondary btn-tall" : "btn btn-primary btn-tall"} onClick={() => setLaunchOpen(true)}>
+            <Icon name="play" size={14} />{" "}
+            {running.length ? "Ещё работу…" : works.length ? "Запустить следующую работу…" : "Запустить работу…"}
+          </button>
           <button className="btn btn-secondary btn-tall danger" onClick={end}>
             Завершить урок
           </button>
@@ -316,17 +323,38 @@ function ActiveLesson({
       </div>
       {errorBox}
 
-      {work && <WorkBar work={work} entries={entries} onChanged={onChanged} onError={onError} ask={ask} />}
+      {works.map((w) => (
+        <WorkBar
+          key={w.id}
+          work={w}
+          entries={entries.filter((e) => e.workId === w.id)}
+          several={works.length > 1}
+          onChanged={onChanged}
+          onError={onError}
+          ask={ask}
+        />
+      ))}
 
-      {work ? (
+      {statsWork ? (
         <div className="lesson-cols even">
           {students}
           <div className="stats-col">
             <div className="section-head">
-              По вопросам <span className="aside">нажмите — варианты</span>
+              По вопросам
+              {works.length > 1 ? (
+                <select className="select stats-pick" value={statsWork.id} onChange={(e) => setStatsId(e.target.value)} title="Работа">
+                  {works.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="aside">нажмите — варианты</span>
+              )}
             </div>
-            {entries.some((e) => e.progress) ? (
-              <QuestionStats workId={work.id} version={String(rev)} />
+            {entries.some((e) => e.progress && e.workId === statsWork.id) ? (
+              <QuestionStats key={statsWork.id} workId={statsWork.id} version={String(rev)} />
             ) : (
               <p className="empty-note">Появится, когда ученики начнут отвечать.</p>
             )}
@@ -340,7 +368,7 @@ function ActiveLesson({
         </div>
       )}
 
-      {detailOf && work && <AttemptDetail workId={work.id} participantId={detailOf} onClose={() => setDetailOf(null)} />}
+      {detailOf && <AttemptDetail workId={detailOf.workId} participantId={detailOf.participantId} onClose={() => setDetailOf(null)} />}
       {launchOpen && (
         <LaunchWork
           onClose={() => setLaunchOpen(false)}
@@ -382,12 +410,16 @@ function Progress({ work, entry }: { work: Work; entry: RosterEntry }) {
 function WorkBar({
   work,
   entries,
+  several,
   onChanged,
   onError,
   ask,
 }: {
   work: Work;
+  /** Ученики этой работы. */
   entries: RosterEntry[];
+  /** На пульте несколько работ — подписать, кому эта. */
+  several: boolean;
   onChanged: () => void;
   onError: (e: string) => void;
   ask: ReturnType<typeof useDialog>[1];
@@ -402,7 +434,10 @@ function WorkBar({
     const left = startedN - finished;
     const ok = await ask({
       title: "Завершить работу?",
-      text: left > 0 ? `Ещё не сдали: ${left}. Им засчитаются ответы, которые они успели дать.` : "Работа закроется для всех учеников.",
+      text:
+        left > 0
+          ? `«${work.title}»: ещё не сдали ${left}. Им засчитаются ответы, которые они успели дать.`
+          : `«${work.title}» закроется для всех, кому выдана.`,
       buttons: [
         { id: "cancel", label: "Отмена" },
         { id: "end", label: "Завершить", kind: "danger" },
@@ -410,7 +445,7 @@ function WorkBar({
     });
     if (ok !== "end") return;
     try {
-      await workEnd();
+      await workEnd(work.id);
       onChanged();
     } catch (e) {
       onError(String(e));
@@ -440,7 +475,7 @@ function WorkBar({
 
   const extend = async (min: number) => {
     try {
-      await workExtend(min);
+      await workExtend(work.id, min);
       onChanged();
     } catch (e) {
       onError(String(e));
@@ -448,10 +483,11 @@ function WorkBar({
   };
 
   return (
-    <div className={running ? "workbar running" : "workbar"}>
+    <div className={`workbar${running ? " running" : ""}${several ? " compact" : ""}`}>
       <div className="workbar-title">
         <div className="kicker">
           <span className={running ? "sdot accent" : "sdot"} /> {running ? "Идёт работа" : "Работа завершена"}
+          {work.assignees ? ` · для ${count(work.assignees.length, STUDENTS_GEN)}` : several ? " · для остальных" : ""}
         </div>
         <span className="workbar-name">{work.title}</span>
       </div>

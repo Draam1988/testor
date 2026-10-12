@@ -17,3 +17,5 @@ export const count = (n: number, forms: [string, string, string]) =>
 export const QUESTIONS: [string, string, string] = ["вопрос", "вопроса", "вопросов"];
 export const POINTS: [string, string, string] = ["балл", "балла", "баллов"];
 export const STUDENTS: [string, string, string] = ["ученик", "ученика", "учеников"];
+/** После «для»: «для 1 ученика», «для 3 учеников». */
+export const STUDENTS_GEN: [string, string, string] = ["ученика", "учеников", "учеников"];

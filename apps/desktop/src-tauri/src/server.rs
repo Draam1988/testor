@@ -84,7 +84,7 @@ pub async fn deadline_watcher(journal: Arc<Journal>, room: Arc<Room>) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tick.tick().await;
-        if let Ok(Some(_)) = journal.close_expired_work(now_ms()) {
+        if journal.close_expired_works(now_ms()).is_ok_and(|closed| !closed.is_empty()) {
             room.broadcast(RoomEvent::WorkEnded);
         }
     }
@@ -204,17 +204,17 @@ async fn leave(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()
 
 // ── Работа: вопросы, ответы, сдача ────────────────────────────────────────
 
-/// Участник по токену и идущая работа — для запросов во время работы.
+/// Участник по токену и его идущая работа — для запросов во время работы.
 fn current_work(ctx: &ServerCtx, headers: &HeaderMap) -> Result<(Participant, Work), ApiError> {
     let participant = token(headers)
         .map(|t| ctx.journal.participant_by_token(t))
         .transpose()?
         .flatten()
         .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
-    let work = ctx
-        .journal
-        .active_work()?
-        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа уже завершена".into()))?;
+    let work = match ctx.journal.work_for(&participant)? {
+        Some((w, true)) => w,
+        _ => return Err(ApiError(StatusCode::CONFLICT, "Работа уже завершена".into())),
+    };
     Ok((participant, work))
 }
 
@@ -338,11 +338,10 @@ async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
         .transpose()?
         .flatten()
         .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
-    let work = match ctx.journal.active_work()? {
-        Some(w) => Some(w),
-        None => ctx.journal.last_work(&participant.lesson_id)?,
-    }
-    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Работы нет".into()))?;
+    let (work, _) = ctx
+        .journal
+        .work_for(&participant)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Работы нет".into()))?;
     let attempt = ctx
         .journal
         .attempt(&work.id, &participant.id)?
@@ -707,7 +706,7 @@ mod tests {
         doc.questions[0].image_id = Some("img".into());
         let work = s
             .journal
-            .start_work(&lesson.id, &doc, None, &WorkSettings { timer_minutes: Some(10), ..Default::default() }, now_ms())
+            .start_work(&lesson.id, &doc, None, &WorkSettings { timer_minutes: Some(10), ..Default::default() }, None, now_ms())
             .unwrap();
 
         let st = s.state(Some(&token)).await;
@@ -779,7 +778,7 @@ mod tests {
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
         let settings = WorkSettings { results: ResultsPolicy::Manual, ..Default::default() };
-        let work = s.journal.start_work(&lesson.id, &sample_doc(), None, &settings, now_ms()).unwrap();
+        let work = s.journal.start_work(&lesson.id, &sample_doc(), None, &settings, None, now_ms()).unwrap();
 
         s.post("/api/work/open", &token, serde_json::json!({})).await;
         s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "q1", "optionIds": ["a"] })).await;

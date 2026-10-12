@@ -136,15 +136,17 @@ export interface RosterEntry {
   participantId: string | null;
   name: string;
   presence: Presence;
-  /** Прогресс по текущей (или последней) работе урока. */
+  /** Работа ученика среди работ на пульте: начатая или выданная ему. */
+  workId: string | null;
+  /** Прогресс по этой работе. */
   progress: AttemptProgress | null;
 }
 
 /** Состояние урока для окна учителя (команда `lesson_view`). */
 export interface LessonView {
   lesson: Lesson;
-  /** Идущая работа или последняя завершённая в уроке. */
-  work: Work | null;
+  /** Работы на пульте: идущие одновременно (или последние завершённые) — по порядку запуска. */
+  works: Work[];
   entries: RosterEntry[];
 }
 
@@ -243,6 +245,8 @@ export interface Work {
   endedAt: number | null;
   /** Учитель открыл результаты (для политики «по кнопке»). */
   resultsReleasedAt: number | null;
+  /** Кому выдана: id учеников класса или участников урока; null — всем остальным. */
+  assignees: string[] | null;
 }
 
 /** in_progress — отвечает; submitted — сдал сам; closed — закрыта по таймеру или учителем. */

@@ -9,6 +9,7 @@ const classes: (SchoolClass & { archived?: boolean })[] = [];
 const students: (Student & { archived?: boolean })[] = [];
 let lesson: any = null;
 let work: any = null;
+let works: any[] = [];
 const participants: { id: string; studentId: string | null; name: string; presence: string }[] = [];
 const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
@@ -113,20 +114,24 @@ const handlers: Record<string, (args: any) => unknown> = {
       entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence }));
     }
     // имитация прогресса: первый сдал, второй отвечает
+    const workOf = (e: any) =>
+      works.find((w) => w.assignees?.includes(e.studentId ?? e.participantId)) ?? works.find((w) => !w.assignees);
     entries = entries.map((e: any, i: number) => ({
       ...e,
+      workId: workOf(e)?.id ?? null,
       progress:
-        work && e.participantId
+        workOf(e) && e.participantId
           ? i % 2 === 0
-            ? { participantId: e.participantId, status: "submitted", answered: work.questionCount, score: work.maxScore - 1, grade: 4 }
+            ? { participantId: e.participantId, status: "submitted", answered: workOf(e).questionCount, score: workOf(e).maxScore - 1, grade: 4 }
             : { participantId: e.participantId, status: "in_progress", answered: 1, score: null, grade: null }
           : null,
     }));
-    return { lesson, work, entries };
+    return { lesson, works, entries };
   },
-  work_start: ({ doc, settings, newLesson }) => {
+  work_start: ({ doc, settings, assignees, newLesson }) => {
     if (!lesson) handlers.lesson_start(newLesson);
-    if (work && !work.endedAt) throw "В уроке уже идёт работа — сначала завершите её";
+    if (!assignees && works.some((w) => !w.endedAt && !w.assignees)) throw "Работа для всех уже идёт";
+    if (works.every((w) => w.endedAt)) works = [];
     const now = Date.now();
     work = {
       id: crypto.randomUUID(),
@@ -139,8 +144,10 @@ const handlers: Record<string, (args: any) => unknown> = {
       deadlineAt: settings.timerMinutes ? now + settings.timerMinutes * 60_000 : null,
       endedAt: null,
       resultsReleasedAt: null,
+      assignees: assignees ?? null,
       doc,
     };
+    works.push(work);
     return work;
   },
   work_release_results: () => {
@@ -182,11 +189,13 @@ const handlers: Record<string, (args: any) => unknown> = {
       })),
     };
   },
-  work_end: () => {
-    if (work) work.endedAt = Date.now();
+  work_end: ({ workId }) => {
+    const w = works.find((w) => w.id === workId);
+    if (w) w.endedAt = Date.now();
   },
-  work_extend: ({ minutes }) => {
-    if (work?.deadlineAt) work.deadlineAt += minutes * 60_000;
+  work_extend: ({ workId, minutes }) => {
+    const w = works.find((w) => w.id === workId);
+    if (w?.deadlineAt) w.deadlineAt += minutes * 60_000;
   },
   lesson_start: ({ mode, classId }) => {
     const c = classes.find((c) => c.id === classId);
@@ -194,11 +203,12 @@ const handlers: Record<string, (args: any) => unknown> = {
     participants.length = 0;
     // имитация: часть класса подключилась
     if (mode === "named") {
-      students.filter((s) => s.classId === classId).slice(0, 2).forEach((s, i) =>
-        participants.push({ id: crypto.randomUUID(), studentId: s.id, name: s.name, presence: i ? "offline" : "online" }),
+      students.filter((s) => s.classId === classId).slice(0, 5).forEach((s, i) =>
+        participants.push({ id: crypto.randomUUID(), studentId: s.id, name: s.name, presence: i === 1 ? "offline" : "online" }),
       );
     } else {
-      participants.push({ id: crypto.randomUUID(), studentId: null, name: "Сидоров Олег", presence: "online" });
+      for (const name of ["Абрамов Илья", "Белова Дарья", "Сидоров Олег", "Фомина Ксения"])
+        participants.push({ id: crypto.randomUUID(), studentId: null, name, presence: "online" });
     }
     return lesson;
   },
@@ -208,6 +218,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   lesson_end: () => {
     lesson = null;
+    works = [];
     work = null;
   },
   participant_remove: ({ participantId }) => {

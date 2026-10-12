@@ -137,7 +137,7 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
 impl Journal {
     /// Удалить работу со всеми попытками и ответами. Идущую работу удалить нельзя.
     pub fn delete_work(&self, work_id: &str) -> AppResult<()> {
-        if self.active_work()?.is_some_and(|w| w.id == work_id) {
+        if self.work(work_id)?.is_some_and(|w| w.ended_at.is_none()) {
             return Err(AppError::new("Работа ещё идёт — сначала завершите её"));
         }
         let mut conn = self.conn();
@@ -150,7 +150,7 @@ impl Journal {
         tx.execute("DELETE FROM works WHERE id = ?1", [work_id])?;
         tx.commit()?;
         drop(conn);
-        *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         Ok(())
     }
 
@@ -172,7 +172,7 @@ impl Journal {
         tx.execute("DELETE FROM lessons WHERE id = ?1", [lesson_id])?;
         tx.commit()?;
         drop(conn);
-        *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         Ok(())
     }
 
@@ -364,7 +364,7 @@ mod tests {
         };
         let petrova = join(&st[0].id);
         let ivanov = join(&st[1].id);
-        let w = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), 10).unwrap();
+        let w = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 10).unwrap();
 
         let a = j.open_attempt(&w, &petrova, 11).unwrap();
         j.save_answer(&w, &a, "q1", &["a".into()], 12).unwrap();
@@ -417,14 +417,14 @@ mod tests {
             .join_lesson(&JoinRequest { lesson_id: old.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(old.join_code.clone()) }, 1_000)
             .unwrap()
             .participant;
-        let w = j.start_work(&old.id, &sample_doc(), None, &WorkSettings::default(), 1_100).unwrap();
+        let w = j.start_work(&old.id, &sample_doc(), None, &WorkSettings::default(), None, 1_100).unwrap();
         let a = j.open_attempt(&w, &p.id, 1_200).unwrap();
         j.save_answer(&w, &a, "q1", &["a".into()], 1_300).unwrap();
         j.end_work(&w.id, 1_400).unwrap();
         j.end_lesson(&old.id, 1_500).unwrap();
         // Новый, идущий урок с идущей работой.
         let cur = j.start_lesson(LessonMode::Open, None, 50_000).unwrap();
-        let running = j.start_work(&cur.id, &sample_doc(), None, &WorkSettings::default(), 50_100).unwrap();
+        let running = j.start_work(&cur.id, &sample_doc(), None, &WorkSettings::default(), None, 50_100).unwrap();
 
         assert!(j.delete_work(&running.id).is_err(), "идущую работу удалить нельзя");
         assert!(j.delete_lesson(&cur.id).is_err(), "идущий урок удалить нельзя");
@@ -435,7 +435,7 @@ mod tests {
         let rows: i64 = j.conn().query_row("SELECT COUNT(*) FROM answers", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 0);
         assert_eq!(j.clear_history(None).unwrap(), 0);
-        assert!(j.active_work().unwrap().is_some());
+        assert_eq!(j.active_works().unwrap().len(), 1);
     }
 
     #[test]

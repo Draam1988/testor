@@ -136,9 +136,9 @@ mod tests {
 
         let j = Journal::in_memory().unwrap();
         let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
-        let w = j.start_work(&l.id, &sample_doc(), Some(a.to_str().unwrap()), &WorkSettings::default(), 100).unwrap();
+        let w = j.start_work(&l.id, &sample_doc(), Some(a.to_str().unwrap()), &WorkSettings::default(), None, 100).unwrap();
         j.end_work(&w.id, 200).unwrap();
-        j.start_work(&l.id, &sample_doc(), Some(a.to_str().unwrap()), &WorkSettings::default(), 300).unwrap();
+        j.start_work(&l.id, &sample_doc(), Some(a.to_str().unwrap()), &WorkSettings::default(), None, 300).unwrap();
 
         let extra = vec![b.to_string_lossy().into_owned(), a.to_string_lossy().into_owned()];
         let items = list(&j, lib.path(), &extra).unwrap();
