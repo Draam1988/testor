@@ -1,0 +1,69 @@
+// Формулы внутри текста теста: «Найдите $\frac{1}{2}$». Литеральный доллар — «\$».
+
+export type MathSegment = { kind: "text"; value: string } | { kind: "math"; value: string };
+
+/** Есть ли в строке формула (быстрая проверка, чтобы не грузить библиотеку формул зря). */
+export const hasMath = (s: string) => splitMath(s).some((p) => p.kind === "math");
+
+export function splitMath(s: string): MathSegment[] {
+  const out: MathSegment[] = [];
+  let text = "";
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === "\\" && s[i + 1] === "$") {
+      text += "$";
+      i += 2;
+      continue;
+    }
+    if (c === "$") {
+      const end = findClosing(s, i + 1);
+      if (end >= 0) {
+        if (text) out.push({ kind: "text", value: text });
+        text = "";
+        const latex = s.slice(i + 1, end);
+        if (latex.trim()) out.push({ kind: "math", value: latex });
+        i = end + 1;
+        continue;
+      }
+    }
+    text += c;
+    i++;
+  }
+  if (text) out.push({ kind: "text", value: text });
+  return out;
+}
+
+/** Закрывающий «$» (не экранированный) или −1. */
+function findClosing(s: string, from: number): number {
+  for (let i = from; i < s.length; i++) {
+    if (s[i] === "\\") i++;
+    else if (s[i] === "$") return i;
+  }
+  return -1;
+}
+
+export const joinMath = (parts: MathSegment[]) =>
+  parts.map((p) => (p.kind === "math" ? `$${p.value}$` : p.value.replace(/\$/g, "\\$"))).join("");
+
+/** Текст без разметки — для списков, заголовков окон и подсказок: \frac{a}{b} → (a)/(b). */
+export function mathToPlain(s: string): string {
+  return splitMath(s)
+    .map((p) =>
+      p.kind === "text"
+        ? p.value
+        : p.value
+            .replace(/\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}/g, "($1)/($2)")
+            .replace(/\\sqrt\{([^{}]*)\}/g, "√($1)")
+            .replace(/\\(times|cdot)/g, "·")
+            .replace(/\\div/g, ":")
+            .replace(/\\(le|leq)/g, "≤")
+            .replace(/\\(ge|geq)/g, "≥")
+            .replace(/\\(ne|neq)/g, "≠")
+            .replace(/\\pi/g, "π")
+            .replace(/\\left|\\right|[{}]/g, "")
+            .replace(/\\,|\\ /g, " ")
+            .trim(),
+    )
+    .join("");
+}
