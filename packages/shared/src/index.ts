@@ -124,6 +124,8 @@ export interface Lesson {
   className: string | null;
   startedAt: number;
   endedAt: number | null;
+  /** Код урока в адресе: http://ip:port/КОД. Пустой — код не нужен. */
+  joinCode: string;
 }
 
 /** absent — не подключался; online — на связи; offline — подписан, но связь пропала. */
@@ -156,12 +158,16 @@ export interface StudentState {
   work: StudentWork | null;
   /** Время программы учителя — по нему сверяется таймер. */
   serverNow: number;
+  /** Урок идёт, но код в адресе устарел или его нет — отсканировать QR заново. */
+  needCode: boolean;
 }
 
 export interface JoinRequest {
   lessonId: string;
   studentId?: string;
   name?: string;
+  /** Код урока из адреса страницы. */
+  code?: string | null;
 }
 
 export interface JoinResponse {
@@ -182,6 +188,8 @@ export type RoomEvent =
 
 /** Заголовок с токеном телефона. */
 export const TOKEN_HEADER = "x-testor-token";
+/** Заголовок с кодом урока из адреса страницы. */
+export const CODE_HEADER = "x-testor-code";
 
 // ── Работа ────────────────────────────────────────────────────────────────
 

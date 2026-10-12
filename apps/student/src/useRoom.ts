@@ -2,7 +2,10 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { StudentState } from "@testor/shared";
 import { getState } from "./api";
-import { loadToken, saveToken } from "./token";
+import { loadCode, loadToken, saveToken } from "./token";
+
+/** Код урока из адреса страницы — один раз при загрузке. */
+export const lessonCode = loadCode();
 
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 5000;
@@ -29,7 +32,7 @@ export function useRoom() {
     const sentWith = tokenRef.current;
     const sentAt = Date.now();
     try {
-      const s = await getState(sentWith);
+      const s = await getState(sentWith, lessonCode);
       // Середина запроса — лучшая оценка момента, когда сервер прочитал часы.
       setClockOffset(s.serverNow - Math.round((sentAt + Date.now()) / 2));
       // Пока шёл запрос, ученик подписался или его сбросили — ответ устарел.

@@ -52,3 +52,19 @@ export function hasPendingAnswers(): boolean {
     return false;
   }
 }
+
+// Код урока из адреса: http://ip:port/K7QX2 (или ?k=K7QX2). Запоминается — после перезагрузки
+// страницы без кода в адресе (например, из истории браузера) он всё равно отправится.
+const CODE_KEY = "testor.code";
+
+export function loadCode(): string | null {
+  const fromPath = location.pathname.replace(/^\/+|\/+$/g, "");
+  const fromQuery = new URLSearchParams(location.search).get("k");
+  const fromUrl = /^[A-Za-z0-9]{4,8}$/.test(fromPath) ? fromPath : fromQuery;
+  try {
+    if (fromUrl) localStorage.setItem(CODE_KEY, fromUrl);
+    return fromUrl ?? localStorage.getItem(CODE_KEY);
+  } catch {
+    return fromUrl;
+  }
+}

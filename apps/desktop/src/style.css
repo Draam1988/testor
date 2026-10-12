@@ -572,3 +572,6 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .topnav .right .live-tag { margin-left: 0; }
 .jr-delete { margin-left: auto; opacity: 0; }
 .jr-lesson:hover .jr-delete { opacity: 1; }
+.address .code { color: var(--accent-700); }
+.connect-buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.connect-info .connect-buttons .btn { margin-top: 0; }

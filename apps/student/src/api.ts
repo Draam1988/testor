@@ -1,5 +1,6 @@
 // Запросы к программе учителя.
 import {
+  CODE_HEADER,
   TOKEN_HEADER,
   type AttemptReport,
   type JoinRequest,
@@ -10,9 +11,10 @@ import {
 
 export class ApiError extends Error {}
 
-async function request<T>(path: string, init: RequestInit = {}, token?: string | null): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, token?: string | null, code?: string | null): Promise<T> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token) headers[TOKEN_HEADER] = token;
+  if (code) headers[CODE_HEADER] = code;
   let res: Response;
   try {
     res = await fetch(path, { ...init, headers, cache: "no-store" });
@@ -24,7 +26,7 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string |
   return body as T;
 }
 
-export const getState = (token: string | null) => request<StudentState>("/api/state", {}, token);
+export const getState = (token: string | null, code: string | null) => request<StudentState>("/api/state", {}, token, code);
 export const join = (req: JoinRequest) =>
   request<JoinResponse>("/api/join", { method: "POST", body: JSON.stringify(req) });
 export const leave = (token: string) => request<null>("/api/leave", { method: "POST" }, token);

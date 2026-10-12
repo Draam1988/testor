@@ -4,6 +4,7 @@ import { formatScore, type LessonMode, type LessonView, type Presence, type Rost
 import {
   classesList,
   lessonEnd,
+  lessonNewCode,
   lessonStart,
   lessonView,
   participantRemove,
@@ -198,6 +199,24 @@ function ActiveLesson({
     }
   };
 
+  const newCode = async () => {
+    const ok = await ask({
+      title: "Создать новый QR-код?",
+      text: "Уже подключённые ученики останутся в уроке. Старый QR — например, сфотографированный или отправленный в чат — перестанет пускать в урок.",
+      buttons: [
+        { id: "cancel", label: "Отмена" },
+        { id: "new", label: "Новый QR", kind: "primary" },
+      ],
+    });
+    if (ok !== "new") return;
+    try {
+      await lessonNewCode();
+      onChanged();
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
   const reset = async (e: RosterEntry) => {
     if (!e.participantId) return;
     const ok = await ask({
@@ -311,12 +330,12 @@ function ActiveLesson({
             ) : (
               <p className="empty-note">Появится, когда ученики начнут отвечать.</p>
             )}
-            <ConnectLine kicker={qrKicker} />
+            <ConnectLine kicker={qrKicker} joinCode={lesson.joinCode} onNewCode={newCode} />
           </div>
         </div>
       ) : (
         <div className="lesson-cols">
-          <ConnectBlock kicker={qrKicker} />
+          <ConnectBlock kicker={qrKicker} joinCode={lesson.joinCode} onNewCode={newCode} />
           {students}
         </div>
       )}

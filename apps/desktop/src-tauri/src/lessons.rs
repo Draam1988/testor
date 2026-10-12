@@ -42,6 +42,8 @@ pub struct Lesson {
     pub class_name: Option<String>,
     pub started_at: u64,
     pub ended_at: Option<u64>,
+    /// Код урока в адресе (http://ip:port/КОД). Пустой — код не нужен (уроки старых версий).
+    pub join_code: String,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -61,6 +63,9 @@ pub struct JoinRequest {
     pub lesson_id: String,
     pub student_id: Option<String>,
     pub name: Option<String>,
+    /// Код урока из адреса страницы.
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 #[derive(Debug)]
@@ -73,7 +78,7 @@ pub struct Joined {
 /// Минимальная длина имени в открытом режиме.
 const MIN_NAME_LEN: usize = 2;
 
-const LESSON_SELECT: &str = "SELECT l.id, l.mode, l.class_id, c.name, l.started_at, l.ended_at
+const LESSON_SELECT: &str = "SELECT l.id, l.mode, l.class_id, c.name, l.started_at, l.ended_at, l.join_code
      FROM lessons l LEFT JOIN classes c ON c.id = l.class_id";
 
 fn lesson_from_row(r: &Row) -> rusqlite::Result<Lesson> {
@@ -84,7 +89,21 @@ fn lesson_from_row(r: &Row) -> rusqlite::Result<Lesson> {
         class_name: r.get(3)?,
         started_at: r.get::<_, i64>(4)? as u64,
         ended_at: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+        join_code: r.get(6)?,
     })
+}
+
+/// Буквы и цифры без похожих (0/O, 1/I/L) — код легко прочитать с проектора и набрать.
+const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const CODE_LEN: usize = 5;
+
+pub fn new_join_code() -> String {
+    (0..CODE_LEN).map(|_| CODE_ALPHABET[fastrand::usize(..CODE_ALPHABET.len())] as char).collect()
+}
+
+/// Код из адреса совпадает с кодом урока (без учёта регистра и пробелов).
+pub fn code_matches(lesson: &Lesson, code: Option<&str>) -> bool {
+    lesson.join_code.is_empty() || code.is_some_and(|c| c.trim().eq_ignore_ascii_case(&lesson.join_code))
 }
 
 fn participant_from_row(r: &Row) -> rusqlite::Result<Participant> {
@@ -115,8 +134,8 @@ impl Journal {
             }
         };
         self.conn().execute(
-            "INSERT INTO lessons (id, mode, class_id, started_at) VALUES (?1, ?2, ?3, ?4)",
-            params![new_id(), mode.as_str(), class_id, now as i64],
+            "INSERT INTO lessons (id, mode, class_id, started_at, join_code) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![new_id(), mode.as_str(), class_id, now as i64, new_join_code()],
         )?;
         self.active_lesson()?
             .ok_or_else(|| AppError::new("Не удалось начать урок"))
@@ -149,6 +168,13 @@ impl Journal {
         ))?;
         let list = stmt.query_map(params![limit], lesson_from_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(list)
+    }
+
+    /// Новый код урока: подключённые остаются, старый QR больше не пускает.
+    pub fn set_join_code(&self, lesson_id: &str, code: &str) -> AppResult<()> {
+        self.conn()
+            .execute("UPDATE lessons SET join_code = ?2 WHERE id = ?1", params![lesson_id, code])?;
+        Ok(())
     }
 
     pub fn end_lesson(&self, id: &str, now: u64) -> AppResult<()> {
@@ -185,6 +211,9 @@ impl Journal {
             .active_lesson()?
             .filter(|l| l.id == req.lesson_id)
             .ok_or_else(|| AppError::new("Урок уже завершён"))?;
+        if !code_matches(&lesson, req.code.as_deref()) {
+            return Err(AppError::new("Этот QR-код устарел — отсканируйте QR-код на экране учителя ещё раз"));
+        }
         let taken = self.participants(&lesson.id)?;
 
         let (student_id, name) = match lesson.mode {
@@ -290,13 +319,13 @@ mod tests {
 
     fn join_named(j: &Journal, l: &Lesson, student_id: &str) -> AppResult<Joined> {
         j.join_lesson(
-            &JoinRequest { lesson_id: l.id.clone(), student_id: Some(student_id.into()), name: None },
+            &JoinRequest { lesson_id: l.id.clone(), student_id: Some(student_id.into()), name: None, code: Some(l.join_code.clone()) },
             20,
         )
     }
 
     fn join_open(j: &Journal, l: &Lesson, name: &str) -> AppResult<Joined> {
-        j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()) }, 20)
+        j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) }, 20)
     }
 
     #[test]
@@ -360,6 +389,30 @@ mod tests {
         j.end_lesson(&l.id, 2).unwrap();
         assert!(j.participant_by_token(&joined.token).unwrap().is_none());
         assert_eq!(join_open(&j, &l, "Новиков Илья").unwrap_err().0, "Урок уже завершён");
+    }
+
+    #[test]
+    fn join_needs_current_code() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        assert_eq!(l.join_code.len(), CODE_LEN);
+        let req = |code: Option<&str>, name: &str| JoinRequest {
+            lesson_id: l.id.clone(),
+            student_id: None,
+            name: Some(name.into()),
+            code: code.map(String::from),
+        };
+        assert!(j.join_lesson(&req(None, "Без Кода"), 2).is_err());
+        assert!(j.join_lesson(&req(Some("ZZZZZ"), "Чужой Код"), 2).is_err());
+        // Регистр и пробелы не важны — код могут набрать вручную.
+        let lower = format!(" {} ", l.join_code.to_lowercase());
+        let first = j.join_lesson(&req(Some(&lower), "Первый Ученик"), 2).unwrap();
+
+        // Новый код: подключённые остаются, старый код больше не пускает.
+        j.set_join_code(&l.id, "NEW22").unwrap();
+        assert!(j.participant_by_token(&first.token).unwrap().is_some());
+        assert!(j.join_lesson(&req(Some(&l.join_code), "Опоздавший"), 3).is_err());
+        assert!(j.join_lesson(&req(Some("new22"), "Опоздавший"), 3).is_ok());
     }
 
     #[test]

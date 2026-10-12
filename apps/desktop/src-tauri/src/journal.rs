@@ -79,6 +79,8 @@ CREATE TABLE answers (
 );
 ", "
 ALTER TABLE works ADD COLUMN results_released_at INTEGER;
+", "
+ALTER TABLE lessons ADD COLUMN join_code TEXT NOT NULL DEFAULT '';
 "];
 
 pub struct Journal {

@@ -610,7 +610,7 @@ pub(crate) mod tests {
         let j = Journal::in_memory().unwrap();
         let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
         let p = j
-            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()) }, 1_000)
+            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
             .unwrap()
             .participant;
         let w = j.start_work(&l.id, &sample_doc(), None, &settings, 10_000).unwrap();

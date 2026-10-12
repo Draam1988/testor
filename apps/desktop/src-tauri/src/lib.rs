@@ -241,6 +241,16 @@ fn lesson_view(
     room::lesson_view(&j, &room)
 }
 
+/// «Новый QR»: новый код урока. Подключённые остаются, старый QR больше не пускает.
+#[tauri::command]
+fn lesson_new_code(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> AppResult<String> {
+    let lesson = j.active_lesson()?.ok_or_else(|| AppError::new("Урок не идёт"))?;
+    let code = lessons::new_join_code();
+    j.set_join_code(&lesson.id, &code)?;
+    room.notify_teacher();
+    Ok(code)
+}
+
 #[tauri::command]
 fn participant_remove(
     j: State<Arc<journal::Journal>>,
@@ -392,6 +402,7 @@ pub fn run() {
             lesson_end,
             lesson_view,
             participant_remove,
+            lesson_new_code,
             work_start,
             work_end,
             work_extend,

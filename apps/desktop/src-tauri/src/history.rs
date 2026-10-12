@@ -357,7 +357,7 @@ mod tests {
             .added;
         let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
         let join = |sid: &str| {
-            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None }, 2)
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None, code: Some(l.join_code.clone()) }, 2)
                 .unwrap()
                 .participant
                 .id
@@ -414,7 +414,7 @@ mod tests {
         // Старый урок с работой и ответом.
         let old = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
         let p = j
-            .join_lesson(&JoinRequest { lesson_id: old.id.clone(), student_id: None, name: Some("Иванов Иван".into()) }, 1_000)
+            .join_lesson(&JoinRequest { lesson_id: old.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(old.join_code.clone()) }, 1_000)
             .unwrap()
             .participant;
         let w = j.start_work(&old.id, &sample_doc(), None, &WorkSettings::default(), 1_100).unwrap();

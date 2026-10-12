@@ -265,18 +265,31 @@ pub struct StudentState {
     pub roster: Option<Vec<RosterChoice>>,
     /// Идущая работа или последняя, в которой ученик участвовал.
     pub work: Option<StudentWork>,
+    /// Урок идёт, но код в адресе устарел или его нет — нужно отсканировать QR заново.
+    pub need_code: bool,
     /// Время программы — телефон сверяет по нему таймер.
     pub server_now: u64,
 }
 
-pub fn student_state(journal: &Journal, token: Option<&str>, now: u64) -> AppResult<StudentState> {
+pub fn student_state(journal: &Journal, token: Option<&str>, code: Option<&str>, now: u64) -> AppResult<StudentState> {
     let Some(lesson) = journal.active_lesson()? else {
-        return Ok(StudentState { lesson: None, me: None, roster: None, work: None, server_now: now });
+        return Ok(StudentState { lesson: None, me: None, roster: None, work: None, need_code: false, server_now: now });
     };
     let me = match token {
         Some(t) => journal.participant_by_token(t)?.filter(|p| p.lesson_id == lesson.id),
         None => None,
     };
+    // Подписанному ученику код больше не нужен; новому — только с актуальным QR.
+    if me.is_none() && !crate::lessons::code_matches(&lesson, code) {
+        return Ok(StudentState {
+            lesson: Some(PublicLesson { id: lesson.id, mode: lesson.mode, class_name: lesson.class_name }),
+            me: None,
+            roster: None,
+            work: None,
+            need_code: true,
+            server_now: now,
+        });
+    }
     let roster = match (&me, lesson.mode, lesson.class_id.as_deref()) {
         (None, LessonMode::Named, Some(class_id)) => {
             let participants = journal.participants(&lesson.id)?;
@@ -303,6 +316,7 @@ pub fn student_state(journal: &Journal, token: Option<&str>, now: u64) -> AppRes
         me: me.map(|p| Me { participant_id: p.id, name: p.name }),
         roster,
         work,
+        need_code: false,
         server_now: now,
     })
 }
@@ -349,7 +363,7 @@ mod tests {
             .added;
         let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
         let join = |sid: &str| {
-            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None }, 2)
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None, code: Some(l.join_code.clone()) }, 2)
                 .unwrap()
         };
         let ivanov = join(&s[1].id);
@@ -392,28 +406,32 @@ mod tests {
     #[test]
     fn student_state_flow() {
         let j = Journal::in_memory().unwrap();
-        assert!(student_state(&j, None, 0).unwrap().lesson.is_none());
+        assert!(student_state(&j, None, None, 0).unwrap().lesson.is_none());
 
         let c = j.create_class("5А", 1).unwrap();
         let s = j.add_students(&c.id, &["Иванов Иван".into(), "Петрова Анна".into()], 1).unwrap().added;
         let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
 
-        let before = student_state(&j, None, 0).unwrap();
+        let before = student_state(&j, None, Some(&l.join_code), 0).unwrap();
         assert_eq!(before.lesson.unwrap().class_name.as_deref(), Some("5А"));
         assert!(before.roster.unwrap().iter().all(|r| !r.taken));
 
         let joined = j
-            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(s[0].id.clone()), name: None }, 2)
+            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(s[0].id.clone()), name: None, code: Some(l.join_code.clone()) }, 2)
             .unwrap();
 
         // Другой телефон видит имя занятым.
-        let other = student_state(&j, Some("чужой-токен"), 0).unwrap();
+        let other = student_state(&j, Some("чужой-токен"), Some(&l.join_code), 0).unwrap();
         let roster = other.roster.unwrap();
         assert!(roster.iter().find(|r| r.student_id == s[0].id).unwrap().taken);
         assert!(other.me.is_none());
 
+        // Без кода (или со старым) новый телефон списка не видит — нужен свежий QR.
+        let no_code = student_state(&j, None, Some("WRONG"), 0).unwrap();
+        assert!(no_code.need_code && no_code.roster.is_none());
+
         // Сам ученик — подписан, список ему уже не нужен.
-        let mine = student_state(&j, Some(&joined.token), 0).unwrap();
+        let mine = student_state(&j, Some(&joined.token), None, 0).unwrap();
         assert_eq!(mine.me.unwrap().name, "Иванов Иван");
         assert!(mine.roster.is_none());
     }

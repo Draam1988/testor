@@ -3,7 +3,7 @@ import type { StudentState } from "@testor/shared";
 import { join, leave, ping } from "./api";
 import { Icon } from "./Icon";
 import { hasPendingAnswers, loadWasInLesson, saveWasInLesson } from "./token";
-import { useRoom } from "./useRoom";
+import { lessonCode, useRoom } from "./useRoom";
 import { Finished } from "./Finished";
 import { WorkScreen } from "./WorkScreen";
 
@@ -63,6 +63,29 @@ export function App() {
             <span />
             <span />
           </div>
+        </div>
+      );
+    }
+
+    if (state.needCode && !state.me) {
+      return (
+        <div class="state">
+          <div class="icon-accent">
+            <Icon name="qr" size={40} stroke={1.2} />
+          </div>
+          <div class="title-block">
+            <div class="kicker">{state.lesson.className ? `Урок ${state.lesson.className}` : "Урок идёт"}</div>
+            <h1>
+              Отсканируйте QR-код
+              <br />
+              ещё раз
+            </h1>
+          </div>
+          <div class="rule" />
+          <p class="lead">
+            Наведите камеру на QR-код на экране учителя — или наберите адрес с экрана полностью, вместе с кодом после
+            косой черты.
+          </p>
         </div>
       );
     }
@@ -195,7 +218,7 @@ function PickName({
             onClick={async () => {
               setBusy(true);
               try {
-                onJoined((await join({ lessonId, studentId: chosen.studentId })).token);
+                onJoined((await join({ lessonId, studentId: chosen.studentId, code: lessonCode })).token);
               } catch (e) {
                 setError(e instanceof Error ? e.message : String(e));
                 onError();
@@ -274,7 +297,7 @@ function EnterName({ lessonId, onJoined }: { lessonId: string; onJoined: (token:
     setBusy(true);
     setError(null);
     try {
-      onJoined((await join({ lessonId, name })).token);
+      onJoined((await join({ lessonId, name, code: lessonCode })).token);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

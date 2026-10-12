@@ -213,3 +213,4 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .checklist b { font-family: var(--font-heading); font-size: 20px; font-weight: 600; color: var(--accent-700); width: 14px; flex: none; line-height: 1.1; }
 
 .center-text { text-align: center; }
+.icon-accent { color: var(--accent); }

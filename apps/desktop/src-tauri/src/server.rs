@@ -29,6 +29,8 @@ use crate::room::{self, Room, RoomEvent};
 
 /// Заголовок с токеном телефона (выдаётся при подписи в уроке).
 const TOKEN_HEADER: &str = "x-testor-token";
+/// Заголовок с кодом урока из адреса страницы.
+const CODE_HEADER: &str = "x-testor-code";
 /// Как часто проверять, что телефон на связи (браузер отвечает на ping сам).
 const PING_EVERY: Duration = Duration::from_secs(3);
 /// Нет ответа дольше — считаем, что связь пропала (выключен Wi‑Fi, заблокирован экран).
@@ -169,7 +171,8 @@ fn token(headers: &HeaderMap) -> Option<&str> {
 }
 
 async fn state(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<room::StudentState> {
-    let state = room::student_state(&ctx.journal, token(&headers), now_ms())?;
+    let code = headers.get(CODE_HEADER).and_then(|v| v.to_str().ok());
+    let state = room::student_state(&ctx.journal, token(&headers), code, now_ms())?;
     if let Some(me) = &state.me {
         ctx.room.polled(&me.participant_id);
     }
@@ -510,6 +513,11 @@ mod tests {
             req.send().await.unwrap().json().await.unwrap()
         }
 
+        async fn state_with_code(&self, code: &str) -> serde_json::Value {
+            let req = self.http.get(format!("http://{}/api/state", self.base)).header(CODE_HEADER, code);
+            req.send().await.unwrap().json().await.unwrap()
+        }
+
         async fn join(&self, body: serde_json::Value) -> (u16, serde_json::Value) {
             let res = self.http.post(format!("http://{}/api/join", self.base)).json(&body).send().await.unwrap();
             (res.status().as_u16(), res.json().await.unwrap())
@@ -575,21 +583,26 @@ mod tests {
         s.room.broadcast(RoomEvent::LessonStarted);
         assert_eq!(next_event(&mut anon).await["type"], "lesson_started");
 
-        // Телефон видит список класса.
+        // Без кода из QR телефон списка не видит — просят отсканировать QR.
         let st = s.state(None).await;
+        assert_eq!(st["needCode"], true);
+        assert!(st["roster"].is_null());
+
+        // С кодом из QR — видит список класса.
+        let st = s.state_with_code(&lesson.join_code).await;
         assert_eq!(st["lesson"]["className"], "5А");
         assert_eq!(st["roster"].as_array().unwrap().len(), 2);
 
         // Подписывается Ивановым — остальные телефоны получают сигнал перечитать список.
         let ivanov = &students[0];
-        let (code, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "studentId": ivanov.id })).await;
+        let (code, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "studentId": ivanov.id })).await;
         assert_eq!(code, 200);
         assert_eq!(next_event(&mut anon).await["type"], "refresh");
         let token = body["token"].as_str().unwrap().to_string();
         assert_eq!(s.state(Some(&token)).await["me"]["name"], "Иванов Иван");
 
         // Второй телефон не может взять то же имя — понятная ошибка.
-        let (code, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "studentId": ivanov.id })).await;
+        let (code, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "studentId": ivanov.id })).await;
         assert_eq!(code, 409);
         assert!(body["error"].as_str().unwrap().contains("уже выбрано"));
 
@@ -627,7 +640,7 @@ mod tests {
     async fn presence_drops_when_phone_disconnects() {
         let s = start().await;
         let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
-        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": "Сидоров Олег" })).await;
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
 
         let ws = s.ws(Some(&token)).await;
@@ -640,7 +653,7 @@ mod tests {
     async fn leave_frees_the_name() {
         let s = start().await;
         let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
-        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": "Сидоров Олег" })).await;
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap();
         let res = s
             .http
@@ -651,7 +664,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), 200);
         assert!(s.state(Some(token)).await["me"].is_null());
-        let (code, _) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": "Сидоров Олег" })).await;
+        let (code, _) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         assert_eq!(code, 200);
     }
 
@@ -675,7 +688,7 @@ mod tests {
         use crate::works::{tests::sample_doc, WorkSettings};
         let s = start().await;
         let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
-        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": "Сидоров Олег" })).await;
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
 
         // Работы ещё нет.
@@ -760,7 +773,7 @@ mod tests {
         use crate::works::{tests::sample_doc, ResultsPolicy, WorkSettings};
         let s = start().await;
         let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
-        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": "Сидоров Олег" })).await;
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
         let settings = WorkSettings { results: ResultsPolicy::Manual, ..Default::default() };
         let work = s.journal.start_work(&lesson.id, &sample_doc(), None, &settings, now_ms()).unwrap();
@@ -815,7 +828,7 @@ mod tests {
     async fn open_join_errors_are_readable() {
         let s = start().await;
         let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
-        let (code, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "name": " " })).await;
+        let (code, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": " " })).await;
         assert_eq!(code, 409);
         assert_eq!(body["error"], "Введите фамилию и имя");
     }

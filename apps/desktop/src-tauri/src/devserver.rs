@@ -3,10 +3,11 @@
 //!   cargo run --features devserver --bin devserver
 //!
 //! Журнал в памяти, класс «5А» из пяти учеников. Действия учителя — служебными адресами:
-//!   /dev/start?mode=named|open   начать урок
+//!   /dev/start?mode=named|open   начать урок (без кода в адресе; &code=1 — с кодом)
 //!   /dev/end                      завершить урок
 //!   /dev/kick?name=Иванов         сбросить ученика
 //!   /dev/view                     что видит учитель
+//!   /dev/newcode                  «Новый QR» — новый код урока
 //!   /dev/work?timer=2&shuffle=1   запустить демо-тест (таймер в минутах, перемешивание)
 //!   /dev/work_end                 завершить работу
 //!   /dev/extend?min=1             добавить время
@@ -49,6 +50,12 @@ pub fn run() {
                             LessonMode::Named
                         };
                         let res = j.start_lesson(mode, Some(&class_id), now_ms());
+                        // Для скриптов проверки — урок без кода; ?code=1 — с кодом, как в программе.
+                        if let Ok(l) = &res {
+                            if !q.contains_key("code") {
+                                let _ = j.set_join_code(&l.id, "");
+                            }
+                        }
                         r.broadcast(RoomEvent::LessonStarted);
                         format!("{res:?}")
                     }
@@ -148,6 +155,22 @@ pub fn run() {
                         }
                         r.broadcast(RoomEvent::ResultsReleased);
                         "ok"
+                    }
+                }),
+            )
+            .route(
+                "/dev/newcode",
+                get({
+                    let j = j.clone();
+                    move || async move {
+                        match j.active_lesson() {
+                            Ok(Some(l)) => {
+                                let code = crate::lessons::new_join_code();
+                                let _ = j.set_join_code(&l.id, &code);
+                                code
+                            }
+                            _ => "нет урока".into(),
+                        }
                     }
                 }),
             )

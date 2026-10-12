@@ -190,7 +190,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   lesson_start: ({ mode, classId }) => {
     const c = classes.find((c) => c.id === classId);
-    lesson = { id: crypto.randomUUID(), mode, classId: mode === "named" ? classId : null, className: mode === "named" ? c?.name : null, startedAt: Date.now() };
+    lesson = { joinCode: "K7QX2", id: crypto.randomUUID(), mode, classId: mode === "named" ? classId : null, className: mode === "named" ? c?.name : null, startedAt: Date.now() };
     participants.length = 0;
     // имитация: часть класса подключилась
     if (mode === "named") {
@@ -201,6 +201,10 @@ const handlers: Record<string, (args: any) => unknown> = {
       participants.push({ id: crypto.randomUUID(), studentId: null, name: "Сидоров Олег", presence: "online" });
     }
     return lesson;
+  },
+  lesson_new_code: () => {
+    lesson.joinCode = Math.random().toString(36).slice(2, 7).toUpperCase();
+    return lesson.joinCode;
   },
   lesson_end: () => {
     lesson = null;
