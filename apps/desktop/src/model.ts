@@ -1,5 +1,5 @@
 // Модель теста в конструкторе: создание, проверка, картинки.
-import type { AnswerOption, Asset, Question, QuestionType, TestDoc } from "@testor/shared";
+import { shortData, type AnswerOption, type Asset, type Question, type QuestionType, type TestDoc } from "@testor/shared";
 
 export const uid = () => crypto.randomUUID();
 
@@ -7,16 +7,21 @@ export function newOption(): AnswerOption {
   return { id: uid(), text: "", imageId: null, correct: false };
 }
 
+export const TRUE_FALSE = ["Верно", "Неверно"];
+
+/** Похоже на число: «0,5», «-3», «1/2», «1 1/2» (для подсказки «числовой ответ»; проверяет Rust). */
+export const looksNumeric = (s: string) => /^\s*[-−–]?\s*(\d+\s+)?\d*[.,]?\d+(\s*\/\s*\d+)?\s*$/.test(s);
+
 export function newQuestion(type: QuestionType = "single"): Question {
-  return {
-    id: uid(),
-    type,
-    text: "",
-    imageId: null,
-    points: 1,
-    data: {},
-    options: [newOption(), newOption(), newOption(), newOption()],
-  };
+  const base: Question = { id: uid(), type, text: "", imageId: null, points: 1, data: {}, options: [] };
+  switch (type) {
+    case "truefalse":
+      return { ...base, options: TRUE_FALSE.map((text) => ({ ...newOption(), text })) };
+    case "short":
+      return { ...base, data: { answers: [""], numeric: false, tolerance: null } };
+    default:
+      return { ...base, options: [newOption(), newOption(), newOption(), newOption()] };
+  }
 }
 
 export function newTest(): TestDoc {
@@ -44,20 +49,42 @@ export function duplicateQuestion(q: Question): Question {
   };
 }
 
-/** Смена типа: при переходе на «один ответ» остаётся только первый отмеченный вариант. */
+/** Смена типа: текст, картинка и баллы сохраняются; ответы переносятся, где это имеет смысл. */
 export function changeType(q: Question, type: QuestionType): Question {
-  if (type === "single") {
-    const first = q.options.findIndex((o) => o.correct);
-    return { ...q, type, options: q.options.map((o, i) => ({ ...o, correct: i === first })) };
+  if (type === q.type) return q;
+  const keep = { id: q.id, text: q.text, imageId: q.imageId, points: q.points };
+  switch (type) {
+    case "short": {
+      const right = q.options.filter((o) => o.correct && o.text.trim()).map((o) => o.text.trim());
+      const answers = right.length ? right : [""];
+      return { ...keep, type, options: [], data: { answers, numeric: right.length > 0 && right.every(looksNumeric), tolerance: null } };
+    }
+    case "truefalse":
+      return { ...keep, type, data: {}, options: TRUE_FALSE.map((text) => ({ ...newOption(), text })) };
+    default: {
+      let options =
+        q.type === "short"
+          ? shortData(q)
+              .answers.filter((a) => a.trim())
+              .map((text) => ({ ...newOption(), text, correct: true }))
+          : q.type === "truefalse"
+            ? q.options.map((o) => ({ ...o, id: uid() }))
+            : q.options;
+      while (options.length < 2) options = [...options, newOption()];
+      if (type === "single") {
+        const first = options.findIndex((o) => o.correct);
+        options = options.map((o, i) => ({ ...o, correct: i === first }));
+      }
+      return { ...keep, type, data: {}, options };
+    }
   }
-  return { ...q, type };
 }
 
 export function toggleCorrect(q: Question, optionId: string): Question {
   return {
     ...q,
     options: q.options.map((o) =>
-      q.type === "single"
+      q.type !== "multiple"
         ? { ...o, correct: o.id === optionId }
         : o.id === optionId
           ? { ...o, correct: !o.correct }
@@ -79,14 +106,22 @@ export function move<T>(list: T[], from: number, to: number): T[] {
 export function questionIssues(q: Question): string[] {
   const issues: string[] = [];
   if (!q.text.trim() && !q.imageId) issues.push("Нет текста вопроса");
-  if (q.options.length < 2) issues.push("Нужно минимум 2 варианта ответа");
-  if (q.options.some((o) => !o.text.trim() && !o.imageId)) issues.push("Есть пустой вариант ответа");
-  if (!q.options.some((o) => o.correct)) issues.push("Не отмечен правильный ответ");
+  if (q.type === "short") {
+    const d = shortData(q);
+    const filled = d.answers.filter((a) => a.trim());
+    if (!filled.length) issues.push("Не указан верный ответ");
+    else if (d.numeric && !filled.every(looksNumeric)) issues.push("Числовой ответ записан не числом");
+  } else {
+    if (q.options.length < 2) issues.push("Нужно минимум 2 варианта ответа");
+    if (q.options.some((o) => !o.text.trim() && !o.imageId)) issues.push("Есть пустой вариант ответа");
+    if (!q.options.some((o) => o.correct)) issues.push("Не отмечен правильный ответ");
+  }
   if (!(q.points > 0)) issues.push("Баллы должны быть больше нуля");
   return issues;
 }
 
 export function isQuestionEmpty(q: Question): boolean {
+  if (q.type === "short") return !q.text.trim() && !q.imageId && shortData(q).answers.every((a) => !a.trim());
   return !q.text.trim() && !q.imageId && q.options.every((o) => !o.text.trim() && !o.imageId);
 }
 

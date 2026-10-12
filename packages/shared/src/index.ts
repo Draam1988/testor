@@ -33,8 +33,50 @@ export interface DeviceConnected {
 
 // ── Тест (содержимое файла .test) ─────────────────────────────────────────
 
-/** Тип вопроса. Этап 1: один или несколько правильных вариантов. */
-export type QuestionType = "single" | "multiple";
+/** Тип вопроса. */
+export type QuestionType = "single" | "multiple" | "truefalse" | "short";
+
+/** Подписи типов в выпадающем списке — в этом порядке. */
+export const QUESTION_TYPES: { type: QuestionType; label: string }[] = [
+  { type: "single", label: "Один ответ" },
+  { type: "multiple", label: "Несколько ответов" },
+  { type: "truefalse", label: "Верно / неверно" },
+  { type: "short", label: "Краткий ответ" },
+];
+
+/** Настройки «краткого ответа» (Question.data). */
+export interface ShortAnswerData {
+  /** Верные записи: «0,5», «1/2», «половина». */
+  answers: string[];
+  /** Ответ обязан быть числом. */
+  numeric: boolean;
+  /** Допуск для числа; null — без допуска. */
+  tolerance: number | null;
+}
+
+export function shortData(q: { data: Record<string, unknown> }): ShortAnswerData {
+  const d = q.data;
+  return {
+    answers: Array.isArray(d.answers) ? d.answers.map(String) : [],
+    numeric: d.numeric === true,
+    tolerance: typeof d.tolerance === "number" ? d.tolerance : null,
+  };
+}
+
+/** Ответ ученика: id вариантов | текст | словарь (соответствие, пропуски — следующие этапы). */
+export type Answer = string[] | string | Record<string, string>;
+
+export function answerIsEmpty(a: Answer | undefined | null): boolean {
+  if (a == null) return true;
+  if (Array.isArray(a)) return a.length === 0;
+  if (typeof a === "string") return !a.trim();
+  return Object.values(a).every((v) => !v.trim());
+}
+
+/** Выбранные варианты (пусто для текстовых ответов). */
+export const answerChoice = (a: Answer | undefined | null): string[] => (Array.isArray(a) ? a : []);
+/** Текст ответа (пусто для выбора). */
+export const answerText = (a: Answer | undefined | null): string => (typeof a === "string" ? a : "");
 
 export interface AnswerOption {
   id: string;
@@ -285,6 +327,8 @@ export interface PublicQuestion {
   text: string;
   imageId: string | null;
   points: number;
+  /** Данные типа без правильных ответов: краткий ответ — { numeric }. */
+  data: Record<string, unknown>;
   options: { id: string; text: string; imageId: string | null }[];
 }
 
@@ -297,8 +341,8 @@ export interface WorkPayload {
   deadlineAt: number | null;
   serverNow: number;
   questions: PublicQuestion[];
-  /** Сохранённые ответы: id вопроса → id выбранных вариантов. */
-  answers: Record<string, string[]>;
+  /** Сохранённые ответы: id вопроса → ответ. */
+  answers: Record<string, Answer>;
 }
 
 // ── Результаты ────────────────────────────────────────────────────────────
@@ -327,6 +371,10 @@ export interface QuestionReport {
   earned: number;
   answered: boolean;
   isCorrect: boolean;
+  /** Ответ ученика как есть; null — без ответа. */
+  given: Answer | null;
+  /** Верные записи краткого ответа; null — скрыто или у вопроса есть варианты. */
+  key: string[] | null;
   options: {
     id: string;
     text: string;
@@ -347,6 +395,8 @@ export interface QuestionStat {
   answered: number;
   correct: number;
   options: { id: string; text: string; correct: boolean; chosen: number }[];
+  /** Частые неверные текстовые ответы. */
+  wrongAnswers: { text: string; count: number }[];
 }
 
 export const formatScore = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(".", ","));
