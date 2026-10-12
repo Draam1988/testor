@@ -183,8 +183,8 @@ fn demo_test() -> TestDoc {
         data: serde_json::json!({}),
         options,
     };
-    // Картинка 2×1: синий и жёлтый пиксели (PNG).
-    let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGNk+M/AwMDAxAAAEAMBAXRmKZ8AAAAASUVORK5CYII=";
+    // Полоска из 4 частей, 2 закрашены синим (PNG 361×80).
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAWkAAABQCAIAAABUGxPIAAAB7UlEQVR42u3UMQ0AIAxFwTrCAJ5QjgYgISzdujHcCxj4SS+6JNWL89uY3n3WSGssvayR1mAHO9jBDnawgx3sYAc72MEOdrCDHexgBzvYwQ5rsIMd7GAHO9jBDnawgx3sYAc72MEOdrCDHexgh9jBDnawgx3sYAc72MEOdrCDHexgBzvYwQ52sEPsYAc72MEOdrCDHexgBzvYwQ52sIMd7GAHO9ghdrCDHexgBzvYwQ52sIMd7GAHO9jBDnawgx3sEDvYwQ52sIMd7GAHO9jBDnawgx3sYAc72MEO12IEdrCDHexgBzvYwQ52sIMd7GAHO9jBDnawgx2uxRrsYAc72MEOdrCDHexgBzvYwQ52sIMd7GAHO8QOdrCDHexgBzvYwQ52sIMd7GAHO9jBDnawgx1iBzvYwQ52sIMd7GAHO9jBDnawgx3sYAc72MEOsYMd7GAHO9jBDnawgx3sYAc72MEOdrCDHexgh9jBDnawgx3sYAc72MEOdrCDHexgBzvYwQ52WMORsIMd7GAHO9jBDnawgx3sYAc72MEOdrCDHeywhmthBzvYwQ52sIMd7GAHO9jBDnawgx3sYAc72OGxgx3sYAc72MEOdrCDHexgBzvYwQ52sIMd7GCHxw52sIMd7GAHO9jBDnb8Y4ckVdvHGtxJXrVLwgAAAABJRU5ErkJggg==";
     let mut assets = std::collections::BTreeMap::new();
     assets.insert("pie".to_string(), crate::test_file::Asset { mime: "image/png".into(), data: png.into() });
     let mut with_image = q(
