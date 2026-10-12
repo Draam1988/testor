@@ -39,7 +39,31 @@
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "Russian"
+        ],
+        "displayLanguageSelector": false
       }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "test"
+        ],
+        "name": "Тест Тестора",
+        "description": "Тест для программы Тестор",
+        "role": "Editor",
+        "mimeType": "application/x-testor-test"
+      }
+    ],
+    "category": "Education",
+    "shortDescription": "Тесты для учеников по локальной Wi‑Fi сети",
+    "copyright": "© 2026",
+    "macOS": {
+      "minimumSystemVersion": "11.0"
     }
   }
 }

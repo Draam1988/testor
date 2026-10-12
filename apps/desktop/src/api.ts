@@ -3,7 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AddStudentsResult,
   AttemptReport,
+  LessonSummary,
   QuestionStat,
+  WorkResults,
   Lesson,
   LessonMode,
   LessonView,
@@ -57,3 +59,11 @@ export const workReleaseResults = (workId: string) => invoke<void>("work_release
 export const workStats = (workId: string) => invoke<QuestionStat[]>("work_stats", { workId });
 export const attemptDetail = (workId: string, participantId: string) =>
   invoke<AttemptReport>("attempt_detail", { workId, participantId });
+
+// Журнал работ
+export const historyOverview = () => invoke<LessonSummary[]>("history_overview");
+export const historyWork = (workId: string) => invoke<WorkResults>("history_work", { workId });
+export const historyExportCsv = (workId: string, path: string) => invoke<void>("history_export_csv", { workId, path });
+
+// Файлы, открытые двойным щелчком
+export const takeOpenedFiles = () => invoke<string[]>("take_opened_files");

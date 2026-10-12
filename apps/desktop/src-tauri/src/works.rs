@@ -541,6 +541,15 @@ impl Journal {
         Ok(list)
     }
 
+    /// Все работы урока по порядку проведения.
+    pub fn lesson_works(&self, lesson_id: &str) -> AppResult<Vec<Work>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare(&format!("SELECT {WORK_COLUMNS} FROM works WHERE lesson_id = ?1 ORDER BY started_at"))?;
+        let list = stmt.query_map(params![lesson_id], work_from_row)?.collect::<Result<Vec<_>, _>>()?;
+        Ok(list)
+    }
+
     /// Последняя работа урока (идущая или уже завершённая) — для пульта.
     pub fn last_work(&self, lesson_id: &str) -> AppResult<Option<Work>> {
         Ok(self

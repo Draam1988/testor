@@ -20,7 +20,7 @@ Rust (stable), Node.js 20+, pnpm. На macOS — Xcode Command Line Tools; на 
 ```bash
 pnpm install        # зависимости
 pnpm dev            # запуск программы в режиме разработки
-pnpm build          # установщик (.dmg / .msi) в apps/desktop/src-tauri/target/release/bundle
+pnpm build          # установщик (.dmg на Mac, .exe/.msi на Windows) — подробно в docs/BUILD.md
 pnpm typecheck      # проверка типов TS
 cd apps/desktop/src-tauri && cargo test   # тесты Rust
 ```

@@ -107,6 +107,7 @@ export interface Lesson {
   classId: string | null;
   className: string | null;
   startedAt: number;
+  endedAt: number | null;
 }
 
 /** absent — не подключался; online — на связи; offline — подписан, но связь пропала. */
@@ -308,3 +309,40 @@ export interface QuestionStat {
 }
 
 export const formatScore = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(".", ","));
+
+// ── Журнал работ ──────────────────────────────────────────────────────────
+
+export interface WorkSummary {
+  work: Work;
+  /** Сколько учеников открыли работу. */
+  participants: number;
+  /** Сколько сдали или были закрыты по времени. */
+  finished: number;
+  avgPercent: number | null;
+}
+
+export interface LessonSummary {
+  lesson: Lesson;
+  works: WorkSummary[];
+}
+
+export interface ResultRow {
+  participantId: string;
+  name: string;
+  status: AttemptStatus;
+  answered: number;
+  score: number | null;
+  percent: number | null;
+  grade: number | null;
+  /** Баллы за каждый вопрос в порядке исходного теста. */
+  perQuestion: number[];
+}
+
+export interface WorkResults {
+  work: Work;
+  lesson: Lesson;
+  rows: ResultRow[];
+  /** Именной урок: ученики класса, которые не писали работу. */
+  absent: string[];
+  questionPoints: number[];
+}

@@ -1,9 +1,10 @@
-export type Section = "lesson" | "tests" | "classes" | "connect";
+export type Section = "lesson" | "tests" | "classes" | "history" | "connect";
 
 const SECTIONS: [Section, string][] = [
   ["lesson", "Урок"],
   ["tests", "Тесты"],
   ["classes", "Классы"],
+  ["history", "Журнал"],
   ["connect", "Проверка связи"],
 ];
 

@@ -1,4 +1,5 @@
 mod error;
+mod history;
 mod journal;
 mod lessons;
 mod net;
@@ -15,9 +16,9 @@ pub mod devserver;
 use error::{AppError, AppResult};
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Текущее время в миллисекундах Unix.
 pub(crate) fn now_ms() -> u64 {
@@ -266,9 +267,67 @@ fn attempt_detail(
     reports::attempt_report(&j, &work, &attempt, &name, true)
 }
 
+// ── Журнал работ ───────────────────────────────────────────────────────
+
+#[tauri::command]
+fn history_overview(j: State<Arc<journal::Journal>>) -> AppResult<Vec<history::LessonSummary>> {
+    history::overview(&j)
+}
+
+#[tauri::command]
+fn history_work(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<history::WorkResults> {
+    history::work_results(&j, &work_id)
+}
+
+#[tauri::command]
+fn history_export_csv(j: State<Arc<journal::Journal>>, work_id: String, path: String) -> AppResult<()> {
+    history::export_csv(&j, &work_id, &PathBuf::from(path))
+}
+
+// ── Открытие .test двойным щелчком ────────────────────────────────────────
+
+/// Файлы тестов, которые попросили открыть (аргументы запуска, двойной щелчок),
+/// пока окно их не забрало.
+struct OpenedFiles(Mutex<Vec<String>>);
+
+/// Событие для окна: появились файлы для открытия — забрать командой `take_opened_files`.
+const OPEN_FILES_EVENT: &str = "open-files";
+
+fn test_paths(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    args.into_iter()
+        .filter(|a| a.to_lowercase().ends_with(".test") && PathBuf::from(a).is_file())
+        .collect()
+}
+
+fn queue_files(app: &AppHandle, files: Vec<String>) {
+    if files.is_empty() {
+        return;
+    }
+    if let Some(state) = app.try_state::<OpenedFiles>() {
+        state.0.lock().unwrap_or_else(|e| e.into_inner()).extend(files);
+    }
+    let _ = app.emit(OPEN_FILES_EVENT, ());
+}
+
+#[tauri::command]
+fn take_opened_files(state: State<OpenedFiles>) -> Vec<String> {
+    std::mem::take(&mut *state.0.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 pub fn run() {
     tauri::Builder::default()
+        // Вторая копия программы не запускается (иначе две копии делят порт и путают учеников):
+        // вместо этого первая выходит на передний план и открывает переданный файл.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            queue_files(app, test_paths(argv.into_iter().skip(1)));
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .manage(OpenedFiles(Mutex::new(test_paths(std::env::args().skip(1)))))
         .setup(|app| {
             let journal = Arc::new(journal::Journal::open(&app.path().app_data_dir()?.join("journal.db"))?);
             journal.end_stale_lessons(now_ms(), STALE_LESSON_MS)?;
@@ -307,8 +366,24 @@ pub fn run() {
             work_extend,
             work_release_results,
             work_stats,
-            attempt_detail
+            attempt_detail,
+            history_overview,
+            history_work,
+            history_export_csv,
+            take_opened_files
         ])
-        .run(tauri::generate_context!())
-        .expect("ошибка запуска Тестора");
+        .build(tauri::generate_context!())
+        .expect("ошибка запуска Тестора")
+        .run(|_app, _event| {
+            // macOS передаёт открываемые файлы событием, а не аргументами запуска.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                let files: Vec<String> = urls
+                    .into_iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .filter_map(|p| p.into_os_string().into_string().ok())
+                    .collect();
+                queue_files(_app, test_paths(files));
+            }
+        });
 }

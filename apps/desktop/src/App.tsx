@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TestDoc } from "@testor/shared";
 import { TopNav, type Section } from "./components/TopNav";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { lessonView } from "./api";
+import { listen } from "@tauri-apps/api/event";
+import { lessonView, takeOpenedFiles, testOpen } from "./api";
 import { newTest } from "./model";
 import { Classes } from "./screens/Classes";
 import { Connect } from "./screens/Connect";
 import { Editor } from "./screens/Editor";
+import { History } from "./screens/History";
 import { Home } from "./screens/Home";
 import { Lesson } from "./screens/Lesson";
 
@@ -26,6 +28,33 @@ export function App() {
     lessonView()
       .then((v) => v && setSection("lesson"))
       .catch(() => {});
+  }, []);
+
+  const [openError, setOpenError] = useState<string | null>(null);
+  const editorOpen = useRef(false);
+  editorOpen.current = editor !== null;
+
+  // Файлы .test, открытые двойным щелчком (при запуске или в уже запущенной программе).
+  useEffect(() => {
+    const openPending = async () => {
+      const files = await takeOpenedFiles().catch(() => [] as string[]);
+      const path = files[files.length - 1];
+      if (!path) return;
+      if (editorOpen.current) {
+        setOpenError(`Закройте открытый тест, чтобы открыть «${path.split(/[\\/]/).pop()}».`);
+        return;
+      }
+      try {
+        setEditor({ doc: await testOpen(path), path, key: Date.now() });
+      } catch (e) {
+        setOpenError(`Не удалось открыть файл: ${e}`);
+      }
+    };
+    openPending();
+    const unlisten = listen("open-files", openPending);
+    return () => {
+      unlisten.then((f) => f());
+    };
   }, []);
 
   // Редактор пишет в заголовок окна название теста — после выхода возвращаем обычный.
@@ -51,6 +80,11 @@ export function App() {
   return (
     <div className="shell">
       <TopNav current={section} onChange={setSection} />
+      {openError && (
+        <div className="alert app-alert" onClick={() => setOpenError(null)}>
+          {openError}
+        </div>
+      )}
       <div className="shell-body">
         {section === "lesson" && <Lesson onGoToClasses={() => setSection("classes")} />}
         {section === "tests" && (
@@ -61,6 +95,7 @@ export function App() {
           />
         )}
         {section === "classes" && <Classes />}
+        {section === "history" && <History />}
         {section === "connect" && <Connect />}
       </div>
     </div>

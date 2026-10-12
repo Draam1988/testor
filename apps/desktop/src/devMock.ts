@@ -192,6 +192,23 @@ const handlers: Record<string, (args: any) => unknown> = {
     const i = participants.findIndex((p) => p.id === participantId);
     if (i >= 0) participants.splice(i, 1);
   },
+  history_overview: () =>
+    lesson && work
+      ? [{ lesson: { ...lesson, endedAt: null }, works: [{ work, participants: 3, finished: 2, avgPercent: 72.5 }] }]
+      : [],
+  history_work: () => ({
+    work,
+    lesson,
+    questionPoints: work.doc.questions.map((q: any) => q.points),
+    rows: [
+      { participantId: participants[0]?.id ?? "p1", name: "Иванов Иван", status: "submitted", answered: 2, score: 3, percent: 100, grade: 5, perQuestion: [1, 2] },
+      { participantId: "p2", name: "Петрова Анна", status: "closed", answered: 1, score: 1, percent: 33.3, grade: 2, perQuestion: [1, 0] },
+      { participantId: "p3", name: "Сидоров Олег", status: "in_progress", answered: 1, score: null, percent: null, grade: null, perQuestion: [0, 0] },
+    ],
+    absent: ["Абрамов Пётр"],
+  }),
+  history_export_csv: () => undefined,
+  take_opened_files: () => [],
   "plugin:dialog|save": ({ options }) => options?.defaultPath ?? "/tmp/test.test",
   "plugin:dialog|open": () => recent[0]?.path ?? null,
   "plugin:event|listen": () => ++callbackId,

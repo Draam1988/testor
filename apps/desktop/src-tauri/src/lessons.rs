@@ -41,6 +41,7 @@ pub struct Lesson {
     pub class_id: Option<String>,
     pub class_name: Option<String>,
     pub started_at: u64,
+    pub ended_at: Option<u64>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -72,7 +73,7 @@ pub struct Joined {
 /// Минимальная длина имени в открытом режиме.
 const MIN_NAME_LEN: usize = 2;
 
-const LESSON_SELECT: &str = "SELECT l.id, l.mode, l.class_id, c.name, l.started_at
+const LESSON_SELECT: &str = "SELECT l.id, l.mode, l.class_id, c.name, l.started_at, l.ended_at
      FROM lessons l LEFT JOIN classes c ON c.id = l.class_id";
 
 fn lesson_from_row(r: &Row) -> rusqlite::Result<Lesson> {
@@ -82,6 +83,7 @@ fn lesson_from_row(r: &Row) -> rusqlite::Result<Lesson> {
         class_id: r.get(2)?,
         class_name: r.get(3)?,
         started_at: r.get::<_, i64>(4)? as u64,
+        ended_at: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
     })
 }
 
@@ -129,6 +131,24 @@ impl Journal {
                 lesson_from_row,
             )
             .optional()?)
+    }
+
+    pub fn lesson(&self, id: &str) -> AppResult<Option<Lesson>> {
+        Ok(self
+            .conn()
+            .query_row(&format!("{LESSON_SELECT} WHERE l.id = ?1"), params![id], lesson_from_row)
+            .optional()?)
+    }
+
+    /// Уроки, в которых проводились работы, — новые сверху.
+    pub fn lessons_with_works(&self, limit: u32) -> AppResult<Vec<Lesson>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "{LESSON_SELECT} WHERE EXISTS (SELECT 1 FROM works w WHERE w.lesson_id = l.id)
+             ORDER BY l.started_at DESC LIMIT ?1"
+        ))?;
+        let list = stmt.query_map(params![limit], lesson_from_row)?.collect::<Result<Vec<_>, _>>()?;
+        Ok(list)
     }
 
     pub fn end_lesson(&self, id: &str, now: u64) -> AppResult<()> {
