@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import type { RecentTest, TestDoc } from "@testor/shared";
-import { recentList, recentRemove, testOpen, testsDir } from "../api";
+import type { LibraryItem, TestDoc } from "@testor/shared";
+import { libraryList, testOpen, testsDir } from "../api";
 import { LaunchWork } from "../components/LaunchWork";
+import { LibraryFilterBar, TestTags } from "../components/LibraryFilterBar";
+import { filterLibrary, recallFilters, rememberFilters, usageText, type LibraryFilters } from "../library";
 
 interface Props {
   onNew: () => void;
@@ -11,23 +13,36 @@ interface Props {
   onDistributed: () => void;
 }
 
+const FILTERS_KEY = "library";
+
+/** Вкладка «Тесты»: библиотека всех тестов с фильтрами. */
 export function Home({ onNew, onOpen, onDistributed }: Props) {
-  const [recent, setRecent] = useState<RecentTest[]>([]);
+  const [items, setItems] = useState<LibraryItem[] | null>(null);
+  const [filters, setFilters] = useState<LibraryFilters>(() => recallFilters(FILTERS_KEY));
+  const [folder, setFolder] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [distribute, setDistribute] = useState<{ doc: TestDoc; path: string } | null>(null);
 
-  const loadRecent = () => recentList().then(setRecent).catch((e) => setError(String(e)));
+  const load = () =>
+    libraryList()
+      .then(setItems)
+      .catch((e) => setError(String(e)));
 
   useEffect(() => {
-    loadRecent();
+    load();
+    testsDir().then(setFolder).catch(() => {});
   }, []);
+
+  useEffect(() => rememberFilters(FILTERS_KEY, filters), [filters]);
+
+  const shown = useMemo(() => filterLibrary(items ?? [], filters), [items, filters]);
 
   const openPath = async (path: string) => {
     try {
       onOpen(await testOpen(path), path);
     } catch (e) {
       setError(`Не удалось открыть «${fileName(path)}»: ${e}`);
-      loadRecent();
+      load();
     }
   };
 
@@ -45,18 +60,12 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
       setDistribute({ doc: await testOpen(path), path });
     } catch (e) {
       setError(`Не удалось открыть «${fileName(path)}»: ${e}`);
-      loadRecent();
+      load();
     }
-  };
-
-  const forget = async (path: string) => {
-    await recentRemove(path);
-    loadRecent();
   };
 
   return (
     <div className="app home">
-
       {error && (
         <div className="alert" onClick={() => setError(null)}>
           {error}
@@ -72,30 +81,41 @@ export function Home({ onNew, onOpen, onDistributed }: Props) {
         </button>
       </div>
 
+      {items && items.length > 0 && <LibraryFilterBar items={items} filters={filters} onChange={setFilters} />}
+
       <section>
-        <h2>Недавние тесты</h2>
-        {recent.length === 0 ? (
-          <p className="muted">Здесь появятся тесты, которые вы создадите или откроете.</p>
+        {items === null ? null : items.length === 0 ? (
+          <p className="muted">
+            Здесь появятся ваши тесты. Они хранятся в папке <code>{folder}</code> — туда же можно положить тесты,
+            полученные от коллег.
+          </p>
+        ) : shown.length === 0 ? (
+          <p className="muted">Под выбранные фильтры тестов нет.</p>
         ) : (
-          <ul className="recent">
-            {recent.map((r) => (
-              <li key={r.path} className={r.exists ? "" : "missing"}>
-                <button className="recent-open" disabled={!r.exists} onClick={() => openPath(r.path)}>
-                  <span className="recent-title">{r.title.trim() || fileName(r.path)}</span>
-                  <span className="muted recent-path">{r.exists ? r.path : "Файл не найден — перемещён или удалён"}</span>
+          <ul className="library">
+            {shown.map((i) => (
+              <li key={i.path}>
+                <button className="lib-open" onClick={() => openPath(i.path)} title={i.path}>
+                  <span className="lib-title">{i.title.trim() || "Без названия"}</span>
+                  <span className="lib-meta">
+                    <TestTags item={i} />
+                    <span className="muted small">
+                      {i.questionCount} вопр. · <span className={i.usage.count ? "" : "new-mark"}>{usageText(i)}</span>
+                    </span>
+                  </span>
                 </button>
-                <span className="muted recent-date">{new Date(r.openedAt).toLocaleDateString()}</span>
-                {r.exists && (
-                  <button className="distribute-btn" onClick={() => startDistribute(r.path)} title="Раздать тест ученикам по QR-коду">
-                    Раздать
-                  </button>
-                )}
-                <button className="icon-btn" title="Убрать из списка (файл не удаляется)" onClick={() => forget(r.path)}>
-                  ✕
+                <button className="distribute-btn" onClick={() => startDistribute(i.path)} title="Раздать тест ученикам по QR-коду">
+                  Раздать
                 </button>
               </li>
             ))}
           </ul>
+        )}
+        {items && items.length > 0 && (
+          <p className="muted small lib-foot">
+            {shown.length === items.length ? `Тестов: ${items.length}` : `Показано ${shown.length} из ${items.length}`} · папка{" "}
+            <code>{folder}</code>
+          </p>
         )}
       </section>
       {distribute && (

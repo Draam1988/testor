@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import type { Question, TestDoc } from "@testor/shared";
-import { testSave, testsDir } from "../api";
+import type { Difficulty, Question, TestDoc } from "@testor/shared";
+import { libraryList, testSave, testsDir } from "../api";
+import { optionsOf } from "../library";
 import { useDialog } from "../components/Dialog";
 import { Preview } from "../components/Preview";
 import { QuestionEditor } from "../components/QuestionEditor";
@@ -36,6 +37,14 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
   const [addedId, setAddedId] = useState<string | null>(null);
   const [quickInput, setQuickInput] = useState(false);
   const [distributing, setDistributing] = useState(false);
+  const titleRef = useRef<HTMLInputElement>(null);
+  // Подсказки для полей «Предмет» и «Класс» — из уже существующих тестов.
+  const [suggest, setSuggest] = useState<{ subjects: string[]; grades: string[] }>({ subjects: [], grades: [] });
+  useEffect(() => {
+    libraryList()
+      .then((items) => setSuggest({ subjects: optionsOf(items, "subject"), grades: optionsOf(items, "gradeLevel") }))
+      .catch(() => {});
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [dialog, ask] = useDialog();
@@ -129,9 +138,14 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
 
   const save = useCallback(
     async (asNew = false): Promise<boolean> => {
+      if (!docRef.current.title.trim()) {
+        setError("Введите название теста — по нему тест ищут в библиотеке и узнают ученики.");
+        titleRef.current?.focus();
+        return false;
+      }
       let target = path;
       if (!target || asNew) {
-        const name = (docRef.current.title.trim() || "Новый тест").replace(/[\\/:*?"<>|]/g, "_");
+        const name = docRef.current.title.trim().replace(/[\\/:*?"<>|]/g, "_");
         const chosen = await saveDialog({
           title: "Сохранить тест",
           defaultPath: `${await testsDir()}/${name}.test`,
@@ -243,17 +257,12 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
           ← Тесты
         </button>
         <input
+          ref={titleRef}
           className="title-input"
           placeholder="Название теста"
           value={doc.title}
           autoFocus={!doc.title}
           onChange={(e) => update((d) => ({ ...d, title: e.target.value }))}
-        />
-        <input
-          className="subject-input"
-          placeholder="Предмет, класс"
-          value={doc.subject}
-          onChange={(e) => update((d) => ({ ...d, subject: e.target.value }))}
         />
         <div className="editor-stats muted">
           {doc.questions.length} вопр. · {totalPoints(doc)} балл.
@@ -272,6 +281,61 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
           Раздать
         </button>
       </header>
+
+      <div className="editor-meta">
+        <label>
+          Предмет
+          <input
+            list="subjects"
+            placeholder="например, Математика"
+            value={doc.subject}
+            onChange={(e) => update((d) => ({ ...d, subject: e.target.value }))}
+          />
+        </label>
+        <label>
+          Класс
+          <input
+            className="grade-input"
+            list="grades"
+            placeholder="5"
+            value={doc.gradeLevel}
+            onChange={(e) => update((d) => ({ ...d, gradeLevel: e.target.value }))}
+          />
+        </label>
+        <div className="meta-difficulty">
+          Сложность
+          <div className="segmented small" role="radiogroup" aria-label="Сложность">
+            {(
+              [
+                ["", "—"],
+                ["basic", "базовый"],
+                ["medium", "средний"],
+                ["hard", "сложный"],
+              ] as [Difficulty, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id || "none"}
+                role="radio"
+                aria-checked={doc.difficulty === id}
+                className={doc.difficulty === id ? "on" : ""}
+                onClick={() => update((d) => ({ ...d, difficulty: id }))}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <datalist id="subjects">
+          {suggest.subjects.map((x) => (
+            <option key={x} value={x} />
+          ))}
+        </datalist>
+        <datalist id="grades">
+          {suggest.grades.map((x) => (
+            <option key={x} value={x} />
+          ))}
+        </datalist>
+      </div>
 
       {error && (
         <div className="alert editor-alert" onClick={() => setError(null)}>

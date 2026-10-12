@@ -6,13 +6,13 @@ import {
   type ResultsPolicy,
   type LessonMode,
   type LessonView,
-  type RecentTest,
   type SchoolClass,
   type TestDoc,
   type WorkSettings,
 } from "@testor/shared";
-import { classesList, lessonEnd, lessonView, recentList, testOpen, testsDir, workStart } from "../api";
+import { classesList, lessonEnd, lessonView, testOpen, testsDir, workStart } from "../api";
 import { questionIssues, totalPoints } from "../model";
+import { TestPicker } from "./TestPicker";
 
 const SETTINGS_KEY = "testor.lastWorkSettings";
 
@@ -41,7 +41,6 @@ interface Props {
 export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose }: Props) {
   const [doc, setDoc] = useState<TestDoc | null>(givenDoc ?? null);
   const [path, setPath] = useState<string | null>(givenPath ?? null);
-  const [recent, setRecent] = useState<RecentTest[]>([]);
   const [lesson, setLesson] = useState<LessonView | null | undefined>(undefined);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [settings, setSettings] = useState<WorkSettings>(loadSettings);
@@ -62,7 +61,6 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
         setClassId(list.find((c) => c.studentCount > 0)?.id ?? "");
       })
       .catch(() => {});
-    if (!givenDoc) recentList().then((r) => setRecent(r.filter((x) => x.exists))).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -149,19 +147,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
             )}
           </div>
         ) : (
-          <div className="launch-pick">
-            <div className="muted small">Выберите тест:</div>
-            <ul>
-              {recent.map((r) => (
-                <li key={r.path}>
-                  <button onClick={() => pick(r.path)}>{r.title.trim() || r.path.split(/[\\/]/).pop()}</button>
-                </li>
-              ))}
-            </ul>
-            <button className="ghost" onClick={pickFile}>
-              Открыть файл…
-            </button>
-          </div>
+          <TestPicker onPick={pick} onOpenFile={pickFile} />
         )}
 
         {problems.length > 0 && (

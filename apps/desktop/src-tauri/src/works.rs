@@ -576,6 +576,8 @@ pub(crate) mod tests {
             title: "Дроби".into(),
             subject: String::new(),
             author: String::new(),
+            grade_level: String::new(),
+            difficulty: String::new(),
             created_at: 0,
             updated_at: 0,
             settings: serde_json::json!({}),

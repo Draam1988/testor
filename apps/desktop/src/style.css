@@ -292,8 +292,11 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
 .launch-pick li button:hover { background: var(--accent-soft); }
 .launch-section { border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px 12px; margin: 12px 0 0; }
 .launch-section legend { padding: 0 6px; color: var(--muted); font-size: 13px; }
-.radio-row, .check-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; flex-wrap: wrap; }
-.radio-row input, .check-row input[type="checkbox"] { width: 16px; height: 16px; margin: 0; }
+.radio-row, .check-row { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; cursor: pointer; }
+.check-row { align-items: center; flex-wrap: wrap; }
+.radio-row > span { flex: 1; min-width: 0; }
+.radio-row input, .check-row input[type="checkbox"] { width: 16px; height: 16px; margin: 2px 0 0; flex-shrink: 0; }
+.check-row input[type="checkbox"] { margin: 0; }
 .launch-lesson { margin: 4px 0 0 4px; }
 .launch-lesson select { margin: 4px 0 0 24px; }
 .minutes { width: 70px; padding: 4px 8px; }
@@ -399,3 +402,42 @@ button.primary.distribute { background: var(--ok); border-color: var(--ok); }
 .help ol { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }
 .help li { margin: 4px 0; }
 .help code { background: var(--accent-soft); padding: 0 4px; border-radius: 4px; }
+
+/* ── Библиотека и фильтры ─────────────────────────────────────── */
+.filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.filter-search { flex: 1; min-width: 180px; }
+.filters select { max-width: 180px; }
+.chips { display: inline-flex; gap: 4px; }
+.chip { display: inline-flex; align-items: center; padding: 5px 10px; border: 1px solid var(--border); border-radius: 20px; font-size: 13px; cursor: pointer; user-select: none; background: var(--card); }
+.chip input { display: none; }
+.chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.segmented.small button { padding: 4px 10px; font-size: 13px; }
+.tags { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.tag { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.tag.d-basic { color: var(--ok); border-color: rgba(31, 157, 85, 0.4); }
+.tag.d-medium { color: #c27c0e; border-color: rgba(194, 124, 14, 0.4); }
+.tag.d-hard { color: var(--danger); border-color: rgba(214, 69, 69, 0.4); }
+.library { list-style: none; margin: 0; padding: 0; }
+.library li { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); }
+.library li:first-child { border-top: 0; }
+.lib-open { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 8px; border: 0; background: transparent; text-align: left; }
+.lib-open:hover { background: var(--accent-soft); }
+.lib-title { font-weight: 600; font-size: 15px; }
+.lib-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.new-mark { color: var(--accent); font-weight: 600; }
+.lib-foot { margin: 12px 0 0; }
+.lib-foot code, .home code { font-size: 12px; background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+.picker { margin: 8px 0 12px; }
+.picker-box { position: relative; }
+.picker-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-radius: 8px; }
+.picker-list { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 4px); max-height: 300px; overflow-y: auto; list-style: none; margin: 0; padding: 4px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); }
+.picker-list li button { width: 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 8px; }
+.picker-list li button:hover { background: var(--accent-soft); }
+.picker-title { font-weight: 600; }
+.picker-usage { margin-left: auto; }
+.picker-none { padding: 10px; }
+.picker-empty { display: flex; align-items: center; gap: 12px; margin: 8px 0; }
+.editor-meta { display: flex; align-items: center; gap: 20px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--card); font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+.editor-meta label, .meta-difficulty { display: flex; align-items: center; gap: 8px; }
+.editor-meta input { padding: 5px 8px; width: 190px; }
+.editor-meta .grade-input { width: 70px; }

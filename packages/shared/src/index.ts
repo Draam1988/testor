@@ -56,10 +56,22 @@ export interface Asset {
   data: string;
 }
 
+/** Сложность теста; "" — не указана. */
+export type Difficulty = "basic" | "medium" | "hard" | "";
+
+export const DIFFICULTY_LABEL: Record<Exclude<Difficulty, "">, string> = {
+  basic: "базовый",
+  medium: "средний",
+  hard: "сложный",
+};
+
 export interface TestDoc {
   title: string;
   subject: string;
   author: string;
+  /** Класс или параллель: «5», «5–6», «10 профиль». */
+  gradeLevel: string;
+  difficulty: Difficulty;
   createdAt: number;
   updatedAt: number;
   /** Параметры запуска работы по умолчанию. */
@@ -345,4 +357,24 @@ export interface WorkResults {
   /** Именной урок: ученики класса, которые не писали работу. */
   absent: string[];
   questionPoints: number[];
+}
+
+// ── Библиотека тестов ─────────────────────────────────────────────────────
+
+export interface TestUsage {
+  /** Сколько раз тест проводился как работа. */
+  count: number;
+  lastAt: number | null;
+  lastClass: string | null;
+}
+
+export interface LibraryItem {
+  path: string;
+  title: string;
+  subject: string;
+  gradeLevel: string;
+  difficulty: Difficulty;
+  questionCount: number;
+  updatedAt: number;
+  usage: TestUsage;
 }

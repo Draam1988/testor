@@ -199,6 +199,8 @@ fn demo_test() -> TestDoc {
         title: "Дроби — демо".into(),
         subject: "Математика".into(),
         author: String::new(),
+        grade_level: String::new(),
+        difficulty: String::new(),
         created_at: 0,
         updated_at: 0,
         settings: serde_json::json!({}),

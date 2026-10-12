@@ -24,6 +24,8 @@ export function newTest(): TestDoc {
     title: "",
     subject: "",
     author: "",
+    gradeLevel: "",
+    difficulty: "",
     createdAt: 0,
     updatedAt: 0,
     settings: {},

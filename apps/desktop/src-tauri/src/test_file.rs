@@ -20,6 +20,12 @@ pub struct TestDoc {
     pub subject: String,
     #[serde(default)]
     pub author: String,
+    /// Класс или параллель, для которой тест: «5», «5–6», «10 профиль».
+    #[serde(default)]
+    pub grade_level: String,
+    /// Сложность: "basic" | "medium" | "hard" | "" (не указана).
+    #[serde(default)]
+    pub difficulty: String,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -140,6 +146,8 @@ fn write_db(path: &Path, doc: &TestDoc) -> AppResult<()> {
         meta.execute(params!["title", doc.title])?;
         meta.execute(params!["subject", doc.subject])?;
         meta.execute(params!["author", doc.author])?;
+        meta.execute(params!["grade_level", doc.grade_level])?;
+        meta.execute(params!["difficulty", doc.difficulty])?;
         meta.execute(params!["created_at", doc.created_at.to_string()])?;
         meta.execute(params!["updated_at", doc.updated_at.to_string()])?;
         meta.execute(params!["settings", doc.settings.to_string()])?;
@@ -261,11 +269,49 @@ pub fn load(path: &Path) -> AppResult<TestDoc> {
         title: get("title"),
         subject: get("subject"),
         author: get("author"),
+        grade_level: get("grade_level"),
+        difficulty: get("difficulty"),
         created_at: num("created_at"),
         updated_at: num("updated_at"),
         settings: serde_json::from_str(&get("settings")).unwrap_or_else(|_| empty_object()),
         questions,
         assets,
+    })
+}
+
+/// Карточка теста для библиотеки — без вопросов и картинок, читается быстро.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TestMeta {
+    pub title: String,
+    pub subject: String,
+    pub grade_level: String,
+    pub difficulty: String,
+    pub question_count: u32,
+    pub updated_at: u64,
+}
+
+pub fn read_meta(path: &Path) -> AppResult<TestMeta> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let app_id: i32 = conn
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(|_| AppError::new("Это не файл теста Тестора"))?;
+    if app_id != APPLICATION_ID {
+        return Err(AppError::new("Это не файл теста Тестора"));
+    }
+    let meta: BTreeMap<String, String> = conn
+        .prepare("SELECT key, value FROM meta")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let get = |k: &str| meta.get(k).cloned().unwrap_or_default();
+    let question_count: u32 = conn.query_row("SELECT COUNT(*) FROM questions", [], |r| r.get(0))?;
+    Ok(TestMeta {
+        title: get("title"),
+        subject: get("subject"),
+        grade_level: get("grade_level"),
+        difficulty: get("difficulty"),
+        question_count,
+        updated_at: get("updated_at").parse().unwrap_or(0),
     })
 }
 
@@ -287,6 +333,8 @@ mod tests {
             title: "Дроби".into(),
             subject: "Математика".into(),
             author: String::new(),
+            grade_level: "5".into(),
+            difficulty: "medium".into(),
             created_at: 0,
             updated_at: 0,
             settings: serde_json::json!({ "timerMinutes": 15 }),
@@ -333,6 +381,25 @@ mod tests {
         assert_eq!(loaded, saved);
         assert_eq!(loaded.questions[1].options[2].text, "4");
         assert!(!tmp_path(&path).exists());
+    }
+
+    #[test]
+    fn meta_without_loading_questions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.test");
+        save(&path, &sample(), 5).unwrap();
+        let m = read_meta(&path).unwrap();
+        assert_eq!(
+            m,
+            TestMeta {
+                title: "Дроби".into(),
+                subject: "Математика".into(),
+                grade_level: "5".into(),
+                difficulty: "medium".into(),
+                question_count: 2,
+                updated_at: 5,
+            }
+        );
     }
 
     #[test]

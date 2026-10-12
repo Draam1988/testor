@@ -2,6 +2,7 @@ mod error;
 mod history;
 mod journal;
 mod lessons;
+mod library;
 mod net;
 mod recent;
 mod reports;
@@ -83,14 +84,26 @@ fn recent_remove(app: AppHandle, path: String) -> AppResult<()> {
     recent::remove(&app, &path)
 }
 
+fn tests_dir_path(app: &AppHandle) -> AppResult<PathBuf> {
+    let dir = app.path().document_dir()?.join("Тестор");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
 /// Папка для тестов по умолчанию: «Документы/Тестор».
 #[tauri::command]
 fn tests_dir(app: AppHandle) -> AppResult<String> {
-    let dir = app.path().document_dir()?.join("Тестор");
-    std::fs::create_dir_all(&dir)?;
-    dir.into_os_string()
+    tests_dir_path(&app)?
+        .into_os_string()
         .into_string()
         .map_err(|_| AppError::new("Некорректный путь к папке документов"))
+}
+
+/// Библиотека тестов: папка «Документы/Тестор» + недавно открытые из других мест.
+#[tauri::command]
+fn library_list(app: AppHandle, j: State<Arc<journal::Journal>>) -> AppResult<Vec<library::LibraryItem>> {
+    let extra: Vec<String> = recent::list(&app)?.into_iter().filter(|r| r.exists).map(|r| r.path).collect();
+    library::list(&j, &tests_dir_path(&app)?, &extra)
 }
 
 // ── Журнал: классы и ученики ───────────────────────────────────────────
@@ -349,6 +362,7 @@ pub fn run() {
             recent_list,
             recent_remove,
             tests_dir,
+            library_list,
             classes_list,
             class_create,
             class_rename,

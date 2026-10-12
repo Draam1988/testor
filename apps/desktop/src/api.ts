@@ -4,6 +4,7 @@ import type {
   AddStudentsResult,
   AttemptReport,
   LessonSummary,
+  LibraryItem,
   QuestionStat,
   WorkResults,
   Lesson,
@@ -27,6 +28,7 @@ export const testSave = (path: string, doc: TestDoc) => invoke<TestDoc>("test_sa
 export const recentList = () => invoke<RecentTest[]>("recent_list");
 export const recentRemove = (path: string) => invoke<void>("recent_remove", { path });
 export const testsDir = () => invoke<string>("tests_dir");
+export const libraryList = () => invoke<LibraryItem[]>("library_list");
 
 // Журнал: классы и ученики
 export const classesList = () => invoke<SchoolClass[]>("classes_list");

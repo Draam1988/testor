@@ -21,14 +21,32 @@ const handlers: Record<string, (args: any) => unknown> = {
   qr_svg: () =>
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#ddd"/><text x="1" y="6" font-size="2">QR</text></svg>',
   tests_dir: () => "/Users/demo/Documents/Тестор",
+  library_list: () => [
+    ...[...files.entries()].map(([path, d]) => ({
+      path, title: d.title, subject: d.subject, gradeLevel: d.gradeLevel ?? "", difficulty: d.difficulty ?? "",
+      questionCount: d.questions.length, updatedAt: d.updatedAt, usage: { count: 0, lastAt: null, lastClass: null },
+    })),
+    { path: "/d/Дроби.test", title: "Дроби: сложение", subject: "Математика", gradeLevel: "5", difficulty: "basic", questionCount: 10, updatedAt: 3, usage: { count: 2, lastAt: Date.now() - 86400000, lastClass: "5А" } },
+    { path: "/d/Уравнения.test", title: "Линейные уравнения", subject: "Математика", gradeLevel: "7", difficulty: "hard", questionCount: 12, updatedAt: 2, usage: { count: 0, lastAt: null, lastClass: null } },
+    { path: "/d/Клетка.test", title: "Строение клетки", subject: "Биология", gradeLevel: "5", difficulty: "medium", questionCount: 8, updatedAt: 1, usage: { count: 1, lastAt: Date.now() - 5 * 86400000, lastClass: null } },
+    { path: "/d/Present.test", title: "Present Simple", subject: "Английский", gradeLevel: "6", difficulty: "", questionCount: 15, updatedAt: 0, usage: { count: 0, lastAt: null, lastClass: null } },
+  ],
   recent_list: () => recent,
   recent_remove: ({ path }) => {
     recent = recent.filter((r) => r.path !== path);
   },
   test_open: ({ path }) => {
     const doc = files.get(path);
-    if (!doc) throw "Файл не найден";
-    return doc;
+    if (doc) return doc;
+    if (path.startsWith("/d/")) {
+      return {
+        title: path.slice(3, -5), subject: "Математика", author: "", gradeLevel: "5", difficulty: "basic",
+        createdAt: 1, updatedAt: 1, settings: {}, assets: {},
+        questions: [{ id: "q1", type: "single", text: "2+2?", imageId: null, points: 1, data: {}, options: [
+          { id: "a", text: "4", imageId: null, correct: true }, { id: "b", text: "5", imageId: null, correct: false }] }],
+      };
+    }
+    throw "Файл не найден";
   },
   test_save: ({ path, doc }) => {
     const now = Date.now();
