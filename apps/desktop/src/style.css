@@ -596,3 +596,11 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .math svg { display: inline-block; vertical-align: middle; max-width: 100%; }
 .math { white-space: nowrap; }
 .math svg { font-size: 1.15em; }
+
+/* ── Формулы: редактор и поле ─────────────────────────────────── */
+.formula-pop { position: fixed; z-index: 80; width: 440px; max-width: calc(100vw - 16px); display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 7px; background: var(--bg); border: 1px solid var(--divider); box-shadow: var(--shadow-lg); }
+.formula-field math-field { display: block; width: 100%; min-width: 320px; font-size: 26px; color: var(--text); background: transparent; border: 1px solid var(--divider); border-radius: 4px; padding: 6px 10px; --caret-color: var(--accent); --selection-background-color: var(--accent-a07); }
+.formula-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 4px; }
+.formula-keys .btn { height: 32px; padding: 0 4px; font-size: 15px; }
+.formula-foot { display: flex; flex-direction: column; gap: 8px; }
+.formula-actions { display: flex; justify-content: flex-end; gap: 8px; }
