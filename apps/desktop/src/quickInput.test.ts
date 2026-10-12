@@ -131,4 +131,12 @@ ANSWER: B`);
     expect(q.question.options.map((o) => o.correct)).toEqual([false, true]);
     expect(q.warnings).toEqual([]);
   });
+
+  it("формулы $…$ сохраняются как есть", () => {
+    const [p] = parseQuickInput(`Чему равно $\\frac{1}{2}+\\frac{1}{4}$?
+*$\\frac{3}{4}$
+$\\frac{2}{6}$`);
+    expect(p.question.text).toBe("Чему равно $\\frac{1}{2}+\\frac{1}{4}$?");
+    expect(p.question.options.map((o) => o.text)).toEqual(["$\\frac{3}{4}$", "$\\frac{2}{6}$"]);
+  });
 });

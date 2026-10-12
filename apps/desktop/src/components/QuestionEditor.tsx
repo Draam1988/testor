@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { QUESTION_TYPES, type AnswerOption, type Asset, type Question, type QuestionType } from "@testor/shared";
-import { changeType, imageFromClipboard, move, newOption, questionIssues, toggleCorrect } from "../model";
+import { changeType, move, newOption, questionIssues, toggleCorrect } from "../model";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
+import { MathTextInput } from "./MathTextInput";
 import { ShortAnswerEditor } from "./ShortAnswerEditor";
 
 interface Props {
@@ -21,7 +22,6 @@ interface Props {
 
 export function QuestionEditor({ question: q, index, total, assets, onChange, addImage, onDuplicate, onDelete, autoFocus }: Props) {
   const [focusOption, setFocusOption] = useState<string | null>(null);
-  const textRef = useRef<HTMLTextAreaElement>(null);
   const issues = questionIssues(q);
   // «Верно / неверно»: тексты вариантов фиксированы, учитель лишь отмечает верный.
   const fixed = q.type === "truefalse";
@@ -29,17 +29,9 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
   // Фокус на поле нового варианта после добавления (Enter) или удаления (Backspace).
   useEffect(() => {
     if (!focusOption) return;
-    document.querySelector<HTMLInputElement>(`[data-option="${focusOption}"]`)?.focus();
+    document.querySelector<HTMLElement>(`[data-option="${focusOption}"]`)?.focus();
     setFocusOption(null);
   }, [focusOption]);
-
-  // Поле текста растёт вместе с содержимым.
-  useLayoutEffect(() => {
-    const el = textRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + 2}px`;
-  }, [q.text, q.id]);
 
   const setOptions = (options: AnswerOption[]) => onChange({ ...q, options });
   const patchOption = (id: string, patch: Partial<AnswerOption>) =>
@@ -62,13 +54,6 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
   const pickImage = async (file: File, apply: (id: string) => void) => {
     const id = await addImage(file);
     if (id) apply(id);
-  };
-
-  const pasteImage = (e: React.ClipboardEvent, apply: (id: string) => void) => {
-    const file = imageFromClipboard(e);
-    if (!file) return;
-    e.preventDefault();
-    pickImage(file, apply);
   };
 
   const choiceBody = () => (
@@ -94,25 +79,25 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
               {fixed ? (
                 <span className="option-text">{o.text}</span>
               ) : (
-              <input
-                data-option={o.id}
-                className="option-text"
-                placeholder={`Вариант ${i + 1}`}
-                value={o.text}
-                onChange={(e) => patchOption(o.id, { text: e.target.value })}
-                onPaste={(e) => pasteImage(e, (imageId) => patchOption(o.id, { imageId }))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    const next = q.options[i + 1];
-                    if (next) setFocusOption(next.id);
-                    else addOptionAfter(i);
-                  } else if (e.key === "Backspace" && !o.text && !o.imageId && q.options.length > 1) {
-                    e.preventDefault();
-                    removeOption(i);
-                  }
-                }}
-              />
+                <MathTextInput
+                  className="option-text"
+                  dataAttr={{ "data-option": o.id }}
+                  placeholder={`Вариант ${i + 1}`}
+                  value={o.text}
+                  onChange={(text) => patchOption(o.id, { text })}
+                  onPasteImage={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const next = q.options[i + 1];
+                      if (next) setFocusOption(next.id);
+                      else addOptionAfter(i);
+                    } else if (e.key === "Backspace" && !o.text && !o.imageId && q.options.length > 1) {
+                      e.preventDefault();
+                      removeOption(i);
+                    }
+                  }}
+                />
               )}
               {!fixed && o.imageId && (
                 <ImageSlot
@@ -159,7 +144,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
           <Icon name="plus" /> Вариант
         </button>
         <span className="small muted">
-          <kbd>Enter</kbd> — следующий вариант · <kbd>Backspace</kbd> в пустом — удалить · картинку можно вставить из буфера
+          <kbd>Enter</kbd> — следующий вариант · <kbd>Backspace</kbd> в пустом — удалить · картинку можно вставить из буфера · <kbd>Alt</kbd>+<kbd>=</kbd> — формула
         </span>
       </div>
       )}
@@ -206,16 +191,21 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
         </label>
       </div>
 
-      <textarea
-        ref={textRef}
-        className="input qtext-input"
-        placeholder="Текст вопроса"
-        rows={2}
-        value={q.text}
-        autoFocus={autoFocus}
-        onChange={(e) => onChange({ ...q, text: e.target.value })}
-        onPaste={(e) => pasteImage(e, (imageId) => onChange({ ...q, imageId }))}
-      />
+      <div className="qtext-row">
+        <MathTextInput
+          multiline
+          className="input qtext-input"
+          placeholder="Текст вопроса"
+          value={q.text}
+          autoFocus={autoFocus}
+          onChange={(text) => onChange({ ...q, text })}
+          onPasteImage={(file) => pickImage(file, (imageId) => onChange({ ...q, imageId }))}
+        >
+          <button className="btn btn-ghost sigma" title="Вставить формулу (Alt+=)">
+            ∑
+          </button>
+        </MathTextInput>
+      </div>
 
       <ImageSlot
         asset={q.imageId ? assets[q.imageId] : undefined}

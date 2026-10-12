@@ -604,3 +604,12 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .formula-keys .btn { height: 32px; padding: 0 4px; font-size: 15px; }
 .formula-foot { display: flex; flex-direction: column; gap: 8px; }
 .formula-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.mti { white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
+.mti:focus { outline: none; }
+.mti:empty::before { content: attr(data-placeholder); color: var(--n500); font-weight: 400; font-style: italic; pointer-events: none; }
+.mti .math-chip { display: inline-block; vertical-align: middle; margin: 0 2px; padding: 0 3px; border-radius: 3px; background: var(--accent-a07); cursor: pointer; user-select: all; }
+.mti .math-chip svg { display: inline-block; vertical-align: middle; font-size: 1.1em; }
+.qtext-row { position: relative; }
+.qtext-row .sigma { position: absolute; top: 8px; right: 8px; height: 30px; min-width: 30px; padding: 0 8px; font-size: 18px; }
+.qtext-row .qtext-input { padding-right: 52px; }
+.formula-field math-field::part(virtual-keyboard-toggle), .formula-field math-field::part(menu-toggle) { display: none; }

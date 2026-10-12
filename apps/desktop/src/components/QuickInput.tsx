@@ -73,7 +73,7 @@ export function QuickInput({ onAdd, onClose }: Props) {
               <b>Вопросы</b> — через пустую строку, номер необязателен. <b>Верный ответ</b> — <code>*</code> или <code>+</code> в
               начале варианта либо строка <code>Ответ: а, в</code>. <b>Варианты</b> можно помечать <code>а)</code> <code>a.</code>{" "}
               <code>1)</code> <code>-</code>. <b>Баллы</b> — <code>(2 балла)</code> в конце вопроса. <b>Краткий ответ</b> — без вариантов,
-              строка <code>Ответ: 0,5; 1/2</code>.
+              строка <code>Ответ: 0,5; 1/2</code>. <b>Формулы</b> — <code>{"$\\frac{1}{2}$"}</code>.
             </div>
           </div>
           <div className="quick-right">
