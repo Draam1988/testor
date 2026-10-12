@@ -57,7 +57,7 @@ impl GradeScale {
 }
 
 /// Параметры запуска работы.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkSettings {
     /// Время на работу в минутах; None — без ограничения.
@@ -68,6 +68,25 @@ pub struct WorkSettings {
     /// Показывать ли ученику правильные ответы в разборе.
     pub show_correct: bool,
     pub grade_scale: GradeScale,
+    /// Запрет перевыбора: ученик нажимает «Ответить», и ответ больше не меняется.
+    pub lock_answers: bool,
+    /// Ученик может сохранить разбор картинкой (если результат ему показан).
+    pub allow_download: bool,
+}
+
+impl Default for WorkSettings {
+    fn default() -> Self {
+        Self {
+            timer_minutes: None,
+            shuffle_questions: false,
+            shuffle_options: false,
+            results: ResultsPolicy::default(),
+            show_correct: false,
+            grade_scale: GradeScale::default(),
+            lock_answers: false,
+            allow_download: true,
+        }
+    }
 }
 
 /// Процент выполнения (0–100).
@@ -467,6 +486,23 @@ impl Journal {
         if q.kind == "single" && option_ids.len() > 1 {
             return Err(AppError::new("В этом вопросе можно выбрать только один ответ"));
         }
+        if work.settings.lock_answers {
+            if option_ids.is_empty() {
+                return Err(AppError::new("Выберите ответ"));
+            }
+            let exists = self
+                .conn()
+                .query_row(
+                    "SELECT 1 FROM answers WHERE attempt_id = ?1 AND question_id = ?2",
+                    params![attempt.id, question_id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if exists {
+                return Err(AppError::new("Ответ уже принят — изменить его нельзя"));
+            }
+        }
 
         if option_ids.is_empty() {
             self.conn().execute(
@@ -704,6 +740,21 @@ pub(crate) mod tests {
         assert_eq!(a.score, Some(3.0));
         // После сдачи ответы не принимаются.
         assert!(j.save_answer(&w, &a, "q1", &ids(&["b"]), 17_000).is_err());
+    }
+
+    #[test]
+    fn locked_answers_cannot_change() {
+        let (j, w, pid) = setup(WorkSettings { lock_answers: true, ..Default::default() });
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        assert!(j.save_answer(&w, &a, "q1", &[], 12_000).is_err(), "пустой ответ не принимается");
+        j.save_answer(&w, &a, "q1", &ids(&["b"]), 12_000).unwrap();
+        let err = j.save_answer(&w, &a, "q1", &ids(&["a"]), 13_000).unwrap_err();
+        assert!(err.0.contains("изменить его нельзя"));
+        // Засчитан первый (принятый) ответ.
+        assert_eq!(j.answers(&a.id).unwrap()["q1"], ids(&["b"]));
+        // Без запрета — перевыбор работает (по умолчанию).
+        assert!(!WorkSettings::default().lock_answers);
+        assert!(WorkSettings::default().allow_download);
     }
 
     #[test]

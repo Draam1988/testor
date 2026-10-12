@@ -255,6 +255,10 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       Перемешать варианты ответов
                     </Check>
                     <div className="hint indent">У каждого ученика свой порядок — соседям сложнее списать.</div>
+                    <Check checked={settings.lockAnswers} onChange={(v) => setSettings({ ...settings, lockAnswers: v })}>
+                      Запретить менять ответ
+                    </Check>
+                    <div className="hint indent">Ученик выбирает и нажимает «Ответить» — после этого ответ не изменить.</div>
                   </div>
                 </div>
 
@@ -269,9 +273,14 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       </Radio>
                     ))}
                     {settings.results !== "never" && (
-                      <Check checked={settings.showCorrect} onChange={(v) => setSettings({ ...settings, showCorrect: v })}>
-                        Показывать в разборе правильные ответы
-                      </Check>
+                      <>
+                        <Check checked={settings.showCorrect} onChange={(v) => setSettings({ ...settings, showCorrect: v })}>
+                          Показывать в разборе правильные ответы
+                        </Check>
+                        <Check checked={settings.allowDownload} onChange={(v) => setSettings({ ...settings, allowDownload: v })}>
+                          Разрешить сохранить разбор картинкой
+                        </Check>
+                      </>
                     )}
                   </div>
 

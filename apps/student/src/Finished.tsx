@@ -8,6 +8,27 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
   const [report, setReport] = useState<AttemptReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  /** Сохранить разбор картинкой — код рисования грузится только по нажатию. */
+  const saveReport = async () => {
+    if (!report) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const { renderReportImage, saveImage } = await import("./reportImage");
+      await saveImage(await renderReportImage(report));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const saveButton = work.allowDownload && (
+    <button class="btn btn-secondary btn-block" style={{ fontSize: 17 }} disabled={saving} onClick={saveReport}>
+      <Icon name="download" size={18} /> {saving ? "Готовлю картинку…" : "Сохранить разбор"}
+    </button>
+  );
 
   useEffect(() => {
     if (!work.resultsAvailable) return;
@@ -71,6 +92,8 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
           <button class="btn btn-primary btn-block" style={{ fontSize: 17 }} onClick={() => setShowDetails(true)}>
             Разбор по вопросам <Icon name="chev" size={18} />
           </button>
+          {saveButton}
+          {error && <p class="error-text center-text">{error}</p>}
           <p class="note small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
         </div>
       ) : (
@@ -108,7 +131,11 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
               })}
             </div>
           ))}
-          <button class="link muted" style={{ marginTop: 16, alignSelf: "center" }} onClick={() => setShowDetails(false)}>
+          <div class="buttons" style={{ marginTop: 20 }}>
+            {saveButton}
+            {error && <p class="error-text center-text">{error}</p>}
+          </div>
+          <button class="link muted" style={{ marginTop: 12, alignSelf: "center" }} onClick={() => setShowDetails(false)}>
             Свернуть разбор
           </button>
         </div>

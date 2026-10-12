@@ -1,0 +1,226 @@
+// Разбор работы картинкой (JPG): рисуется на canvas теми же шрифтами, что на экране.
+import { formatScore, type AttemptReport } from "@testor/shared";
+import { assetUrl } from "./api";
+
+const W = 1080;
+const PAD = 72;
+const INNER = W - PAD * 2;
+const C = {
+  bg: "#f3f2f2",
+  text: "#201f1d",
+  muted: "#7d7979",
+  divider: "rgba(32,31,29,0.16)",
+  accent: "#7d5411",
+  ok: "#5d7a45",
+  bad: "#a4473b",
+  warn: "#9a6d1f",
+};
+const HEAD = '"Cormorant Garamond", Georgia, serif';
+const BODY = '"Lora", Georgia, serif';
+const gradeColor = (g: number) => (g >= 4 ? C.ok : g === 3 ? C.warn : C.bad);
+
+/** Перенос текста по словам в пределах ширины. */
+function wrap(ctx: CanvasRenderingContext2D, text: string, width: number): string[] {
+  const lines: string[] = [];
+  for (const para of text.split("\n")) {
+    let line = "";
+    for (const word of para.split(/\s+/)) {
+      const probe = line ? `${line} ${word}` : word;
+      if (ctx.measureText(probe).width > width && line) {
+        lines.push(line);
+        line = word;
+      } else line = probe;
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+async function loadImages(report: AttemptReport): Promise<Map<string, ImageBitmap | HTMLImageElement>> {
+  const ids = new Set<string>();
+  for (const q of report.questions) {
+    if (q.imageId) ids.add(q.imageId);
+    for (const o of q.options) if (o.imageId) ids.add(o.imageId);
+  }
+  const map = new Map<string, ImageBitmap | HTMLImageElement>();
+  await Promise.all(
+    [...ids].map(
+      (id) =>
+        new Promise<void>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            map.set(id, img);
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = assetUrl(report.workId, id);
+        }),
+    ),
+  );
+  return map;
+}
+
+/** Нарисовать разбор. dry = только измерить высоту. Возвращает итоговую высоту. */
+function draw(
+  ctx: CanvasRenderingContext2D,
+  r: AttemptReport,
+  images: Map<string, ImageBitmap | HTMLImageElement>,
+  dry: boolean,
+): number {
+  let y = PAD;
+  const text = (s: string, x: number, font: string, color: string, align: CanvasTextAlign = "left") => {
+    if (dry) return;
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.fillText(s, x, y);
+  };
+  const rule = (color = C.divider, width = 1) => {
+    if (!dry) {
+      ctx.fillStyle = color;
+      ctx.fillRect(PAD, y, INNER, width);
+    }
+  };
+  const image = (id: string | null, maxW: number, x = PAD) => {
+    const img = id ? images.get(id) : undefined;
+    if (!img) return;
+    const scale = Math.min(1, maxW / img.width, 320 / img.height);
+    const w = img.width * scale;
+    const h = img.height * scale;
+    if (!dry) ctx.drawImage(img, x, y, w, h);
+    y += h + 16;
+  };
+
+  // Шапка
+  y += 20;
+  text("ТЕСТОР", PAD, `600 26px ${HEAD}`, C.text);
+  text(new Date().toLocaleDateString("ru-RU"), W - PAD, `22px ${BODY}`, C.muted, "right");
+  y += 56;
+  ctx.font = `600 52px ${HEAD}`;
+  for (const line of wrap(ctx, r.title, INNER)) {
+    text(line, PAD, `600 52px ${HEAD}`, C.text);
+    y += 58;
+  }
+  text(r.name, PAD, `30px ${BODY}`, C.muted);
+  y += 40;
+  rule(C.text);
+  y += 24;
+
+  // Оценка и итог
+  const gradeTop = y;
+  y += 150;
+  text(String(r.grade), PAD, `400 190px ${HEAD}`, gradeColor(r.grade));
+  const right = r.questions.filter((q) => q.isCorrect).length;
+  const statsX = PAD + 190;
+  const yy = y;
+  y = gradeTop + 70;
+  text(`${formatScore(r.score)} из ${formatScore(r.maxScore)} баллов`, statsX, `600 40px ${HEAD}`, C.text);
+  y += 50;
+  text(`${Math.round(r.percent)}% · верно ${right} из ${r.questions.length}`, statsX, `28px ${BODY}`, C.muted);
+  // У цифр Cormorant старый стиль: «3», «4», «5» уходят ниже строки — запас под хвост.
+  y = yy + 64;
+  rule();
+  y += 20;
+
+  // Вопросы
+  for (const q of r.questions) {
+    y += 34;
+    text(q.isCorrect ? "✓" : "✗", PAD, `600 30px ${BODY}`, q.isCorrect ? C.ok : C.bad);
+    text(`ВОПРОС ${q.number}`, PAD + 40, `22px ${BODY}`, C.muted);
+    text(`${formatScore(q.earned)} / ${formatScore(q.points)}`, W - PAD, `600 30px ${HEAD}`, C.text, "right");
+    y += 18;
+    if (q.text) {
+      ctx.font = `600 36px ${HEAD}`;
+      for (const line of wrap(ctx, q.text, INNER)) {
+        y += 40;
+        text(line, PAD, `600 36px ${HEAD}`, C.text);
+      }
+      y += 16;
+    }
+    image(q.imageId, INNER);
+    if (!q.answered) {
+      y += 26;
+      text("Нет ответа", PAD, `italic 24px ${BODY}`, C.muted);
+      y += 6;
+    }
+    for (const o of q.options) {
+      const color =
+        o.correct === true ? C.ok : !o.chosen ? C.muted : o.correct === false ? C.bad : q.isCorrect ? C.ok : C.bad;
+      const note = o.chosen && o.correct === true ? "ваш ответ · верно" : o.correct === true ? "верный" : o.chosen ? "ваш ответ" : "";
+      ctx.font = `28px ${BODY}`;
+      const lines = wrap(ctx, o.text || "(картинка)", INNER - 240);
+      y += 38;
+      if (!dry) {
+        ctx.beginPath();
+        ctx.arc(PAD + 9, y - 9, 8, 0, Math.PI * 2);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        if (o.chosen) {
+          ctx.fillStyle = color;
+          ctx.fill();
+        }
+      }
+      lines.forEach((line, i) => {
+        if (i) y += 36;
+        text(line, PAD + 34, `28px ${BODY}`, color);
+      });
+      if (note) text(note, W - PAD, `italic 22px ${BODY}`, color, "right");
+      if (o.imageId) {
+        y += 14;
+        image(o.imageId, 360, PAD + 34);
+      }
+    }
+    y += 28;
+    rule();
+  }
+  y += 40;
+  text("Сохранено в Тесторе", PAD, `italic 22px ${BODY}`, C.muted);
+  return y + PAD - 20;
+}
+
+/** JPG-файл с разбором. */
+export async function renderReportImage(report: AttemptReport): Promise<File> {
+  // Шрифты страницы уже загружены, но нужные начертания могли ещё не понадобиться — догружаем.
+  await Promise.all(
+    [`600 52px ${HEAD}`, `400 190px ${HEAD}`, `28px ${BODY}`, `italic 22px ${BODY}`].map((f) =>
+      document.fonts?.load(f, "Тестор 0123").catch(() => []),
+    ),
+  );
+  const images = await loadImages(report);
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d")!;
+  const height = Math.ceil(draw(ctx, report, images, true));
+  canvas.width = W;
+  canvas.height = height;
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, height);
+  ctx.textBaseline = "alphabetic";
+  draw(ctx, report, images, false);
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Не удалось создать картинку"))), "image/jpeg", 0.9),
+  );
+  const safe = `${report.title} — ${report.name}`.replace(/[\\/:*?"<>|]/g, "_");
+  return new File([blob], `Разбор — ${safe}.jpg`, { type: "image/jpeg" });
+}
+
+/** Сохранить картинку: на телефоне — через «Поделиться» (там «Сохранить изображение»), иначе — скачать. */
+export async function saveImage(file: File): Promise<void> {
+  const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
+  if (nav.canShare?.({ files: [file] })) {
+    try {
+      await nav.share({ files: [file], title: file.name });
+      return;
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return; // ученик закрыл окно
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}

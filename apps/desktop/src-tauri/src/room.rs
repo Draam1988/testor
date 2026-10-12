@@ -254,6 +254,8 @@ pub struct StudentWork {
     pub results_available: bool,
     /// Когда ученик увидит результат — чтобы телефон знал, что пообещать.
     pub results: crate::works::ResultsPolicy,
+    /// Можно сохранить разбор картинкой.
+    pub allow_download: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -344,6 +346,7 @@ fn student_work(journal: &Journal, lesson_id: &str, participant_id: &str) -> App
         my_status,
         results_available,
         results: work.settings.results,
+        allow_download: work.settings.allow_download,
     }))
 }
 

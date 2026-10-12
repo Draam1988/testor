@@ -43,6 +43,8 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   const [work, setWork] = useState<WorkPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
+  // Запрет перевыбора: выбор — черновик, «Ответить» закрепляет его в answers.
+  const [drafts, setDrafts] = useState<Answers>({});
   const [index, setIndex] = useState(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -134,19 +136,39 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   const total = work.questions.length;
   const answeredCount = work.questions.filter((x) => answers[x.id]?.length).length;
 
+  const locked = work.lockAnswers;
+  const isCommitted = (qid: string) => locked && !!answers[qid]?.length;
+  /** Что показано выбранным: принятый ответ или (при запрете перевыбора) черновик. */
+  const selected = (qid: string) => (locked && !answers[qid]?.length ? drafts[qid] : answers[qid]) ?? [];
+
+  const send = (qid: string, ids: string[]) => {
+    setAnswers((a) => ({ ...a, [qid]: ids }));
+    pending.current = { ...pending.current, [qid]: ids };
+    savePending(work.workId, pending.current);
+    setPendingCount(Object.keys(pending.current).length);
+    flush();
+  };
+
   const choose = (question: PublicQuestion, optionId: string) => {
-    const current = answers[question.id] ?? [];
+    if (isCommitted(question.id)) return;
+    const current = selected(question.id);
     const next =
       question.type === "single"
         ? [optionId]
         : current.includes(optionId)
           ? current.filter((id) => id !== optionId)
           : [...current, optionId];
-    setAnswers({ ...answers, [question.id]: next });
-    pending.current = { ...pending.current, [question.id]: next };
-    savePending(work.workId, pending.current);
-    setPendingCount(Object.keys(pending.current).length);
-    flush();
+    if (locked) setDrafts({ ...drafts, [question.id]: next });
+    else send(question.id, next);
+  };
+
+  /** «Ответить» (запрет перевыбора): закрепить черновик и перейти к следующему неотвеченному. */
+  const commit = () => {
+    const ids = drafts[q.id];
+    if (!ids?.length) return;
+    send(q.id, ids);
+    const nextOpen = work.questions.findIndex((x, i) => i > index && !answers[x.id]?.length);
+    if (nextOpen >= 0) setIndex(nextOpen);
   };
 
   const submit = async () => {
@@ -206,11 +228,12 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         <div class="note">{q.type === "single" ? "Выберите один ответ" : "Выберите все верные ответы"}</div>
         <div class="options">
           {q.options.map((o, i) => {
-            const on = (answers[q.id] ?? []).includes(o.id);
+            const on = selected(q.id).includes(o.id);
             return (
               <button
                 key={o.id}
-                class={on ? "opt on" : "opt"}
+                class={`opt${on ? " on" : ""}${isCommitted(q.id) ? " locked" : ""}`}
+                aria-disabled={isCommitted(q.id)}
                 role={q.type === "single" ? "radio" : "checkbox"}
                 aria-checked={on}
                 onClick={() => choose(q, o.id)}
@@ -229,6 +252,12 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         </div>
       </div>
 
+      {isCommitted(q.id) && (
+        <div class="note small center-text locked-note">
+          <Icon name="check" size={13} stroke={1.6} /> Ответ принят — изменить его нельзя
+        </div>
+      )}
+
       <div class="work-foot">
         <div class={syncFailed || !online ? "sync off" : "sync"}>
           {syncFailed || !online ? (
@@ -245,7 +274,11 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
           <button class="btn btn-secondary" disabled={index === 0} onClick={() => setIndex(index - 1)}>
             <Icon name="back" size={18} /> Назад
           </button>
-          {isLast ? (
+          {locked && !isCommitted(q.id) ? (
+            <button class="btn btn-primary" disabled={!drafts[q.id]?.length} onClick={commit}>
+              Ответить <Icon name="check" size={18} />
+            </button>
+          ) : isLast ? (
             <button class="btn btn-primary" onClick={() => setConfirmSubmit(true)}>
               Сдать работу
             </button>
@@ -255,7 +288,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
             </button>
           )}
         </div>
-        {!isLast && (
+        {(!isLast || (locked && !isCommitted(q.id))) && (
           <button class="link foot-link" onClick={() => setConfirmSubmit(true)}>
             Сдать работу
           </button>

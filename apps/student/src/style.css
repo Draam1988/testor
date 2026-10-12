@@ -214,3 +214,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .center-text { text-align: center; }
 .icon-accent { color: var(--accent); }
+.opt.locked { cursor: default; }
+.opt.locked:not(.on) { opacity: 0.55; }
+.locked-note { display: flex; justify-content: center; align-items: center; gap: 6px; padding: 0 24px 12px; color: var(--ok); }

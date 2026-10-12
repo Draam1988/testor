@@ -11,7 +11,8 @@
 //!   /dev/work?timer=2&shuffle=1   запустить демо-тест (таймер в минутах, перемешивание)
 //!   /dev/work_end                 завершить работу
 //!   /dev/extend?min=1             добавить время
-//!   (у /dev/work ещё results=immediate|manual|never и show=1 — показывать правильные)
+//!   (у /dev/work ещё results=immediate|manual|never, show=1 — показывать правильные,
+//!    lock=1 — запрет перевыбора, nodl=1 — без сохранения разбора картинкой)
 //!   /dev/release                  открыть результаты
 
 use crate::journal::Journal;
@@ -109,6 +110,8 @@ pub fn run() {
                                 _ => ResultsPolicy::Immediate,
                             },
                             show_correct: q.contains_key("show"),
+                            lock_answers: q.contains_key("lock"),
+                            allow_download: !q.contains_key("nodl"),
                             ..Default::default()
                         };
                         let res = j.start_work(&l.id, &demo_test(), None, &settings, now_ms());

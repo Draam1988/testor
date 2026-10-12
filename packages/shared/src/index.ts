@@ -214,6 +214,10 @@ export interface WorkSettings {
   /** Показывать ли ученику правильные ответы в разборе. */
   showCorrect: boolean;
   gradeScale: GradeScale;
+  /** Запрет перевыбора: ученик нажимает «Ответить», и ответ больше не меняется. */
+  lockAnswers: boolean;
+  /** Ученик может сохранить разбор картинкой. */
+  allowDownload: boolean;
 }
 
 export const DEFAULT_WORK_SETTINGS: WorkSettings = {
@@ -223,6 +227,8 @@ export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   results: "immediate",
   showCorrect: false,
   gradeScale: DEFAULT_GRADE_SCALE,
+  lockAnswers: false,
+  allowDownload: true,
 };
 
 export interface Work {
@@ -261,6 +267,8 @@ export interface StudentWork {
   /** Можно запросить свой результат (GET /api/work/result). */
   resultsAvailable: boolean;
   results: ResultsPolicy;
+  /** Можно сохранить разбор картинкой. */
+  allowDownload: boolean;
 }
 
 /** Вопрос для телефона — без отметок правильных ответов. */
@@ -277,6 +285,8 @@ export interface PublicQuestion {
 export interface WorkPayload {
   workId: string;
   title: string;
+  /** Запрет перевыбора: кнопка «Ответить», после неё ответ не меняется. */
+  lockAnswers: boolean;
   deadlineAt: number | null;
   serverNow: number;
   questions: PublicQuestion[];
