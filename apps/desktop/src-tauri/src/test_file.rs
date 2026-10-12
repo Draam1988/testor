@@ -1,0 +1,376 @@
+//! Файл теста `*.test` — база SQLite с содержимым одного теста (без результатов).
+
+use crate::error::{AppError, AppResult};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use rusqlite::{params, Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// Метка файла Тестора в заголовке SQLite (PRAGMA application_id): "TSTR".
+pub const APPLICATION_ID: i32 = 0x5453_5452;
+/// Версия схемы файла (PRAGMA user_version). Повышается при несовместимых изменениях.
+pub const SCHEMA_VERSION: i32 = 1;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TestDoc {
+    pub title: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+    /// Параметры запуска работы по умолчанию (таймер, перемешивание и т.п.).
+    #[serde(default = "empty_object")]
+    pub settings: serde_json::Value,
+    pub questions: Vec<Question>,
+    /// Картинки: id → данные. Сохраняются только те, на которые есть ссылки.
+    #[serde(default)]
+    pub assets: BTreeMap<String, Asset>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub id: String,
+    /// "single" | "multiple"; новые типы добавляются без смены схемы.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub text: String,
+    #[serde(default)]
+    pub image_id: Option<String>,
+    pub points: f64,
+    /// Настройки, специфичные для типа вопроса.
+    #[serde(default = "empty_object")]
+    pub data: serde_json::Value,
+    pub options: Vec<AnswerOption>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerOption {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub image_id: Option<String>,
+    pub correct: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Asset {
+    pub mime: String,
+    /// Содержимое в base64 — так картинки передаются в интерфейс.
+    pub data: String,
+}
+
+fn empty_object() -> serde_json::Value {
+    serde_json::Value::Object(Default::default())
+}
+
+const SCHEMA: &str = "
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE questions (
+    id TEXT PRIMARY KEY,
+    pos INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    text TEXT NOT NULL,
+    image_id TEXT,
+    points REAL NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE TABLE options (
+    id TEXT PRIMARY KEY,
+    question_id TEXT NOT NULL REFERENCES questions(id),
+    pos INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    image_id TEXT,
+    correct INTEGER NOT NULL
+);
+CREATE TABLE assets (id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL);
+";
+
+/// Сохраняет тест. Пишет во временный файл рядом и атомарно переименовывает,
+/// чтобы сбой посреди записи не испортил существующий файл.
+pub fn save(path: &Path, doc: &TestDoc, now: u64) -> AppResult<TestDoc> {
+    let mut doc = doc.clone();
+    if doc.created_at == 0 {
+        doc.created_at = now;
+    }
+    doc.updated_at = now;
+
+    let used: HashSet<&str> = doc
+        .questions
+        .iter()
+        .flat_map(|q| {
+            std::iter::once(q.image_id.as_deref())
+                .chain(q.options.iter().map(|o| o.image_id.as_deref()))
+        })
+        .flatten()
+        .collect();
+    doc.assets.retain(|id, _| used.contains(id.as_str()));
+
+    let tmp = tmp_path(path);
+    let _ = std::fs::remove_file(&tmp);
+    let result = write_db(&tmp, &doc).and_then(|_| Ok(std::fs::rename(&tmp, path)?));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map(|_| doc)
+}
+
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+fn write_db(path: &Path, doc: &TestDoc) -> AppResult<()> {
+    let mut conn = Connection::open(path)?;
+    conn.pragma_update(None, "application_id", APPLICATION_ID)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    conn.execute_batch(SCHEMA)?;
+
+    let tx = conn.transaction()?;
+    {
+        let mut meta = tx.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2)")?;
+        meta.execute(params!["title", doc.title])?;
+        meta.execute(params!["subject", doc.subject])?;
+        meta.execute(params!["author", doc.author])?;
+        meta.execute(params!["created_at", doc.created_at.to_string()])?;
+        meta.execute(params!["updated_at", doc.updated_at.to_string()])?;
+        meta.execute(params!["settings", doc.settings.to_string()])?;
+
+        let mut q_stmt = tx.prepare(
+            "INSERT INTO questions (id, pos, type, text, image_id, points, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        let mut o_stmt = tx.prepare(
+            "INSERT INTO options (id, question_id, pos, text, image_id, correct)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for (qi, q) in doc.questions.iter().enumerate() {
+            q_stmt.execute(params![
+                q.id,
+                qi as i64,
+                q.kind,
+                q.text,
+                q.image_id,
+                q.points,
+                q.data.to_string()
+            ])?;
+            for (oi, o) in q.options.iter().enumerate() {
+                o_stmt.execute(params![o.id, q.id, oi as i64, o.text, o.image_id, o.correct])?;
+            }
+        }
+
+        let mut a_stmt = tx.prepare("INSERT INTO assets (id, mime, data) VALUES (?1, ?2, ?3)")?;
+        for (id, a) in &doc.assets {
+            let bytes = B64
+                .decode(&a.data)
+                .map_err(|_| AppError::new("Повреждённая картинка в тесте"))?;
+            a_stmt.execute(params![id, a.mime, bytes])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn load(path: &Path) -> AppResult<TestDoc> {
+    if !path.exists() {
+        return Err(AppError::new("Файл не найден"));
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let not_test = || AppError::new("Это не файл теста Тестора");
+
+    let app_id: i32 = conn
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(|_| not_test())?;
+    if app_id != APPLICATION_ID {
+        return Err(not_test());
+    }
+    let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(AppError::new(
+            "Тест создан в более новой версии Тестора — обновите программу",
+        ));
+    }
+
+    let meta: BTreeMap<String, String> = conn
+        .prepare("SELECT key, value FROM meta")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let get = |k: &str| meta.get(k).cloned().unwrap_or_default();
+    let num = |k: &str| get(k).parse::<u64>().unwrap_or(0);
+
+    let mut options: BTreeMap<String, Vec<AnswerOption>> = BTreeMap::new();
+    let mut o_stmt =
+        conn.prepare("SELECT question_id, id, text, image_id, correct FROM options ORDER BY pos")?;
+    let rows = o_stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            AnswerOption {
+                id: r.get(1)?,
+                text: r.get(2)?,
+                image_id: r.get(3)?,
+                correct: r.get(4)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (qid, opt) = row?;
+        options.entry(qid).or_default().push(opt);
+    }
+
+    let mut q_stmt = conn
+        .prepare("SELECT id, type, text, image_id, points, data FROM questions ORDER BY pos")?;
+    let questions = q_stmt
+        .query_map([], |r| {
+            let id: String = r.get(0)?;
+            let data: String = r.get(5)?;
+            Ok(Question {
+                options: options.remove(&id).unwrap_or_default(),
+                id,
+                kind: r.get(1)?,
+                text: r.get(2)?,
+                image_id: r.get(3)?,
+                points: r.get(4)?,
+                data: serde_json::from_str(&data).unwrap_or_else(|_| empty_object()),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut a_stmt = conn.prepare("SELECT id, mime, data FROM assets")?;
+    let assets = a_stmt
+        .query_map([], |r| {
+            let bytes: Vec<u8> = r.get(2)?;
+            Ok((
+                r.get::<_, String>(0)?,
+                Asset {
+                    mime: r.get(1)?,
+                    data: B64.encode(bytes),
+                },
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    Ok(TestDoc {
+        title: get("title"),
+        subject: get("subject"),
+        author: get("author"),
+        created_at: num("created_at"),
+        updated_at: num("updated_at"),
+        settings: serde_json::from_str(&get("settings")).unwrap_or_else(|_| empty_object()),
+        questions,
+        assets,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> TestDoc {
+        let mut assets = BTreeMap::new();
+        assets.insert(
+            "img1".into(),
+            Asset { mime: "image/png".into(), data: B64.encode([1u8, 2, 3]) },
+        );
+        assets.insert(
+            "unused".into(),
+            Asset { mime: "image/png".into(), data: B64.encode([9u8]) },
+        );
+        TestDoc {
+            title: "Дроби".into(),
+            subject: "Математика".into(),
+            author: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            settings: serde_json::json!({ "timerMinutes": 15 }),
+            questions: vec![
+                Question {
+                    id: "q1".into(),
+                    kind: "single".into(),
+                    text: "1/2 + 1/4 = ?".into(),
+                    image_id: Some("img1".into()),
+                    points: 1.0,
+                    data: empty_object(),
+                    options: vec![
+                        AnswerOption { id: "a".into(), text: "3/4".into(), image_id: None, correct: true },
+                        AnswerOption { id: "b".into(), text: "2/6".into(), image_id: None, correct: false },
+                    ],
+                },
+                Question {
+                    id: "q2".into(),
+                    kind: "multiple".into(),
+                    text: "Чётные?".into(),
+                    image_id: None,
+                    points: 2.5,
+                    data: empty_object(),
+                    options: vec![
+                        AnswerOption { id: "c".into(), text: "2".into(), image_id: None, correct: true },
+                        AnswerOption { id: "d".into(), text: "3".into(), image_id: None, correct: false },
+                        AnswerOption { id: "e".into(), text: "4".into(), image_id: None, correct: true },
+                    ],
+                },
+            ],
+            assets,
+        }
+    }
+
+    #[test]
+    fn roundtrip_keeps_content_and_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Дроби.test");
+        let saved = save(&path, &sample(), 1000).unwrap();
+        assert_eq!(saved.created_at, 1000);
+        assert_eq!(saved.updated_at, 1000);
+
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded, saved);
+        assert_eq!(loaded.questions[1].options[2].text, "4");
+        assert!(!tmp_path(&path).exists());
+    }
+
+    #[test]
+    fn drops_unreferenced_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.test");
+        save(&path, &sample(), 1).unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(loaded.assets.contains_key("img1"));
+        assert!(!loaded.assets.contains_key("unused"));
+    }
+
+    #[test]
+    fn resave_overwrites_and_keeps_created_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.test");
+        let first = save(&path, &sample(), 1).unwrap();
+        let mut edited = first.clone();
+        edited.questions.remove(0);
+        save(&path, &edited, 2).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.questions.len(), 1);
+        assert_eq!(loaded.created_at, 1);
+        assert_eq!(loaded.updated_at, 2);
+    }
+
+    #[test]
+    fn rejects_foreign_files() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let text = dir.path().join("notes.test");
+        std::fs::write(&text, "просто текст").unwrap();
+        assert!(load(&text).is_err());
+
+        let other_db = dir.path().join("other.test");
+        Connection::open(&other_db).unwrap().execute_batch("CREATE TABLE x (y);").unwrap();
+        assert_eq!(load(&other_db).unwrap_err().0, "Это не файл теста Тестора");
+
+        assert_eq!(load(&dir.path().join("missing.test")).unwrap_err().0, "Файл не найден");
+    }
+}

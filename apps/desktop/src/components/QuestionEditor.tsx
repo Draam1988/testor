@@ -1,0 +1,221 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { AnswerOption, Asset, Question, QuestionType } from "@testor/shared";
+import { changeType, imageFromClipboard, move, newOption, questionIssues, toggleCorrect } from "../model";
+import { ImageSlot } from "./ImageSlot";
+
+interface Props {
+  question: Question;
+  index: number;
+  total: number;
+  assets: Record<string, Asset>;
+  onChange: (q: Question) => void;
+  /** Добавляет картинку в тест и возвращает её id (или null при ошибке). */
+  addImage: (file: File) => Promise<string | null>;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  /** Поставить курсор в текст вопроса (для только что добавленного вопроса). */
+  autoFocus?: boolean;
+}
+
+export function QuestionEditor({ question: q, index, total, assets, onChange, addImage, onDuplicate, onDelete, autoFocus }: Props) {
+  const [focusOption, setFocusOption] = useState<string | null>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const issues = questionIssues(q);
+
+  // Фокус на поле нового варианта после добавления (Enter) или удаления (Backspace).
+  useEffect(() => {
+    if (!focusOption) return;
+    document.querySelector<HTMLInputElement>(`[data-option="${focusOption}"]`)?.focus();
+    setFocusOption(null);
+  }, [focusOption]);
+
+  // Поле текста растёт вместе с содержимым.
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  }, [q.text, q.id]);
+
+  const setOptions = (options: AnswerOption[]) => onChange({ ...q, options });
+  const patchOption = (id: string, patch: Partial<AnswerOption>) =>
+    setOptions(q.options.map((o) => (o.id === id ? { ...o, ...patch } : o)));
+
+  const addOptionAfter = (i: number) => {
+    const opt = newOption();
+    const options = q.options.slice();
+    options.splice(i + 1, 0, opt);
+    setOptions(options);
+    setFocusOption(opt.id);
+  };
+
+  const removeOption = (i: number) => {
+    const prev = q.options[i - 1] ?? q.options[i + 1];
+    setOptions(q.options.filter((_, j) => j !== i));
+    if (prev) setFocusOption(prev.id);
+  };
+
+  const pickImage = async (file: File, apply: (id: string) => void) => {
+    const id = await addImage(file);
+    if (id) apply(id);
+  };
+
+  const pasteImage = (e: React.ClipboardEvent, apply: (id: string) => void) => {
+    const file = imageFromClipboard(e);
+    if (!file) return;
+    e.preventDefault();
+    pickImage(file, apply);
+  };
+
+  return (
+    <div className="qedit">
+      <div className="qedit-head">
+        <h2>
+          Вопрос {index + 1} <span className="muted">из {total}</span>
+        </h2>
+        <div className="qedit-actions">
+          <button className="ghost" onClick={onDuplicate} title="Создать копию вопроса">
+            Дублировать
+          </button>
+          <button className="ghost danger" onClick={onDelete}>
+            Удалить
+          </button>
+        </div>
+      </div>
+
+      <div className="qedit-row">
+        <div className="segmented" role="radiogroup" aria-label="Тип вопроса">
+          {(
+            [
+              ["single", "Один ответ"],
+              ["multiple", "Несколько ответов"],
+            ] as [QuestionType, string][]
+          ).map(([type, label]) => (
+            <button
+              key={type}
+              role="radio"
+              aria-checked={q.type === type}
+              className={q.type === type ? "on" : ""}
+              onClick={() => onChange(changeType(q, type))}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <label className="points">
+          Баллы
+          <input
+            type="number"
+            min={0.5}
+            step={0.5}
+            value={Number.isFinite(q.points) ? q.points : ""}
+            onChange={(e) => onChange({ ...q, points: e.target.valueAsNumber })}
+          />
+        </label>
+      </div>
+
+      <textarea
+        ref={textRef}
+        className="qtext-input"
+        placeholder="Текст вопроса"
+        rows={2}
+        value={q.text}
+        autoFocus={autoFocus}
+        onChange={(e) => onChange({ ...q, text: e.target.value })}
+        onPaste={(e) => pasteImage(e, (imageId) => onChange({ ...q, imageId }))}
+      />
+
+      <ImageSlot
+        asset={q.imageId ? assets[q.imageId] : undefined}
+        onPick={(file) => pickImage(file, (imageId) => onChange({ ...q, imageId }))}
+        onRemove={() => onChange({ ...q, imageId: null })}
+      />
+
+      <h3 className="options-title">
+        Варианты ответа{" "}
+        <span className="muted">
+          — отметьте {q.type === "single" ? "правильный" : "все правильные"}
+        </span>
+      </h3>
+
+      <ul className="options">
+        {q.options.map((o, i) => (
+          <li key={o.id} className={o.correct ? "correct" : ""}>
+            <input
+              type={q.type === "single" ? "radio" : "checkbox"}
+              className="correct-mark"
+              checked={o.correct}
+              onChange={() => onChange(toggleCorrect(q, o.id))}
+              title="Правильный ответ"
+            />
+            <div className="option-body">
+              <input
+                data-option={o.id}
+                className="option-text"
+                placeholder={`Вариант ${i + 1}`}
+                value={o.text}
+                onChange={(e) => patchOption(o.id, { text: e.target.value })}
+                onPaste={(e) => pasteImage(e, (imageId) => patchOption(o.id, { imageId }))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    const next = q.options[i + 1];
+                    if (next) setFocusOption(next.id);
+                    else addOptionAfter(i);
+                  } else if (e.key === "Backspace" && !o.text && !o.imageId && q.options.length > 1) {
+                    e.preventDefault();
+                    removeOption(i);
+                  }
+                }}
+              />
+              {o.imageId && (
+                <ImageSlot
+                  compact
+                  asset={assets[o.imageId]}
+                  onPick={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onRemove={() => patchOption(o.id, { imageId: null })}
+                />
+              )}
+            </div>
+            <div className="option-tools">
+              {!o.imageId && (
+                <ImageSlot
+                  compact
+                  asset={undefined}
+                  onPick={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onRemove={() => {}}
+                />
+              )}
+              <button className="icon-btn" title="Выше" disabled={i === 0} onClick={() => setOptions(move(q.options, i, i - 1))}>
+                ↑
+              </button>
+              <button
+                className="icon-btn"
+                title="Ниже"
+                disabled={i === q.options.length - 1}
+                onClick={() => setOptions(move(q.options, i, i + 1))}
+              >
+                ↓
+              </button>
+              <button className="icon-btn" title="Удалить вариант" onClick={() => removeOption(i)}>
+                ✕
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <button className="ghost" onClick={() => addOptionAfter(q.options.length - 1)}>
+        + Вариант
+      </button>
+      <p className="hint muted">Enter — к следующему варианту (в последнем — новый), Backspace в пустом — удалить. Картинку можно вставить из буфера.</p>
+
+      {issues.length > 0 && (
+        <ul className="issues">
+          {issues.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

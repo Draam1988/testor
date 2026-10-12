@@ -1,0 +1,13 @@
+{
+  "name": "testor",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --filter @testor/desktop tauri dev",
+    "build": "pnpm --filter @testor/desktop tauri build",
+    "build:student": "pnpm --filter @testor/student build",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}

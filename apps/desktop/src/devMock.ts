@@ -1,0 +1,100 @@
+// Заглушка Tauri для разработки интерфейса в обычном браузере (pnpm dev → http://localhost:1420).
+// Подключается только в режиме разработки и только вне окна Tauri; в сборку не попадает.
+import type { RecentTest, SchoolClass, Student, TestDoc } from "@testor/shared";
+
+const files = new Map<string, TestDoc>();
+let recent: RecentTest[] = [];
+let callbackId = 0;
+const classes: (SchoolClass & { archived?: boolean })[] = [];
+const students: (Student & { archived?: boolean })[] = [];
+const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
+const clean = (n: string) => n.trim().replace(/\s+/g, " ");
+
+const handlers: Record<string, (args: any) => unknown> = {
+  server_info: () => ({
+    port: 8765,
+    addresses: [{ iface: "en0", ip: "192.168.1.73", url: "http://192.168.1.73:8765" }],
+  }),
+  qr_svg: () =>
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#ddd"/><text x="1" y="6" font-size="2">QR</text></svg>',
+  tests_dir: () => "/Users/demo/Documents/Тестор",
+  recent_list: () => recent,
+  recent_remove: ({ path }) => {
+    recent = recent.filter((r) => r.path !== path);
+  },
+  test_open: ({ path }) => {
+    const doc = files.get(path);
+    if (!doc) throw "Файл не найден";
+    return doc;
+  },
+  test_save: ({ path, doc }) => {
+    const now = Date.now();
+    const saved = { ...doc, createdAt: doc.createdAt || now, updatedAt: now };
+    files.set(path, saved);
+    recent = [{ path, title: saved.title, openedAt: now, exists: true }, ...recent.filter((r) => r.path !== path)];
+    return saved;
+  },
+  classes_list: () =>
+    classes
+      .filter((c) => !c.archived)
+      .map((c) => ({ ...c, studentCount: students.filter((s) => s.classId === c.id && !s.archived).length }))
+      .sort((a, b) => a.name.localeCompare(b.name, "ru", { numeric: true })),
+  class_create: ({ name }) => {
+    name = clean(name);
+    if (!name) throw "Введите название класса";
+    if (classes.some((c) => !c.archived && key(c.name) === key(name))) throw `Класс «${name}» уже есть`;
+    const c = { id: crypto.randomUUID(), name, studentCount: 0 };
+    classes.push(c);
+    return c;
+  },
+  class_rename: ({ id, name }) => {
+    classes.find((c) => c.id === id)!.name = clean(name);
+  },
+  class_delete: ({ id }) => {
+    classes.find((c) => c.id === id)!.archived = true;
+  },
+  students_list: ({ classId }) =>
+    students.filter((s) => s.classId === classId && !s.archived).sort((a, b) => key(a.name).localeCompare(key(b.name))),
+  students_add: ({ classId, names }) => {
+    const added: Student[] = [];
+    const skipped: string[] = [];
+    for (const raw of names as string[]) {
+      const name = clean(raw);
+      if (!name) continue;
+      if (students.some((s) => s.classId === classId && !s.archived && key(s.name) === key(name))) {
+        skipped.push(name);
+        continue;
+      }
+      const st = { id: crypto.randomUUID(), classId, name };
+      students.push(st);
+      added.push(st);
+    }
+    return { added, skipped };
+  },
+  student_rename: ({ id, name }) => {
+    students.find((s) => s.id === id)!.name = clean(name);
+  },
+  student_delete: ({ id }) => {
+    students.find((s) => s.id === id)!.archived = true;
+  },
+  "plugin:dialog|save": ({ options }) => options?.defaultPath ?? "/tmp/test.test",
+  "plugin:dialog|open": () => recent[0]?.path ?? null,
+  "plugin:event|listen": () => ++callbackId,
+  "plugin:event|unlisten": () => undefined,
+  "plugin:window|set_title": ({ value }) => {
+    document.title = value;
+  },
+};
+
+(window as any).__TAURI_INTERNALS__ = {
+  metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
+  transformCallback: () => ++callbackId,
+  invoke: async (cmd: string, args: any) => {
+    const h = handlers[cmd];
+    if (!h) {
+      console.warn("[devMock] нет обработчика", cmd, args);
+      return null;
+    }
+    return h(args);
+  },
+};

@@ -1,0 +1,165 @@
+// Быстрый ввод: разбор вопросов из обычного текста.
+//
+// Формат (нестрогий, рассчитан на текст из Word и методичек):
+//
+//   1. Чему равно 1/2 + 1/4?          ← вопрос; номер «1.» / «1)» необязателен
+//   *3/4                              ← * или + в начале — правильный ответ
+//   2/6
+//   1/6
+//                                     ← пустая строка — следующий вопрос
+//   2. Какие дроби равны 1/2? (2 балла)
+//   а) 2/4                            ← варианты можно пометить а) б) / a) b) / 1) 2) / - •
+//   б) 3/5
+//   в) 5/10
+//   Ответ: а, в                       ← или так: буквы/номера правильных вариантов
+//
+// Несколько правильных → вопрос «несколько ответов».
+
+import type { Question } from "@testor/shared";
+import { newOption, newQuestion } from "./model";
+
+export interface ParsedQuestion {
+  question: Question;
+  warnings: string[];
+}
+
+const RU_LETTERS = "абвгдежзиклмнопрстуфхцчшщэюя";
+const EN_LETTERS = "abcdefghijklmnopqrstuvwxyz";
+
+/** Номер вопроса в начале строки: «1.», «1)», «Вопрос 1.», «№1». */
+const QUESTION_NUM = /^\s*(?:вопрос\s*|№\s*)?(\d+)\s*[.):]\s*/i;
+/** Отметка правильного ответа. */
+const CORRECT_MARK = /^[*+]\s*/;
+/** Маркер варианта: «а)», «a.», «1)», «-», «•», «–». */
+const OPTION_MARKER = /^(?:([a-zа-яё])[.)]|(\d+)\)|[-–•])\s+/i;
+/** Строка с ответами: «Ответ: а, в», «Ответы: 1 3», «ANSWER: B». */
+const ANSWER_LINE = /^\s*(?:ответы?|правильн\S*\s+ответы?|answer)\s*[:\-–]\s*(.+)$/i;
+/** Баллы в конце вопроса: «(2 балла)», «(1 б.)», «[2]». */
+const POINTS = /\s*(?:\((\d+(?:[.,]\d+)?)\s*(?:балл\S*|б\.?)\)|\[(\d+(?:[.,]\d+)?)\])\s*$/i;
+
+export function parseQuickInput(text: string): ParsedQuestion[] {
+  return splitBlocks(text)
+    .map(parseBlock)
+    .filter((p): p is ParsedQuestion => p !== null);
+}
+
+/**
+ * Делит текст на вопросы. Основной разделитель — пустая строка.
+ * Если пустых строк нет вовсе, новый вопрос начинается со строки «N. …»,
+ * где N — следующий по порядку номер.
+ */
+function splitBlocks(text: string): string[][] {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const blocks: string[][] = [];
+  let current: string[] = [];
+  for (const line of lines) {
+    if (line.trim() === "") {
+      if (current.length) blocks.push(current);
+      current = [];
+    } else {
+      current.push(line);
+    }
+  }
+  if (current.length) blocks.push(current);
+
+  if (blocks.length !== 1) return blocks;
+
+  // Сплошной текст без пустых строк: режем по последовательной нумерации «1.», «2.», …
+  const result: string[][] = [];
+  let expected = 1;
+  for (const line of blocks[0]) {
+    const m = /^\s*(\d+)\.\s+/.exec(line);
+    if (m && Number(m[1]) === expected) {
+      result.push([line]);
+      expected++;
+    } else if (result.length) {
+      result[result.length - 1].push(line);
+    } else {
+      result.push([line]);
+    }
+  }
+  return result;
+}
+
+function parseBlock(rawLines: string[]): ParsedQuestion | null {
+  const warnings: string[] = [];
+  let lines = rawLines.map((l) => l.trim());
+
+  // Строка «Ответ: …» — отдельно.
+  let answerSpec: string | null = null;
+  lines = lines.filter((l) => {
+    const m = ANSWER_LINE.exec(l);
+    if (m) answerSpec = m[1];
+    return !m;
+  });
+  if (!lines.length) return null;
+
+  // Где начинаются варианты: первая строка с маркером «а)», «-», «1)» (кроме первой строки) —
+  // тогда текст вопроса может занимать несколько строк. Без маркеров — со второй строки.
+  const hasMarker = (l: string) => OPTION_MARKER.test(l.replace(CORRECT_MARK, ""));
+  let firstOption = lines.findIndex((l, i) => i > 0 && hasMarker(l));
+  if (firstOption === -1) firstOption = 1;
+
+  let questionText = lines.slice(0, firstOption).join("\n").replace(QUESTION_NUM, "");
+  const q = newQuestion();
+
+  const pts = POINTS.exec(questionText);
+  if (pts) {
+    q.points = Number((pts[1] ?? pts[2]).replace(",", "."));
+    questionText = questionText.slice(0, pts.index);
+  }
+  q.text = questionText.trim();
+
+  const optionKeys: string[] = [];
+  q.options = lines.slice(firstOption).map((line) => {
+    let rest = line;
+    let correct = false;
+    if (CORRECT_MARK.test(rest)) {
+      correct = true;
+      rest = rest.replace(CORRECT_MARK, "");
+    }
+    const m = OPTION_MARKER.exec(rest);
+    let key = "";
+    if (m) {
+      key = (m[1] ?? m[2] ?? "").toLowerCase();
+      rest = rest.slice(m[0].length);
+    }
+    // Отметка может стоять и после маркера: «а) *3/4».
+    if (CORRECT_MARK.test(rest)) {
+      correct = true;
+      rest = rest.replace(CORRECT_MARK, "");
+    }
+    optionKeys.push(key);
+    return { ...newOption(), text: rest.trim(), correct };
+  });
+
+  if (answerSpec !== null) applyAnswerSpec(q, optionKeys, answerSpec, warnings);
+
+  const correctCount = q.options.filter((o) => o.correct).length;
+  if (correctCount > 1) q.type = "multiple";
+  if (q.options.length < 2) warnings.push("Меньше двух вариантов ответа");
+  if (correctCount === 0) warnings.push("Не отмечен правильный ответ");
+  if (!q.text) warnings.push("Нет текста вопроса");
+
+  return { question: q, warnings };
+}
+
+/** «а, в» / «1 3» / «B» → отметить соответствующие варианты правильными. */
+function applyAnswerSpec(q: Question, keys: string[], spec: string, warnings: string[]) {
+  const tokens = spec
+    .toLowerCase()
+    .split(/[\s,;]+/)
+    .map((t) => t.replace(/[.)]$/, ""))
+    .filter(Boolean);
+
+  for (const token of tokens) {
+    let index = keys.indexOf(token);
+    if (index === -1) {
+      if (/^\d+$/.test(token)) index = Number(token) - 1;
+      else if (token.length === 1 && RU_LETTERS.includes(token)) index = RU_LETTERS.indexOf(token);
+      else if (token.length === 1 && EN_LETTERS.includes(token)) index = EN_LETTERS.indexOf(token);
+    }
+    if (index >= 0 && index < q.options.length) q.options[index].correct = true;
+    else warnings.push(`В строке «Ответ» не найден вариант «${token}»`);
+  }
+}
