@@ -282,6 +282,35 @@ fn work_release_results(j: State<Arc<journal::Journal>>, room: State<Arc<room::R
     Ok(())
 }
 
+/// Очередь проверки развёрнутых ответов работы.
+#[tauri::command]
+fn review_queue(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<Vec<reports::ReviewItem>> {
+    let work = j.work(&work_id)?.ok_or_else(|| error::AppError::new("Работа не найдена"))?;
+    reports::review_queue(&j, &work)
+}
+
+/// Учитель оценивает (или снимает оценку — `score` = null) развёрнутый ответ.
+#[tauri::command]
+fn review_answer(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+    work_id: String,
+    participant_id: String,
+    question_id: String,
+    score: Option<f64>,
+    comment: Option<String>,
+) -> AppResult<()> {
+    let work = j.work(&work_id)?.ok_or_else(|| error::AppError::new("Работа не найдена"))?;
+    let attempt = j
+        .attempt(&work.id, &participant_id)?
+        .ok_or_else(|| error::AppError::new("У ученика нет работы"))?;
+    j.review_answer(&work, &attempt, &question_id, score, comment.as_deref(), now_ms())?;
+    // Телефоны перечитают состояние: результат мог стать готовым.
+    room.broadcast(room::RoomEvent::ResultsReleased);
+    room.notify_teacher();
+    Ok(())
+}
+
 #[tauri::command]
 fn work_stats(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<Vec<reports::QuestionStat>> {
     let work = j.work(&work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
@@ -422,6 +451,8 @@ pub fn run() {
             work_new_code,
             work_release_results,
             work_stats,
+            review_queue,
+            review_answer,
             attempt_detail,
             history_overview,
             history_work,

@@ -16,6 +16,8 @@ pub struct WorkSummary {
     pub participants: u32,
     /// Сколько сдали или были закрыты по времени.
     pub finished: u32,
+    /// Сколько работ ждут проверки развёрнутых ответов.
+    pub pending: u32,
     pub avg_percent: Option<f64>,
 }
 
@@ -43,6 +45,7 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
                     Ok(WorkSummary {
                         participants: progress.len() as u32,
                         finished: progress.iter().filter(|p| p.status != AttemptStatus::InProgress).count() as u32,
+                        pending: progress.iter().filter(|p| p.pending_review).count() as u32,
                         avg_percent: avg,
                         work,
                     })
@@ -63,6 +66,8 @@ pub struct ResultRow {
     pub score: Option<f64>,
     pub percent: Option<f64>,
     pub grade: Option<u8>,
+    /// Есть развёрнутые ответы, которые ещё не оценены.
+    pub pending_review: bool,
     /// Баллы за каждый вопрос в порядке исходного теста.
     pub per_question: Vec<f64>,
 }
@@ -99,6 +104,7 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
             score: finished.then_some(report.score),
             percent: finished.then_some(report.percent),
             grade: finished.then_some(report.grade),
+            pending_review: finished && report.pending_review,
             per_question: doc
                 .questions
                 .iter()
@@ -232,6 +238,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     let head_c = head.clone().set_align(FormatAlign::Center);
     let int = Format::new().set_num_format("0");
     let dec = Format::new().set_num_format("0.##");
+    let dec_italic = Format::new().set_num_format("0.##").set_italic();
     let center = Format::new().set_align(FormatAlign::Center);
     let muted = Format::new().set_font_color(Color::RGB(0x9b9797)).set_italic();
     let warn = Format::new().set_font_color(Color::RGB(0x9a6d1f));
@@ -261,14 +268,16 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     for (i, x) in r.rows.iter().enumerate() {
         ws.write_number_with_format(row, 0, (i + 1) as f64, &int)?;
         ws.write_string(row, 1, &x.name)?;
-        let st = status_text(x.status);
+        let st = if x.pending_review { "не проверено" } else { status_text(x.status) };
         match x.status {
+            _ if x.pending_review => ws.write_string_with_format(row, 2, st, &warn)?,
             AttemptStatus::Closed => ws.write_string_with_format(row, 2, st, &warn)?,
             AttemptStatus::InProgress => ws.write_string_with_format(row, 2, st, &muted)?,
             AttemptStatus::Submitted => ws.write_string(row, 2, st)?,
         };
         if let Some(score) = x.score {
-            ws.write_number_with_format(row, 3, score, &dec)?;
+            // Пока не проверено — балл предварительный: курсивом.
+            ws.write_number_with_format(row, 3, score, if x.pending_review { &dec_italic } else { &dec })?;
         }
         if let Some(p) = x.percent {
             ws.write_number_with_format(row, 4, p.round(), &int)?;
@@ -332,7 +341,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     Ok(())
 }
 
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     if v.fract() == 0.0 {
         format!("{}", v as i64)
     } else {

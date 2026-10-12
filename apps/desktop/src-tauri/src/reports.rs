@@ -3,11 +3,11 @@
 use crate::answer::Answer;
 use crate::answer_check::{normalize_text, text_answer_matches};
 use crate::error::AppResult;
-use crate::journal::Journal;
+use crate::journal::{sort_key, Journal};
 use crate::test_file::Question;
 use crate::works::{
     gap_is_right, grade_question, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
-    ShortData, Work,
+    Review, ShortData, Work,
 };
 use serde::Serialize;
 
@@ -43,6 +43,10 @@ pub struct QuestionReport {
     pub key: Option<serde_json::Value>,
     /// Состав вопроса, как его видел ученик (соответствие, порядок); None — у типа есть варианты.
     pub parts: Option<serde_json::Value>,
+    /// Оценка учителя за развёрнутый ответ.
+    pub review: Option<Review>,
+    /// Развёрнутый ответ ждёт проверки.
+    pub pending: bool,
     pub options: Vec<OptionReport>,
 }
 
@@ -57,6 +61,8 @@ pub struct AttemptReport {
     pub max_score: f64,
     pub percent: f64,
     pub grade: u8,
+    /// Есть развёрнутые ответы, которые учитель ещё не оценил.
+    pub pending_review: bool,
     pub questions: Vec<QuestionReport>,
 }
 
@@ -70,6 +76,7 @@ pub fn attempt_report(
 ) -> AppResult<AttemptReport> {
     let doc = journal.work_doc(&work.id)?;
     let answers = journal.answers(&attempt.id)?;
+    let reviews = journal.reviews(&attempt.id)?;
     let questions: Vec<QuestionReport> = attempt
         .question_order
         .iter()
@@ -78,7 +85,11 @@ pub fn attempt_report(
         .map(|(i, q)| {
             let given = answers.get(&q.id).filter(|a| !a.is_empty()).cloned();
             let empty = Answer::Choice(Vec::new());
-            let earned = grade_question(q, given.as_ref().unwrap_or(&empty));
+            let review = reviews.get(&q.id).filter(|_| q.kind == "essay").cloned();
+            let earned = match (&review, q.kind.as_str()) {
+                (Some(r), "essay") => r.score.min(q.points),
+                _ => grade_question(q, given.as_ref().unwrap_or(&empty)),
+            };
             let key = if reveal_correct { answer_key(q) } else { None };
             let order = attempt.option_order.get(&q.id);
             let options = match order {
@@ -95,6 +106,8 @@ pub fn attempt_report(
                 earned,
                 answered: given.is_some(),
                 is_correct: earned > 0.0,
+                review: review.clone(),
+                pending: q.kind == "essay" && given.is_some() && review.is_none(),
                 given: given.clone(),
                 key,
                 parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze").then(|| {
@@ -131,6 +144,7 @@ pub fn attempt_report(
         })
         .collect();
     let score: f64 = questions.iter().map(|q| q.earned).sum();
+    let pending_review = questions.iter().any(|q| q.pending);
     let pct = percent(score, work.max_score);
     Ok(AttemptReport {
         work_id: work.id.clone(),
@@ -141,6 +155,7 @@ pub fn attempt_report(
         max_score: work.max_score,
         percent: pct,
         grade: work.settings.grade_scale.grade(pct),
+        pending_review,
         questions,
     })
 }
@@ -224,6 +239,9 @@ pub struct QuestionStat {
     pub options: Vec<OptionStat>,
     /// Самые частые неверные текстовые ответы (не больше 5); у вопросов с вариантами пусто.
     pub wrong_answers: Vec<WrongAnswer>,
+    /// Развёрнутый ответ: сколько ответов оценено учителем и средний балл.
+    pub reviewed: u32,
+    pub avg_score: Option<f64>,
 }
 
 /// Сводка по вопросам: сколько ответили верно, какие варианты выбирали.
@@ -234,6 +252,10 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
         .iter()
         .map(|a| journal.answers(&a.id))
         .collect::<AppResult<Vec<_>>>()?;
+    let all_reviews = attempts
+        .iter()
+        .map(|a| journal.reviews(&a.id))
+        .collect::<AppResult<Vec<_>>>()?;
 
     Ok(doc
         .questions
@@ -241,6 +263,12 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
         .enumerate()
         .map(|(i, q)| {
             let chosen_lists: Vec<&Answer> = all_answers.iter().filter_map(|a| a.get(&q.id)).collect();
+            let essay = q.kind == "essay";
+            let scores: Vec<f64> = if essay {
+                all_reviews.iter().filter_map(|r| r.get(&q.id)).map(|r| r.score.min(q.points)).collect()
+            } else {
+                Vec::new()
+            };
             QuestionStat {
                 number: i as u32 + 1,
                 id: q.id.clone(),
@@ -248,7 +276,13 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
                 points: q.points,
                 attempts: attempts.len() as u32,
                 answered: chosen_lists.len() as u32,
-                correct: chosen_lists.iter().filter(|c| grade_question(q, c) > 0.0).count() as u32,
+                correct: if essay {
+                    scores.iter().filter(|s| **s >= q.points).count() as u32
+                } else {
+                    chosen_lists.iter().filter(|c| grade_question(q, c) > 0.0).count() as u32
+                },
+                reviewed: scores.len() as u32,
+                avg_score: (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64),
                 options: q
                     .options
                     .iter()
@@ -336,6 +370,50 @@ fn wrong_answers(q: &Question, answers: &[&Answer]) -> Vec<WrongAnswer> {
     list.sort_by_key(|a| std::cmp::Reverse(a.count));
     list.truncate(5);
     list
+}
+
+/// Один развёрнутый ответ в очереди проверки.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewItem {
+    pub participant_id: String,
+    pub name: String,
+    pub question_id: String,
+    /// Номер вопроса в исходном тесте.
+    pub number: u32,
+    pub question_text: String,
+    pub points: f64,
+    pub answer: String,
+    pub review: Option<Review>,
+}
+
+/// Очередь проверки: сданные развёрнутые ответы работы — по вопросам, ученики по алфавиту.
+pub fn review_queue(journal: &Journal, work: &Work) -> AppResult<Vec<ReviewItem>> {
+    let doc = journal.work_doc(&work.id)?;
+    let mut items = Vec::new();
+    for attempt in journal.attempts(&work.id)? {
+        if attempt.status == AttemptStatus::InProgress {
+            continue;
+        }
+        let Some(p) = journal.participant(&attempt.participant_id)? else { continue };
+        let answers = journal.answers(&attempt.id)?;
+        let reviews = journal.reviews(&attempt.id)?;
+        for (i, q) in doc.questions.iter().enumerate().filter(|(_, q)| q.kind == "essay") {
+            let Some(a) = answers.get(&q.id).filter(|a| !a.is_empty()) else { continue };
+            items.push(ReviewItem {
+                participant_id: p.id.clone(),
+                name: p.name.clone(),
+                question_id: q.id.clone(),
+                number: i as u32 + 1,
+                question_text: q.text.clone(),
+                points: q.points,
+                answer: a.text().to_string(),
+                review: reviews.get(&q.id).cloned(),
+            });
+        }
+    }
+    items.sort_by(|a, b| a.number.cmp(&b.number).then_with(|| sort_key(&a.name).cmp(&sort_key(&b.name))));
+    Ok(items)
 }
 
 #[cfg(test)]
@@ -484,5 +562,46 @@ mod tests {
         let stats = question_stats(&j, &w).unwrap();
         let texts: Vec<&str> = stats[0].wrong_answers.iter().map(|w| w.text.as_str()).collect();
         assert!(texts.contains(&"Пропуск 1: Лондон") && texts.contains(&"Пропуск 2: 5"), "{texts:?}");
+    }
+
+    #[test]
+    fn essay_report_queue_and_stats() {
+        use crate::works::tests::{essay_question, sample_doc};
+        let mut doc = sample_doc();
+        doc.questions = vec![essay_question()];
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let mk = |name: &str| {
+            j.join_lesson(
+                &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) },
+                1_000,
+            )
+            .unwrap()
+            .participant
+        };
+        let (petrov, ivanov) = (mk("Петров Пётр"), mk("Иванов Иван"));
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        for (p, text) in [(&petrov, "Ответ Петрова"), (&ivanov, "Ответ Иванова")] {
+            let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+            j.save_answer(&w, &a, "e", &Answer::Text(text.into()), 12_000).unwrap();
+            j.submit_attempt(&w, &a, 13_000).unwrap();
+        }
+        let queue = review_queue(&j, &w).unwrap();
+        assert_eq!(queue.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), vec!["Иванов Иван", "Петров Пётр"]);
+        assert_eq!(queue[0].answer, "Ответ Иванова");
+
+        let a = j.attempt(&w.id, &ivanov.id).unwrap().unwrap();
+        let before = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        assert!(before.pending_review && before.questions[0].pending);
+
+        j.review_answer(&w, &a, "e", Some(3.0), Some("отлично"), 14_000).unwrap();
+        let a = j.attempt(&w.id, &ivanov.id).unwrap().unwrap();
+        let after = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
+        assert!(!after.pending_review);
+        assert_eq!((after.score, after.questions[0].is_correct), (3.0, true));
+        assert_eq!(after.questions[0].review.as_ref().unwrap().comment.as_deref(), Some("отлично"));
+
+        let stats = question_stats(&j, &w).unwrap();
+        assert_eq!((stats[0].reviewed, stats[0].correct, stats[0].avg_score), (1, 1, Some(3.0)));
     }
 }

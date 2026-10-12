@@ -206,6 +206,8 @@ pub struct AttemptProgress {
     pub score: Option<f64>,
     /// Оценка по шкале работы — когда работа проверена.
     pub grade: Option<u8>,
+    /// Есть развёрнутые ответы, которые учитель ещё не оценил.
+    pub pending_review: bool,
 }
 
 const WORK_COLUMNS: &str = "id, lesson_id, title, settings, question_count, max_score, started_at, deadline_at, \
@@ -263,7 +265,7 @@ pub fn validate_test(doc: &TestDoc) -> AppResult<()> {
 }
 
 /// Типы вопросов, которые знает эта версия программы.
-pub const QUESTION_KINDS: &[&str] = &["single", "multiple", "truefalse", "short", "matching", "ordering", "cloze"];
+pub const QUESTION_KINDS: &[&str] = &["single", "multiple", "truefalse", "short", "matching", "ordering", "cloze", "essay"];
 
 /// Самый длинный текстовый ответ (символов).
 const MAX_TEXT_ANSWER: usize = 200;
@@ -284,6 +286,35 @@ impl ShortData {
     pub fn of(q: &Question) -> Self {
         serde_json::from_value(q.data.clone()).unwrap_or_default()
     }
+}
+
+/// Настройки «развёрнутого ответа».
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EssayData {
+    pub max_length: Option<u32>,
+}
+
+impl EssayData {
+    /// Самая длинная допустимая запись: по умолчанию 2000 знаков, не больше 5000.
+    pub fn limit(q: &Question) -> usize {
+        let d: Self = serde_json::from_value(q.data.clone()).unwrap_or_default();
+        d.max_length.unwrap_or(2000).clamp(1, 5000) as usize
+    }
+}
+
+/// Оценка учителя за развёрнутый ответ.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub score: f64,
+    pub comment: Option<String>,
+    pub reviewed_at: u64,
+}
+
+/// Вопросы, которые проверяет учитель.
+pub fn essay_ids(doc: &TestDoc) -> Vec<String> {
+    doc.questions.iter().filter(|q| q.kind == "essay").map(|q| q.id.clone()).collect()
 }
 
 /// Элемент с текстом и картинкой (пары, лишние, элементы порядка).
@@ -470,6 +501,7 @@ fn question_problem(q: &Question) -> Option<&'static str> {
     }
     let problem = match q.kind.as_str() {
         "cloze" => cloze_problem(&ClozeData::of(q)),
+        "essay" => None,
         "short" => short_problem(&ShortData::of(q)),
         "matching" => matching_problem(&MatchingData::of(q)),
         "ordering" => ordering_problem(&OrderingData::of(q)),
@@ -586,6 +618,8 @@ pub fn grade_question(q: &Question, answer: &Answer) -> f64 {
             let order: Vec<&str> = d.items.iter().map(|i| i.id.as_str()).collect();
             answer.choice().iter().map(String::as_str).eq(order)
         }
+        // Развёрнутый ответ проверяет учитель: автоматически — ноль.
+        "essay" => false,
         "cloze" => {
             let d = ClozeData::of(q);
             let ids = passage_gap_ids(&d.passage);
@@ -649,6 +683,8 @@ pub(crate) fn check_answer(q: &Question, answer: &Answer) -> AppResult<()> {
             }
             Ok(())
         }
+        ("essay", Answer::Text(t)) if t.chars().count() > EssayData::limit(q) => Err(AppError::new("Слишком длинный ответ")),
+        ("essay", Answer::Text(_)) => Ok(()),
         ("cloze", Answer::Map(m)) => {
             let d = ClozeData::of(q);
             let ids = passage_gap_ids(&d.passage);
@@ -1083,7 +1119,7 @@ impl Journal {
     }
 
     fn finish_attempt(&self, attempt_id: &str, doc: &TestDoc, status: AttemptStatus, now: u64) -> AppResult<f64> {
-        let score = grade(doc, &self.answers(attempt_id)?);
+        let score = self.attempt_score(doc, attempt_id)?;
         self.conn().execute(
             "UPDATE attempts SET status = ?2, submitted_at = ?3, score = ?4 WHERE id = ?1 AND status = 'in_progress'",
             params![attempt_id, status.as_str(), now as i64, score],
@@ -1093,25 +1129,133 @@ impl Journal {
 
     /// Прогресс всех учеников по работе.
     pub fn work_progress(&self, work: &Work) -> AppResult<Vec<AttemptProgress>> {
+        let essays = essay_ids(&*self.work_doc(&work.id)?);
+        let mut list = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT a.participant_id, a.status, a.score,
+                        (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id), a.id
+                 FROM attempts a WHERE a.work_id = ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![work.id], |r| {
+                    let score: Option<f64> = r.get(2)?;
+                    Ok((
+                        AttemptProgress {
+                            participant_id: r.get(0)?,
+                            status: AttemptStatus::parse(&r.get::<_, String>(1)?),
+                            grade: score.map(|s| work.settings.grade_scale.grade(percent(s, work.max_score))),
+                            score,
+                            answered: r.get(3)?,
+                            pending_review: false,
+                        },
+                        r.get::<_, String>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        if !essays.is_empty() {
+            for (p, attempt_id) in &mut list {
+                p.pending_review = self.has_pending(attempt_id, &essays)?;
+            }
+        }
+        Ok(list.into_iter().map(|(p, _)| p).collect())
+    }
+
+    /// Есть ли у попытки непроверенные развёрнутые ответы (пустой ответ проверки не требует).
+    fn has_pending(&self, attempt_id: &str, essays: &[String]) -> AppResult<bool> {
+        if essays.is_empty() {
+            return Ok(false);
+        }
+        let answers = self.answers(attempt_id)?;
+        let reviewed = self.reviews(attempt_id)?;
+        Ok(essays.iter().any(|q| answers.get(q).is_some_and(|a| !a.is_empty()) && !reviewed.contains_key(q)))
+    }
+
+    /// Непроверенные развёрнутые ответы попытки?
+    pub fn pending_review(&self, work: &Work, attempt_id: &str) -> AppResult<bool> {
+        let essays = essay_ids(&*self.work_doc(&work.id)?);
+        self.has_pending(attempt_id, &essays)
+    }
+
+    /// Оценки учителя по попытке: id вопроса → оценка.
+    pub fn reviews(&self, attempt_id: &str) -> AppResult<HashMap<String, Review>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT a.participant_id, a.status, a.score,
-                    (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id)
-             FROM attempts a WHERE a.work_id = ?1",
+            "SELECT question_id, manual_score, comment, reviewed_at FROM answers
+             WHERE attempt_id = ?1 AND manual_score IS NOT NULL",
         )?;
-        let list = stmt
-            .query_map(params![work.id], |r| {
-                let score: Option<f64> = r.get(2)?;
-                Ok(AttemptProgress {
-                    participant_id: r.get(0)?,
-                    status: AttemptStatus::parse(&r.get::<_, String>(1)?),
-                    grade: score.map(|s| work.settings.grade_scale.grade(percent(s, work.max_score))),
-                    score,
-                    answered: r.get(3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(list)
+        let rows = stmt.query_map(params![attempt_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Review {
+                    score: r.get(1)?,
+                    comment: r.get(2)?,
+                    reviewed_at: r.get::<_, Option<i64>>(3)?.unwrap_or(0) as u64,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+    }
+
+    /// Балл попытки: автопроверка + оценки учителя за развёрнутые ответы.
+    pub fn attempt_score(&self, doc: &TestDoc, attempt_id: &str) -> AppResult<f64> {
+        let auto = grade(doc, &self.answers(attempt_id)?);
+        let reviews = self.reviews(attempt_id)?;
+        let manual: f64 = doc
+            .questions
+            .iter()
+            .filter(|q| q.kind == "essay")
+            .filter_map(|q| reviews.get(&q.id).map(|r| r.score.min(q.points)))
+            .sum();
+        Ok(auto + manual)
+    }
+
+    /// Учитель ставит (или снимает — `score = None`) балл за развёрнутый ответ.
+    /// Пересчитывает балл попытки и возвращает его.
+    pub fn review_answer(
+        &self,
+        work: &Work,
+        attempt: &Attempt,
+        question_id: &str,
+        score: Option<f64>,
+        comment: Option<&str>,
+        now: u64,
+    ) -> AppResult<f64> {
+        let doc = self.work_doc(&work.id)?;
+        let q = doc
+            .questions
+            .iter()
+            .find(|q| q.id == question_id)
+            .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
+        if q.kind != "essay" {
+            return Err(AppError::new("Этот вопрос проверяется автоматически"));
+        }
+        if attempt.status == AttemptStatus::InProgress {
+            return Err(AppError::new("Ученик ещё пишет работу"));
+        }
+        if let Some(s) = score {
+            let halves = s * 2.0;
+            if !s.is_finite() || s < 0.0 || s > q.points || (halves - halves.round()).abs() > 1e-9 {
+                return Err(AppError::new(format!("Балл — от 0 до {} с шагом 0,5", crate::history::num(q.points))));
+            }
+        }
+        let has_answer = self.answers(&attempt.id)?.get(question_id).is_some_and(|a| !a.is_empty());
+        if !has_answer {
+            return Err(AppError::new("Ученик не ответил на этот вопрос"));
+        }
+        let comment = comment.map(str::trim).filter(|c| !c.is_empty()).map(|c| c.chars().take(1000).collect::<String>());
+        let reviewed_at = score.map(|_| now as i64);
+        let comment = score.and(comment);
+        self.conn().execute(
+            "UPDATE answers SET manual_score = ?3, comment = ?4, reviewed_at = ?5
+             WHERE attempt_id = ?1 AND question_id = ?2",
+            params![attempt.id, question_id, score, comment, reviewed_at],
+        )?;
+        let total = self.attempt_score(&doc, &attempt.id)?;
+        self.conn().execute("UPDATE attempts SET score = ?2 WHERE id = ?1", params![attempt.id, total])?;
+        Ok(total)
     }
 
     /// Учитель открывает результаты ученикам (политика «по кнопке»).
@@ -1673,5 +1817,73 @@ pub(crate) mod tests {
         assert!(!shown.to_string().contains("Париж"));
         assert!(!shown.to_string().contains("correct"));
         assert_eq!(shown["gaps"][1]["options"].as_array().unwrap().len(), 2);
+    }
+
+    pub fn essay_question() -> Question {
+        Question {
+            id: "e".into(),
+            kind: "essay".into(),
+            text: "Опишите свой день".into(),
+            image_id: None,
+            points: 3.0,
+            data: serde_json::json!({ "maxLength": 50 }),
+            options: vec![],
+        }
+    }
+
+    #[test]
+    fn essay_shape_and_review_flow() {
+        let e = essay_question();
+        assert_eq!(grade_question(&e, &Answer::Text("Много слов".into())), 0.0, "автоматически — ноль");
+        assert!(check_answer(&e, &Answer::Text("коротко".into())).is_ok());
+        assert!(check_answer(&e, &Answer::Text("я".repeat(51))).is_err());
+        assert!(check_answer(&e, &pick(&["a"])).is_err());
+
+        let mut doc = sample_doc();
+        doc.questions.push(e);
+        assert!(validate_test(&doc).is_ok());
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let mk = |name: &str| {
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) }, 1_000)
+                .unwrap()
+                .participant
+        };
+        let (ivan, petr) = (mk("Иванов Иван"), mk("Петров Пётр"));
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+
+        let a = j.open_attempt(&w, &ivan.id, 11_000).unwrap();
+        j.save_answer(&w, &a, "q1", &pick(&["a"]), 12_000).unwrap();
+        j.save_answer(&w, &a, "e", &Answer::Text("Утром школа".into()), 12_000).unwrap();
+        // пока ученик пишет, оценивать нельзя
+        assert!(j.review_answer(&w, &a, "e", Some(1.0), None, 13_000).is_err());
+        assert_eq!(j.submit_attempt(&w, &a, 13_000).unwrap(), 1.0);
+        let a = j.attempt(&w.id, &ivan.id).unwrap().unwrap();
+        assert!(j.pending_review(&w, &a.id).unwrap());
+
+        // границы и шаг
+        assert!(j.review_answer(&w, &a, "e", Some(3.5), None, 14_000).is_err());
+        assert!(j.review_answer(&w, &a, "e", Some(-1.0), None, 14_000).is_err());
+        assert!(j.review_answer(&w, &a, "e", Some(1.3), None, 14_000).is_err());
+        assert!(j.review_answer(&w, &a, "q1", Some(1.0), None, 14_000).unwrap_err().to_string().contains("автоматически"));
+
+        // 1 автоматический + 1,5 учителя
+        assert_eq!(j.review_answer(&w, &a, "e", Some(1.5), Some(" хорошо "), 14_000).unwrap(), 2.5);
+        let r = &j.reviews(&a.id).unwrap()["e"];
+        assert_eq!((r.score, r.comment.as_deref()), (1.5, Some("хорошо")));
+        assert!(!j.pending_review(&w, &a.id).unwrap());
+        assert_eq!(j.attempt(&w.id, &ivan.id).unwrap().unwrap().score, Some(2.5));
+        assert_eq!(j.work_progress(&w).unwrap().iter().find(|p| p.participant_id == ivan.id).unwrap().score, Some(2.5));
+
+        // снять оценку
+        assert_eq!(j.review_answer(&w, &a, "e", None, None, 15_000).unwrap(), 1.0);
+        assert!(j.pending_review(&w, &a.id).unwrap());
+
+        // пустой ответ проверки не требует и оценить его нельзя
+        let b = j.open_attempt(&w, &petr.id, 11_000).unwrap();
+        j.submit_attempt(&w, &b, 13_000).unwrap();
+        let b = j.attempt(&w.id, &petr.id).unwrap().unwrap();
+        assert!(!j.pending_review(&w, &b.id).unwrap());
+        assert!(j.review_answer(&w, &b, "e", Some(1.0), None, 14_000).unwrap_err().to_string().contains("не ответил"));
     }
 }
