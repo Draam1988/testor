@@ -43,7 +43,7 @@ pub struct TestDoc {
 #[serde(rename_all = "camelCase")]
 pub struct Question {
     pub id: String,
-    /// "single" | "multiple"; новые типы добавляются без смены схемы.
+    /// "single" | "multiple" | "truefalse" | "short"; новые типы — без смены схемы.
     #[serde(rename = "type")]
     pub kind: String,
     pub text: String,

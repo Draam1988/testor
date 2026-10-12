@@ -367,8 +367,8 @@ mod tests {
         let w = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 10).unwrap();
 
         let a = j.open_attempt(&w, &petrova, 11).unwrap();
-        j.save_answer(&w, &a, "q1", &["a".into()], 12).unwrap();
-        j.save_answer(&w, &a, "q2", &["d".into(), "f".into()], 12).unwrap();
+        j.save_answer(&w, &a, "q1", &crate::works::tests::pick(&["a"]), 12).unwrap();
+        j.save_answer(&w, &a, "q2", &crate::works::tests::pick(&["d", "f"]), 12).unwrap();
         j.submit_attempt(&w, &a, 13).unwrap();
         j.open_attempt(&w, &ivanov, 11).unwrap(); // открыл и не сдал
         j.end_work(&w.id, 20).unwrap();
@@ -419,7 +419,7 @@ mod tests {
             .participant;
         let w = j.start_work(&old.id, &sample_doc(), None, &WorkSettings::default(), None, 1_100).unwrap();
         let a = j.open_attempt(&w, &p.id, 1_200).unwrap();
-        j.save_answer(&w, &a, "q1", &["a".into()], 1_300).unwrap();
+        j.save_answer(&w, &a, "q1", &crate::works::tests::pick(&["a"]), 1_300).unwrap();
         j.end_work(&w.id, 1_400).unwrap();
         j.end_lesson(&old.id, 1_500).unwrap();
         // Новый, идущий урок с идущей работой.
