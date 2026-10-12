@@ -194,6 +194,17 @@ export interface AnswerOption {
   correct: boolean;
 }
 
+/** Подсказка по вопросу теста из журнала прошлых работ (команда `question_history`). */
+export interface QuestionHistory {
+  questionId: string;
+  works: number;
+  answered: number;
+  correct: number;
+  lastAt: number;
+  lastClass: string | null;
+  changed: boolean;
+}
+
 /** Черновик теста: автосохранение несохранённых правок. */
 export interface Draft {
   /** Путь файла теста или "new:<uuid>" для ещё не сохранённого. */

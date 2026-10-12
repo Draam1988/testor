@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { QUESTION_TYPES, type AnswerOption, type Asset, type Question, type QuestionType } from "@testor/shared";
+import { QUESTION_TYPES, type AnswerOption, type Asset, type Question, type QuestionHistory, type QuestionType } from "@testor/shared";
 import { changeType, move, newOption, questionIssues, toggleCorrect } from "../model";
 import { useDragReorder } from "../useDragReorder";
+import { historyHint, historyPercent } from "../text";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
@@ -23,9 +24,11 @@ interface Props {
   onDelete: () => void;
   /** Поставить курсор в текст вопроса (для только что добавленного вопроса). */
   autoFocus?: boolean;
+  /** Как этот вопрос решали в прошлых работах. */
+  hint?: QuestionHistory;
 }
 
-export function QuestionEditor({ question: q, index, total, assets, onChange, addImage, onDuplicate, onDelete, autoFocus }: Props) {
+export function QuestionEditor({ question: q, index, total, assets, onChange, addImage, onDuplicate, onDelete, autoFocus, hint }: Props) {
   const [focusOption, setFocusOption] = useState<string | null>(null);
   const issues = questionIssues(q);
   // «Верно / неверно»: тексты вариантов фиксированы, учитель лишь отмечает верный.
@@ -177,6 +180,16 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
           </button>
         </div>
       </div>
+
+      {hint && (
+        <div className="q-hint small muted">
+          {historyHint(hint)}
+          {hint.changed && " · вопрос изменён после последней работы"}
+          {hint.answered >= 5 && historyPercent(hint) !== null && historyPercent(hint)! < 30 && (
+            <span className="warn-text"> · Мало кто решает: проверьте правильный ответ</span>
+          )}
+        </div>
+      )}
 
       <div className="qedit-row">
         <label className="meta-field">

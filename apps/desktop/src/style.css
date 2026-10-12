@@ -659,3 +659,5 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .review-main .review-score .meta-field { align-items: flex-start; }
 .drafts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--divider); }
 .draft-row { display: flex; align-items: center; gap: 12px; }
+.qhint { margin-left: auto; font-size: 12px; flex: none; }
+.q-hint { margin: -4px 0 4px; }

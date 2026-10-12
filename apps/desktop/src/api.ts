@@ -7,6 +7,7 @@ import type {
   AttemptReport,
   LessonSummary,
   LibraryItem,
+  QuestionHistory,
   QuestionStat,
   ReviewItem,
   WorkResults,
@@ -28,6 +29,8 @@ export const qrSvg = (text: string) => invoke<string>("qr_svg", { text });
 // Тесты
 export const testOpen = (path: string) => invoke<TestDoc>("test_open", { path });
 export const testSave = (path: string, doc: TestDoc) => invoke<TestDoc>("test_save", { path, doc });
+export const questionHistory = (path: string, doc: TestDoc) => invoke<QuestionHistory[]>("question_history", { path, doc });
+
 // Черновики
 export const draftSave = (draft: Draft) => invoke<void>("draft_save", { draft });
 export const draftLoad = (key: string) => invoke<Draft | null>("draft_load", { key });

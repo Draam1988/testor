@@ -308,6 +308,16 @@ fn work_release_results(j: State<Arc<journal::Journal>>, room: State<Arc<room::R
     Ok(())
 }
 
+/// Подсказки из журнала по вопросам теста, который уже проводился.
+#[tauri::command]
+fn question_history(
+    j: State<Arc<journal::Journal>>,
+    path: String,
+    doc: test_file::TestDoc,
+) -> AppResult<Vec<history::QuestionHistory>> {
+    history::question_history(&j, &path, &doc)
+}
+
 /// Очередь проверки развёрнутых ответов работы.
 #[tauri::command]
 fn review_queue(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<Vec<reports::ReviewItem>> {
@@ -482,6 +492,7 @@ pub fn run() {
             draft_remove,
             drafts_new,
             review_queue,
+            question_history,
             review_answer,
             attempt_detail,
             history_overview,

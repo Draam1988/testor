@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import type { Difficulty, Question, TestDoc } from "@testor/shared";
-import { draftLoad, draftRemove, draftSave, libraryList, testSave, testsDir } from "../api";
+import type { Difficulty, Question, QuestionHistory, TestDoc } from "@testor/shared";
+import { draftLoad, draftRemove, draftSave, libraryList, questionHistory, testSave, testsDir } from "../api";
 import { Icon } from "../components/Icon";
 import { count, POINTS, QUESTIONS } from "../text";
 import { optionsOf } from "../library";
@@ -88,6 +88,18 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
       setSelectedId(value.questions[i]?.id ?? "");
     }
   };
+
+  // Подсказки из журнала: как решали вопросы в прошлых работах с этим файлом.
+  const [hints, setHints] = useState<Record<string, QuestionHistory>>({});
+  const loadHints = useCallback((p: string | null) => {
+    if (!p) return;
+    questionHistory(p, docRef.current)
+      .then((list) => setHints(Object.fromEntries(list.map((h) => [h.questionId, h]))))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    loadHints(initialPath);
+  }, []);
 
   // ── Черновик: автосохранение правок на случай сбоя ──────────────────────
   /** Ключ черновика: путь файла, пока тест не сохранён — "new:…". */
@@ -206,6 +218,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
         draftRemove(target).catch(() => {});
         setSavedRev(startedRev);
         setError(null);
+        loadHints(target);
         return true;
       } catch (e) {
         setError(`Не удалось сохранить: ${e}`);
@@ -465,6 +478,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
           questions={doc.questions}
           selectedId={question?.id ?? ""}
           onSelect={setSelectedId}
+          hints={hints}
           onReorder={(from, to) => update((d) => ({ ...d, questions: move(d.questions, from, to) }))}
           onAdd={addQuestion}
           onQuickInput={() => setQuickInput(true)}
@@ -481,6 +495,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
             onDuplicate={duplicate}
             onDelete={remove}
             autoFocus={question.id === addedId}
+            hint={hints[question.id]}
           />
         )}
       </div>

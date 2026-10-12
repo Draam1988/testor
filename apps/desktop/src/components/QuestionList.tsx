@@ -1,4 +1,5 @@
-import type { Question } from "@testor/shared";
+import type { Question, QuestionHistory } from "@testor/shared";
+import { historyHint, historyPercent } from "../text";
 import { questionIssues } from "../model";
 import { useDragReorder } from "../useDragReorder";
 import { Icon } from "./Icon";
@@ -11,10 +12,12 @@ interface Props {
   onReorder: (from: number, to: number) => void;
   onAdd: () => void;
   onQuickInput: () => void;
+  /** Подсказки из журнала по id вопроса. */
+  hints?: Record<string, QuestionHistory>;
 }
 
 /** Список вопросов слева. Порядок меняется перетаскиванием. */
-export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd, onQuickInput }: Props) {
+export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd, onQuickInput, hints }: Props) {
   const drag = useDragReorder(onReorder);
 
   return (
@@ -34,6 +37,14 @@ export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd
             >
               <span className="qnum">{i + 1}</span>
               <span className="qtext">{mathToPlain(q.text).trim() || (q.imageId ? "Вопрос-картинка" : "Новый вопрос")}</span>
+              {hints?.[q.id] && historyPercent(hints[q.id]) !== null && (
+                <span
+                  className={`qhint ${historyPercent(hints[q.id])! < 30 ? "bad-text" : historyPercent(hints[q.id])! < 70 ? "warn-text" : "muted"}`}
+                  title={historyHint(hints[q.id])}
+                >
+                  {historyPercent(hints[q.id])}%
+                </span>
+              )}
               {issues.length > 0 && (
                 <span className="qwarn" title={issues.join("\n")}>
                   !
