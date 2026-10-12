@@ -154,7 +154,10 @@ const handlers: Record<string, (args: any) => unknown> = {
   work_release_results: () => {
     if (work) work.resultsReleasedAt = Date.now();
   },
-  review_queue: () => [],
+  review_queue: () => [
+    { participantId: "p2", name: "Петрова Анна", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Приводим к общему знаменателю,\nпотом складываем числители.", review: null },
+    { participantId: "p1", name: "Иванов Иван", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Складываем верх и низ.", review: { score: 1, comment: "Неверно", reviewedAt: 1 } },
+  ],
   review_answer: () => null,
   work_stats: () =>
     work.doc.questions.map((q: any, i: number) => ({
@@ -251,7 +254,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     questionPoints: work.doc.questions.map((q: any) => q.points),
     rows: [
       { participantId: participants[0]?.id ?? "p1", name: "Иванов Иван", status: "submitted", answered: 2, score: 3, percent: 100, grade: 5, perQuestion: [1, 2] },
-      { participantId: "p2", name: "Петрова Анна", status: "closed", answered: 1, score: 1, percent: 33.3, grade: 2, perQuestion: [1, 0] },
+      { participantId: "p2", name: "Петрова Анна", status: "closed", answered: 1, score: 1, percent: 33.3, grade: 2, perQuestion: [1, 0], pendingReview: true },
       { participantId: "p3", name: "Сидоров Олег", status: "in_progress", answered: 1, score: null, percent: null, grade: null, perQuestion: [0, 0] },
     ],
     absent: ["Абрамов Пётр"],

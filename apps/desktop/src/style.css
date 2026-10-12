@@ -653,3 +653,5 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .review-actions { display: flex; gap: 10px; margin-top: auto; }
 .essay-mark { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
 .essay-mark .input:not(.short) { flex: 1; min-width: 160px; }
+.review-main .meta-field { flex-direction: column; align-items: stretch; gap: 6px; }
+.review-main .review-score .meta-field { align-items: flex-start; }
