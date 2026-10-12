@@ -1,5 +1,5 @@
 // Разбор работы картинкой (JPG): рисуется на canvas теми же шрифтами, что на экране.
-import { answerText, formatScore, type AttemptReport } from "@testor/shared";
+import { answerText, formatScore, mathToPlain, splitMath, type AttemptReport } from "@testor/shared";
 import { assetUrl } from "./api";
 
 const W = 1080;
@@ -36,6 +36,146 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, width: number): strin
   return lines;
 }
 
+// ── Текст с формулами ────────────────────────────────────────────────────
+
+/** Картинки формул: ключ «latex|цвет|размер шрифта». */
+type Formulas = Map<string, HTMLImageElement>;
+const formulaKey = (latex: string, color: string, px: number) => `${latex}|${color}|${px}`;
+
+/** Токен строки: слово, пробел или формула-картинка. */
+interface Tok {
+  w: number;
+  text?: string;
+  img?: HTMLImageElement;
+  h?: number;
+  /** На сколько картинка уходит ниже базовой линии. */
+  depth?: number;
+}
+interface Line {
+  toks: Tok[];
+  h: number;
+}
+
+/**
+ * Раскладка текста с формулами по ширине. Формула не разрывается;
+ * если картинки формулы нет — вместо неё текстовая замена.
+ */
+function layout(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  font: string,
+  px: number,
+  color: string,
+  maxWidth: number,
+  step: number,
+  formulas: Formulas,
+): Line[] {
+  ctx.font = font;
+  const lines: Line[] = [];
+  let cur: Tok[] = [];
+  let width = 0;
+  let height = step;
+  const flush = () => {
+    lines.push({ toks: cur, h: height });
+    cur = [];
+    width = 0;
+    height = step;
+  };
+  const push = (t: Tok, isSpace = false) => {
+    if (!isSpace && width + t.w > maxWidth && cur.some((x) => x.text !== " ")) {
+      // пробел в конце строки не нужен
+      if (cur.length && cur[cur.length - 1].text === " ") cur.pop();
+      flush();
+    }
+    if (isSpace && !cur.length) return;
+    cur.push(t);
+    width += t.w;
+    if (t.h) height = Math.max(height, t.h + 6);
+  };
+  for (const seg of splitMath(text)) {
+    const img = seg.kind === "math" ? formulas.get(formulaKey(seg.value, color, px)) : undefined;
+    if (seg.kind === "math" && img) {
+      const h = Number(img.dataset.h);
+      push({ w: Number(img.dataset.w), img, h, depth: Number(img.dataset.depth) });
+      continue;
+    }
+    const plain = seg.kind === "math" ? mathToPlain(`$${seg.value}$`) : seg.value;
+    plain.split("\n").forEach((para, pi) => {
+      if (pi) flush();
+      para.split(/(\s+)/).forEach((word) => {
+        if (!word) return;
+        if (/^\s+$/.test(word)) push({ w: ctx.measureText(" ").width, text: " " }, true);
+        else push({ w: ctx.measureText(word).width, text: word });
+      });
+    });
+  }
+  flush();
+  return lines;
+}
+
+function drawLine(ctx: CanvasRenderingContext2D, line: Line, x: number, baseline: number, font: string, color: string) {
+  ctx.font = font;
+  ctx.fillStyle = color;
+  ctx.textAlign = "left";
+  for (const t of line.toks) {
+    if (t.img) ctx.drawImage(t.img, x, baseline + (t.depth ?? 0) - (t.h ?? 0), t.w, t.h ?? 0);
+    else if (t.text !== " ") ctx.fillText(t.text ?? "", x, baseline);
+    x += t.w;
+  }
+}
+
+/** Формулы отчёта → картинки нужного цвета и размера. Не вышло — формул нет, будет текст. */
+async function loadFormulas(report: AttemptReport): Promise<Formulas> {
+  const map: Formulas = new Map();
+  const wanted: { latex: string; color: string; px: number }[] = [];
+  const add = (text: string, px: number, colors: string[]) => {
+    for (const seg of splitMath(text)) {
+      if (seg.kind === "math") for (const color of colors) wanted.push({ latex: seg.value, color, px });
+    }
+  };
+  for (const q of report.questions) {
+    add(q.text, 36, [C.text]);
+    for (const o of q.options) add(o.text, 28, [C.ok, C.bad, C.muted]);
+  }
+  if (!wanted.length) return map;
+  try {
+    const { latexToSvg } = await import("@testor/math");
+    await Promise.all(
+      wanted.map(
+        ({ latex, color, px }) =>
+          new Promise<void>((resolve) => {
+            const key = formulaKey(latex, color, px);
+            if (map.has(key)) return resolve();
+            const svg = latexToSvg(latex);
+            const ex = px * 0.5;
+            const num = (re: RegExp) => Number(re.exec(svg)?.[1] ?? 0);
+            const w = num(/width="([\d.]+)ex"/) * ex;
+            const h = num(/height="([\d.]+)ex"/) * ex;
+            const depth = -num(/vertical-align:\s*(-?[\d.]+)ex/) * ex;
+            if (!w || !h) return resolve();
+            const sized = svg
+              .replace(/currentColor/g, color)
+              .replace(/width="[\d.]+ex"/, `width="${w}px"`)
+              .replace(/height="[\d.]+ex"/, `height="${h}px"`);
+            const img = new Image();
+            img.dataset.w = String(w);
+            img.dataset.h = String(h);
+            img.dataset.depth = String(depth);
+            img.onload = () => {
+              map.set(key, img);
+              resolve();
+            };
+            img.onerror = () => resolve();
+            img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(sized);
+          }),
+      ),
+    );
+  } catch {
+    map.clear();
+  }
+  return map;
+}
+
 async function loadImages(report: AttemptReport): Promise<Map<string, ImageBitmap | HTMLImageElement>> {
   const ids = new Set<string>();
   for (const q of report.questions) {
@@ -65,6 +205,7 @@ function draw(
   ctx: CanvasRenderingContext2D,
   r: AttemptReport,
   images: Map<string, ImageBitmap | HTMLImageElement>,
+  formulas: Formulas,
   dry: boolean,
 ): number {
   let y = PAD;
@@ -130,10 +271,10 @@ function draw(
     text(`${formatScore(q.earned)} / ${formatScore(q.points)}`, W - PAD, `600 30px ${HEAD}`, C.text, "right");
     y += 18;
     if (q.text) {
-      ctx.font = `600 36px ${HEAD}`;
-      for (const line of wrap(ctx, q.text, INNER)) {
-        y += 40;
-        text(line, PAD, `600 36px ${HEAD}`, C.text);
+      const font = `600 36px ${HEAD}`;
+      for (const line of layout(ctx, q.text, font, 36, C.text, INNER, 40, formulas)) {
+        y += line.h;
+        if (!dry) drawLine(ctx, line, PAD, y, font, C.text);
       }
       y += 16;
     }
@@ -161,9 +302,9 @@ function draw(
           }));
     for (const o of rows) {
       const { color, note } = o;
-      ctx.font = `28px ${BODY}`;
-      const lines = wrap(ctx, o.text || "(картинка)", INNER - 240);
-      y += 38;
+      const optFont = `28px ${BODY}`;
+      const lines = layout(ctx, o.text || "(картинка)", optFont, 28, color, INNER - 240, 36, formulas);
+      y += Math.max(38, (lines[0]?.h ?? 36) + 2);
       if (!dry) {
         ctx.beginPath();
         ctx.arc(PAD + 9, y - 9, 8, 0, Math.PI * 2);
@@ -176,8 +317,8 @@ function draw(
         }
       }
       lines.forEach((line, i) => {
-        if (i) y += 36;
-        text(line, PAD + 34, `28px ${BODY}`, color);
+        if (i) y += line.h;
+        if (!dry) drawLine(ctx, line, PAD + 34, y, optFont, color);
       });
       if (note) text(note, W - PAD, `italic 22px ${BODY}`, color, "right");
       if (o.imageId) {
@@ -202,18 +343,29 @@ export async function renderReportImage(report: AttemptReport): Promise<File> {
     ),
   );
   const images = await loadImages(report);
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d")!;
-  const height = Math.ceil(draw(ctx, report, images, true));
-  canvas.width = W;
-  canvas.height = height;
-  ctx.fillStyle = C.bg;
-  ctx.fillRect(0, 0, W, height);
-  ctx.textBaseline = "alphabetic";
-  draw(ctx, report, images, false);
-  const blob = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Не удалось создать картинку"))), "image/jpeg", 0.9),
-  );
+  const formulas = await loadFormulas(report);
+  const paint = async (f: Formulas) => {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d")!;
+    const height = Math.ceil(draw(ctx, report, images, f, true));
+    canvas.width = W;
+    canvas.height = height;
+    ctx.fillStyle = C.bg;
+    ctx.fillRect(0, 0, W, height);
+    ctx.textBaseline = "alphabetic";
+    draw(ctx, report, images, f, false);
+    return new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Не удалось создать картинку"))), "image/jpeg", 0.9),
+    );
+  };
+  let blob: Blob;
+  try {
+    blob = await paint(formulas);
+  } catch (e) {
+    // Старый Safari может «запачкать» canvas картинками формул — рисуем формулы текстом.
+    if (!formulas.size) throw e;
+    blob = await paint(new Map());
+  }
   const safe = `${report.title} — ${report.name}`.replace(/[\\/:*?"<>|]/g, "_");
   return new File([blob], `Разбор — ${safe}.jpg`, { type: "image/jpeg" });
 }

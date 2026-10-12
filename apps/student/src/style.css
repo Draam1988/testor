@@ -223,3 +223,4 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .math svg { display: inline-block; vertical-align: middle; max-width: 100%; }
 .math { white-space: nowrap; }
+.math svg { font-size: 1.15em; }
