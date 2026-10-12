@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { matchingData, orderingData, shortData } from "@testor/shared";
-import { changeType, duplicateQuestion, newQuestion, questionIssues, toggleCorrect } from "./model";
+import { clozeData, matchingData, orderingData, passageGapIds, shortData } from "@testor/shared";
+import { changeType, duplicateQuestion, newGap, newQuestion, questionIssues, syncGaps, toggleCorrect } from "./model";
 
 describe("типы вопросов", () => {
   it("новый вопрос каждого типа", () => {
@@ -68,5 +68,31 @@ describe("типы вопросов", () => {
     expect(b.pairs.map((p) => p.id)).not.toEqual(a.pairs.map((p) => p.id));
     expect(b.extras[0].id).not.toBe("x1");
     expect(b.pairs).toHaveLength(3);
+  });
+
+  it("пропуски: замечания, синхронизация и копия", () => {
+    const g1 = newGap({ answers: ["Париж"] });
+    const g2 = newGap({ kind: "select", answers: [], options: [], correct: null });
+    const q = { ...newQuestion("cloze"), data: { passage: `А {{${g1.id}}} Б {{${g2.id}}}`, gaps: [g1, g2] } };
+    expect(questionIssues(q)).toEqual(["У пропуска с выбором нужно минимум 2 варианта"]);
+    expect(questionIssues(newQuestion("cloze"))).toEqual(["Нет ни одного пропуска"]);
+
+    const trimmed = syncGaps({ passage: `А {{${g1.id}}}`, gaps: [g1, g2] });
+    expect(trimmed.gaps.map((g) => g.id)).toEqual([g1.id]);
+
+    const copy = duplicateQuestion(q);
+    const d = clozeData(copy);
+    expect(d.gaps.map((g) => g.id)).not.toContain(g1.id);
+    expect(passageGapIds(d.passage)).toEqual(d.gaps.map((g) => g.id));
+  });
+
+  it("пропуски ↔ другие типы", () => {
+    const g1 = newGap({ answers: ["Париж"] });
+    const c = { ...newQuestion("cloze"), data: { passage: `Столица — {{${g1.id}}}.`, gaps: [g1] } };
+    const s = changeType(c, "single");
+    expect(s.text).toBe("Столица — ____.");
+    expect(s.options[0].text).toBe("Париж");
+    const back = changeType({ ...newQuestion("single"), text: "Текст" }, "cloze");
+    expect(clozeData(back).passage).toBe("Текст");
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { matchingData, shortData, type Question } from "@testor/shared";
+import { clozeData, matchingData, shortData, type Question } from "@testor/shared";
 import { parseQuickInput } from "../quickInput";
 import { count, POINTS, QUESTIONS } from "../text";
 import { Icon } from "./Icon";
@@ -31,7 +31,9 @@ const EXAMPLE = `1. Чему равно 1/2 + 1/4?
 5. Сопоставьте столицы
 Франция = Париж
 Италия = Рим
-= Лондон`;
+= Лондон
+
+6. Столица Франции — [[Париж|Paris]], а 2 + 2 = [[*4|5|22]].`;
 
 const TYPE_HINT: Record<Question["type"], string> = {
   single: "один ответ",
@@ -40,6 +42,7 @@ const TYPE_HINT: Record<Question["type"], string> = {
   short: "краткий ответ",
   matching: "соответствие",
   ordering: "порядок",
+  cloze: "пропуски",
 };
 
 /** Окно быстрого ввода: вставить вопросы обычным текстом и сразу увидеть результат разбора. */
@@ -80,7 +83,7 @@ export function QuickInput({ onAdd, onClose }: Props) {
               <b>Вопросы</b> — через пустую строку, номер необязателен. <b>Верный ответ</b> — <code>*</code> или <code>+</code> в
               начале варианта либо строка <code>Ответ: а, в</code>. <b>Варианты</b> можно помечать <code>а)</code> <code>a.</code>{" "}
               <code>1)</code> <code>-</code>. <b>Баллы</b> — <code>(2 балла)</code> в конце вопроса. <b>Краткий ответ</b> — без вариантов,
-              строка <code>Ответ: 0,5; 1/2</code>. <b>Соответствие</b> — строки <code>слева = справа</code>, лишний вариант <code>= текст</code>. <b>Формулы</b> — <code>{"$\\frac{1}{2}$"}</code>.
+              строка <code>Ответ: 0,5; 1/2</code>. <b>Соответствие</b> — строки <code>слева = справа</code>, лишний вариант <code>= текст</code>. <b>Пропуски</b> — <code>[[Париж|Paris]]</code>, с выбором <code>[[*4|5|22]]</code>. <b>Формулы</b> — <code>{"$\\frac{1}{2}$"}</code>.
             </div>
           </div>
           <div className="quick-right">
@@ -104,6 +107,11 @@ export function QuickInput({ onAdd, onClose }: Props) {
                           {a}
                         </span>
                       ))}
+                    {q.type === "cloze" && (
+                      <span className="muted">
+                        {clozeData(q).gaps.length} {clozeData(q).gaps.length === 1 ? "пропуск" : "пропусков"}
+                      </span>
+                    )}
                     {q.type === "matching" &&
                       matchingData(q).pairs.map((p) => (
                         <span key={p.id} className="ok-text">

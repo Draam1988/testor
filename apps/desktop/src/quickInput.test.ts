@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchingData } from "@testor/shared";
+import { clozeData, matchingData } from "@testor/shared";
 import { parseQuickInput } from "./quickInput";
 
 const summary = (text: string) =>
@@ -150,5 +150,25 @@ $\\frac{2}{6}$`);
     expect(matchingData(p.question).pairs.map((x) => [x.left, x.right])).toEqual([["Франция", "Париж"], ["Италия", "Рим"]]);
     expect(matchingData(p.question).extras.map((x) => x.text)).toEqual(["Лондон"]);
     expect(p.warnings).toEqual([]);
+  });
+
+  it("пропуски [[…]]", () => {
+    const [p] = parseQuickInput(`Столица Франции — [[Париж|Paris]], а 2 + 2 = [[*4|5|22]].`);
+    const d = clozeData(p.question);
+    expect(p.question.type).toBe("cloze");
+    expect(d.gaps.map((g) => [g.kind, g.answers, g.options.map((o) => o.text)])).toEqual([
+      ["input", ["Париж", "Paris"], []],
+      ["select", [], ["4", "5", "22"]],
+    ]);
+    expect(d.gaps[1].correct).toBe(d.gaps[1].options[0].id);
+    expect(d.passage).toMatch(/^Столица Франции — \{\{[\w-]+\}\}, а 2 \+ 2 = \{\{[\w-]+\}\}\.$/);
+    expect(p.question.text).toBe("Вставьте пропущенные слова");
+  });
+
+  it("пропуски: задание отдельной строкой", () => {
+    const [p] = parseQuickInput(`Вставьте слово
+Река [[Волга]] впадает в [[Каспийское]] море.`);
+    expect(p.question.text).toBe("Вставьте слово");
+    expect(clozeData(p.question).gaps).toHaveLength(2);
   });
 });

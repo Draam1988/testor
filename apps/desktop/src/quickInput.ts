@@ -21,6 +21,8 @@
 //   Италия = Рим
 //   = Лондон                          ← строка «= …» — лишний вариант справа
 //
+//   6. Столица — [[Париж|Paris]], а 2+2 = [[*4|5|22]].   ← [[…]] — пропуски: ввод или (со *) выбор
+//
 //   4. 1/2 больше 1/3                 ← варианты «Верно» / «Неверно» — вопрос «верно / неверно»
 //   *Верно
 //   Неверно
@@ -28,7 +30,7 @@
 // Несколько правильных → вопрос «несколько ответов».
 
 import type { Question } from "@testor/shared";
-import { looksNumeric, newOption, newPair, newPartItem, newQuestion } from "./model";
+import { CLOZE_TASK, looksNumeric, newGap, newOption, newPair, newPartItem, newQuestion } from "./model";
 
 export interface ParsedQuestion {
   question: Question;
@@ -105,6 +107,9 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     return !m;
   });
   if (!lines.length) return null;
+
+  // [[…]] в тексте — пропуски.
+  if (lines.some((l) => l.includes("[["))) return parseCloze(lines);
 
   // Где начинаются варианты: первая строка с маркером «а)», «-», «1)» (кроме первой строки) —
   // тогда текст вопроса может занимать несколько строк. Без маркеров — со второй строки.
@@ -192,6 +197,45 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
   if (!q.text) warnings.push("Нет текста вопроса");
 
   return { question: q, warnings };
+}
+
+/** Блок с пропусками: задание — первая строка без [[…]] (иначе стандартное), остальное — текст. */
+function parseCloze(lines: string[]): ParsedQuestion {
+  const taskFirst = !lines[0].includes("[[");
+  const task = taskFirst ? lines[0].replace(QUESTION_NUM, "").trim() : CLOZE_TASK;
+  let body = (taskFirst ? lines.slice(1) : lines).join("\n");
+  if (!taskFirst) body = body.replace(QUESTION_NUM, "");
+  const q = newQuestion("cloze");
+  q.text = task || CLOZE_TASK;
+
+  const pts = POINTS.exec(body);
+  if (pts) {
+    q.points = Number((pts[1] ?? pts[2]).replace(",", "."));
+    body = body.slice(0, pts.index);
+  }
+
+  const gaps = [];
+  const re = /\[\[(.+?)\]\]/g;
+  let passage = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(body))) {
+    const alts = m[1].split("|").map((a) => a.trim()).filter(Boolean);
+    const correctAt = alts.findIndex((a) => a.startsWith("*"));
+    let gap;
+    if (correctAt >= 0) {
+      const options = alts.map((a) => ({ ...newPartItem(), text: a.replace(/^\*\s*/, "") }));
+      gap = newGap({ kind: "select", answers: [], options, correct: options[correctAt].id });
+    } else {
+      gap = newGap({ answers: alts });
+    }
+    gaps.push(gap);
+    passage += body.slice(last, m.index) + `{{${gap.id}}}`;
+    last = m.index + m[0].length;
+  }
+  passage += body.slice(last);
+  q.data = { passage: passage.trim(), gaps };
+  return { question: q, warnings: gaps.length ? [] : ["Нет ни одного пропуска"] };
 }
 
 /** «а, в» / «1 3» / «B» → отметить соответствующие варианты правильными. */

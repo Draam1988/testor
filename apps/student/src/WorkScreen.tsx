@@ -339,6 +339,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
 }
 
 const HINT: Record<PublicQuestion["type"], string> = {
+  cloze: "Заполните пропуски",
   matching: "Сопоставьте: для каждой строки выберите букву",
   ordering: "Расставьте по порядку кнопками ↑ ↓",
   single: "Выберите один ответ",

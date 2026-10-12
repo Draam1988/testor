@@ -1,10 +1,16 @@
 // Модель теста в конструкторе: создание, проверка, картинки.
 import {
+  clozeData,
   matchingData,
   orderingData,
+  passageGapIds,
   shortData,
+  splitPassage,
+  joinPassage,
   type AnswerOption,
   type Asset,
+  type ClozeData,
+  type ClozeGap,
   type MatchingData,
   type OrderingData,
   type PartItem,
@@ -24,6 +30,27 @@ export const TRUE_FALSE = ["Верно", "Неверно"];
 /** Похоже на число: «0,5», «-3», «1/2», «1 1/2» (для подсказки «числовой ответ»; проверяет Rust). */
 export const looksNumeric = (s: string) => /^\s*[-−–]?\s*(\d+\s+)?\d*[.,]?\d+(\s*\/\s*\d+)?\s*$/.test(s);
 
+export const CLOZE_TASK = "Вставьте пропущенные слова";
+export const newGapId = () => "g" + uid().replace(/-/g, "").slice(0, 8);
+export const newGap = (patch: Partial<ClozeGap> = {}): ClozeGap => ({
+  id: newGapId(),
+  kind: "input",
+  answers: [""],
+  options: [],
+  correct: null,
+  ...patch,
+});
+
+/** Убрать из настроек пропуски, чьих меток в тексте больше нет. */
+export function syncGaps(data: ClozeData): ClozeData {
+  const ids = new Set(passageGapIds(data.passage));
+  return { ...data, gaps: data.gaps.filter((g) => ids.has(g.id)) };
+}
+
+/** Текст пропусков без меток: метки → «____». */
+export const plainPassage = (passage: string) =>
+  joinPassage(splitPassage(passage).map((p) => (p.kind === "gap" ? { kind: "text" as const, value: "____" } : p)));
+
 export const newPartItem = (): PartItem => ({ id: uid(), text: "", imageId: null });
 export const newPair = () => ({ id: uid(), left: "", leftImageId: null, right: "", rightImageId: null });
 
@@ -41,6 +68,10 @@ export function newQuestion(type: QuestionType = "single"): Question {
     case "ordering": {
       const data: OrderingData = { items: [newPartItem(), newPartItem(), newPartItem()] };
       return { ...base, data: data as unknown as Record<string, unknown> };
+    }
+    case "cloze": {
+      const data: ClozeData = { passage: "", gaps: [] };
+      return { ...base, text: CLOZE_TASK, data: data as unknown as Record<string, unknown> };
     }
     default:
       return { ...base, options: [newOption(), newOption(), newOption(), newOption()] };
@@ -76,6 +107,19 @@ function duplicateData(q: Question): Record<string, unknown> {
     const data: OrderingData = { items: orderingData(q).items.map((i) => ({ ...i, id: uid() })) };
     return data as unknown as Record<string, unknown>;
   }
+  if (q.type === "cloze") {
+    // Новые id пропусков: метки в тексте заменяются вместе с настройками.
+    const d = clozeData(q);
+    const fresh = new Map<string, string>(d.gaps.map((g) => [g.id, newGapId()]));
+    const passage = joinPassage(
+      splitPassage(d.passage).map((p) => (p.kind === "gap" ? { kind: "gap" as const, id: fresh.get(p.id) ?? p.id } : p)),
+    );
+    const data: ClozeData = {
+      passage,
+      gaps: d.gaps.map((g) => ({ ...g, id: fresh.get(g.id) ?? g.id, options: g.options.map((o) => ({ ...o })) })),
+    };
+    return data as unknown as Record<string, unknown>;
+  }
   return { ...q.data };
 }
 
@@ -100,6 +144,17 @@ function carried(q: Question): { text: string; imageId: string | null; correct: 
       return matchingData(q).pairs.map((p) => ({ text: p.left, imageId: p.leftImageId, correct: false }));
     case "ordering":
       return orderingData(q).items.map((i) => ({ text: i.text, imageId: i.imageId, correct: false }));
+    case "cloze": {
+      const d = clozeData(q);
+      return passageGapIds(d.passage)
+        .map((id) => d.gaps.find((g) => g.id === id))
+        .filter((g): g is ClozeGap => !!g)
+        .map((g) => ({
+          text: g.kind === "select" ? (g.options.find((o) => o.id === g.correct)?.text ?? "") : (g.answers.find((a) => a.trim()) ?? ""),
+          imageId: null,
+          correct: true,
+        }));
+    }
     default:
       return q.options.map((o) => ({ text: o.text, imageId: o.imageId, correct: o.correct }));
   }
@@ -108,9 +163,15 @@ function carried(q: Question): { text: string; imageId: string | null; correct: 
 /** Смена типа: текст, картинка и баллы сохраняются; ответы переносятся, где это имеет смысл. */
 export function changeType(q: Question, type: QuestionType): Question {
   if (type === q.type) return q;
-  const keep = { id: q.id, text: q.text, imageId: q.imageId, points: q.points };
+  // Из «пропусков» текстом вопроса становится сам текст с «____» на месте пропусков.
+  const text = q.type === "cloze" ? plainPassage(clozeData(q).passage) : q.text;
+  const keep = { id: q.id, text, imageId: q.imageId, points: q.points };
   const items = carried(q);
   switch (type) {
+    case "cloze": {
+      const data: ClozeData = { passage: q.text, gaps: [] };
+      return { id: q.id, type, text: CLOZE_TASK, imageId: q.imageId, points: q.points, options: [], data: data as unknown as Record<string, unknown> };
+    }
     case "short": {
       const right = q.type === "short" ? [] : items.filter((o) => o.correct && o.text.trim()).map((o) => o.text.trim());
       const answers = right.length ? right : [""];
@@ -167,7 +228,7 @@ export function move<T>(list: T[], from: number, to: number): T[] {
 
 export function questionIssues(q: Question): string[] {
   const issues: string[] = [];
-  if (!q.text.trim() && !q.imageId) issues.push("Нет текста вопроса");
+  if (q.type !== "cloze" && !q.text.trim() && !q.imageId) issues.push("Нет текста вопроса");
   if (q.type === "short") {
     const d = shortData(q);
     const filled = d.answers.filter((a) => a.trim());
@@ -179,6 +240,19 @@ export function questionIssues(q: Question): string[] {
     if (d.pairs.length < 2) issues.push("Нужно минимум 2 пары");
     if (d.pairs.some((p) => blank(p.left, p.leftImageId) || blank(p.right, p.rightImageId))) issues.push("Есть пустая сторона пары");
     if (d.extras.some((x) => blank(x.text, x.imageId))) issues.push("Есть пустой лишний вариант");
+  } else if (q.type === "cloze") {
+    const d = clozeData(q);
+    const ids = passageGapIds(d.passage);
+    if (!ids.length) issues.push("Нет ни одного пропуска");
+    for (const id of ids) {
+      const g = d.gaps.find((x) => x.id === id);
+      if (!g) issues.push("Пропуск без ответа");
+      else if (g.kind === "select") {
+        if (g.options.length < 2) issues.push("У пропуска с выбором нужно минимум 2 варианта");
+        else if (g.options.some((o) => !o.text.trim() && !o.imageId)) issues.push("Есть пустой вариант пропуска");
+        else if (!g.options.some((o) => o.id === g.correct)) issues.push("У пропуска не отмечен верный вариант");
+      } else if (!g.answers.some((a) => a.trim())) issues.push("У пропуска не указан верный ответ");
+    }
   } else if (q.type === "ordering") {
     const items = orderingData(q).items;
     if (items.length < 2) issues.push("Нужно минимум 2 элемента");
@@ -203,6 +277,7 @@ export function isQuestionEmpty(q: Question): boolean {
       d.extras.length === 0
     );
   }
+  if (q.type === "cloze") return !clozeData(q).passage.trim() && !q.imageId;
   if (q.type === "ordering") {
     return !q.text.trim() && !q.imageId && orderingData(q).items.every((i) => !i.text.trim() && !i.imageId);
   }

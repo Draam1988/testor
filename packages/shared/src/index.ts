@@ -34,7 +34,7 @@ export interface DeviceConnected {
 // ── Тест (содержимое файла .test) ─────────────────────────────────────────
 
 /** Тип вопроса. */
-export type QuestionType = "single" | "multiple" | "truefalse" | "short" | "matching" | "ordering";
+export type QuestionType = "single" | "multiple" | "truefalse" | "short" | "matching" | "ordering" | "cloze";
 
 /** Подписи типов в выпадающем списке — в этом порядке. */
 export const QUESTION_TYPES: { type: QuestionType; label: string }[] = [
@@ -44,6 +44,7 @@ export const QUESTION_TYPES: { type: QuestionType; label: string }[] = [
   { type: "short", label: "Краткий ответ" },
   { type: "matching", label: "Соответствие" },
   { type: "ordering", label: "Порядок" },
+  { type: "cloze", label: "Пропуски в тексте" },
 ];
 
 /** Настройки «краткого ответа» (Question.data). */
@@ -122,6 +123,43 @@ export function matchingData(q: { data: Record<string, unknown> }): MatchingData
 
 export function orderingData(q: { data: Record<string, unknown> }): OrderingData {
   return { items: Array.isArray(q.data.items) ? q.data.items.map(partItem) : [] };
+}
+
+/** Пропуск в тексте: ввод (верные записи) или выбор из списка. */
+export interface ClozeGap {
+  id: string;
+  kind: "input" | "select";
+  answers: string[];
+  options: PartItem[];
+  /** id верного варианта у пропуска с выбором. */
+  correct: string | null;
+}
+/** Настройки «пропусков»: passage с метками {{id}} и настройки каждого пропуска. */
+export interface ClozeData {
+  passage: string;
+  gaps: ClozeGap[];
+}
+/** Что видит телефон: без верных ответов. */
+export interface ClozeParts {
+  passage: string;
+  gaps: { id: string; kind: "input" | "select"; options: PartItem[] }[];
+}
+
+export function clozeData(q: { data: Record<string, unknown> }): ClozeData {
+  const gaps = Array.isArray(q.data.gaps) ? q.data.gaps : [];
+  return {
+    passage: str(q.data.passage),
+    gaps: gaps.map((g) => {
+      const o = (g ?? {}) as Record<string, unknown>;
+      return {
+        id: str(o.id),
+        kind: o.kind === "select" ? "select" : "input",
+        answers: Array.isArray(o.answers) ? o.answers.map(String) : [],
+        options: Array.isArray(o.options) ? o.options.map(partItem) : [],
+        correct: typeof o.correct === "string" ? o.correct : null,
+      };
+    }),
+  };
 }
 
 /** Ответ ученика: id вариантов | текст | словарь (соответствие, пропуски — следующие этапы). */
@@ -437,7 +475,7 @@ export interface QuestionReport {
   /** Верные записи краткого ответа; null — скрыто или у вопроса есть варианты. */
   key: string[] | Record<string, string> | null;
   /** Состав вопроса, как его видел ученик (соответствие, порядок). */
-  parts: MatchingParts | OrderingParts | null;
+  parts: MatchingParts | OrderingParts | ClozeParts | null;
   options: {
     id: string;
     text: string;
@@ -522,3 +560,4 @@ export interface LibraryItem {
 }
 export * from "./math";
 export * from "./review";
+export * from "./cloze";
