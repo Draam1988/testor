@@ -12,6 +12,7 @@ import { QuestionEditor } from "../components/QuestionEditor";
 import { QuestionList } from "../components/QuestionList";
 import { QuickInput } from "../components/QuickInput";
 import { LaunchWork } from "../components/LaunchWork";
+import { History, singleStringChange } from "../history";
 import {
   duplicateQuestion,
   imageToAsset,
@@ -56,16 +57,44 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
   const [savedRev, setSavedRev] = useState(0);
   const dirty = rev !== savedRev;
 
-  const update = (fn: (d: TestDoc) => TestDoc) => {
-    setDoc(fn);
+  // Текущий документ и история правок (отмена / повтор). docRef обновляется сразу, до перерисовки.
+  const docRef = useRef(doc);
+  const history = useRef(new History<TestDoc>(initialDoc));
+
+  /** Любая правка теста; `group` — ключ поля: набор текста в нём объединяется в один шаг отмены. */
+  const update = (fn: (d: TestDoc) => TestDoc, group?: string) => {
+    const next = fn(docRef.current);
+    docRef.current = next;
+    history.current.push(next, { group });
+    setDoc(next);
     setRev((r) => r + 1);
+  };
+
+  /** Отмена / повтор: после них выбранный вопрос приводится в порядок. */
+  const travel = (redo: boolean) => {
+    const before = docRef.current;
+    const value = redo ? history.current.redo() : history.current.undo();
+    if (!value) return;
+    docRef.current = value;
+    setDoc(value);
+    setRev((r) => r + 1);
+    const had = new Set(before.questions.map((q) => q.id));
+    const appeared = value.questions.find((q) => !had.has(q.id));
+    if (appeared) setSelectedId(appeared.id);
+    else if (!value.questions.some((q) => q.id === selectedId)) {
+      const i = Math.min(Math.max(0, before.questions.findIndex((q) => q.id === selectedId)), value.questions.length - 1);
+      setSelectedId(value.questions[i]?.id ?? "");
+    }
   };
 
   const index = Math.max(0, doc.questions.findIndex((q) => q.id === selectedId));
   const question = doc.questions[index];
 
-  const setQuestion = (q: Question) =>
-    update((d) => ({ ...d, questions: d.questions.map((x) => (x.id === q.id ? q : x)) }));
+  const setQuestion = (q: Question) => {
+    const prev = docRef.current.questions.find((x) => x.id === q.id);
+    const path = prev ? singleStringChange(prev, q) : null;
+    update((d) => ({ ...d, questions: d.questions.map((x) => (x.id === q.id ? q : x)) }), path ? `${q.id}${path}` : undefined);
+  };
 
   const addQuestion = () => {
     // Новый вопрос того же типа, что и текущий — удобно при наборе однотипных.
@@ -130,8 +159,6 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
 
   // ── Сохранение ─────────────────────────────────────────────────────────
 
-  const docRef = useRef(doc);
-  docRef.current = doc;
   const revRef = useRef(rev);
   revRef.current = rev;
   const savedRevRef = useRef(savedRev);
@@ -159,7 +186,11 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
       const startedRev = revRef.current;
       try {
         const saved = await testSave(target, docRef.current);
-        setDoc((d) => ({ ...d, createdAt: saved.createdAt, updatedAt: saved.updatedAt }));
+        // Метаданные файла меняются без шага истории.
+        const stamped = { ...docRef.current, createdAt: saved.createdAt, updatedAt: saved.updatedAt };
+        docRef.current = stamped;
+        history.current.replace(stamped);
+        setDoc(stamped);
         setPath(target);
         setSavedRev(startedRev);
         setError(null);
@@ -190,12 +221,22 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
     return choice === "discard";
   }, [ask, save]);
 
-  // Горячие клавиши: Cmd/Ctrl+S — сохранить, +Shift — сохранить как.
+  // Горячие клавиши: Cmd/Ctrl+S — сохранить, +Shift — сохранить как; Cmd/Ctrl+Z — отмена, +Shift / Ctrl+Y — повтор.
+  const travelRef = useRef(travel);
+  travelRef.current = travel;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "s") {
         e.preventDefault();
         save(e.shiftKey);
+      } else if (key === "z" || key === "y") {
+        // Редактор формулы (MathLive) ведёт свою отмену.
+        if ((e.target as HTMLElement | null)?.closest?.(".formula-pop")) return;
+        // Перехватываем и в полях ввода: иначе отмена поля и история теста разойдутся.
+        e.preventDefault();
+        travelRef.current(key === "y" || e.shiftKey);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -258,13 +299,19 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
           placeholder="Название теста"
           value={doc.title}
           autoFocus={!doc.title}
-          onChange={(e) => update((d) => ({ ...d, title: e.target.value }))}
+          onChange={(e) => update((d) => ({ ...d, title: e.target.value }), "title")}
         />
         <span className="muted editor-stats">
           {count(doc.questions.length, QUESTIONS)} · {count(totalPoints(doc), POINTS)}
         </span>
         <span className={dirty ? "save-status dirty" : "save-status"}>{saving ? "· сохраняю…" : dirty ? "· не сохранено" : path ? "" : "· новый тест"}</span>
         <div className="editor-actions">
+          <button className="btn btn-icon" onClick={() => travel(false)} disabled={!history.current.canUndo} title="Отменить (Cmd/Ctrl+Z)">
+            <Icon name="undo" />
+          </button>
+          <button className="btn btn-icon" onClick={() => travel(true)} disabled={!history.current.canRedo} title="Повторить (Cmd/Ctrl+Shift+Z)">
+            <Icon name="redo" />
+          </button>
           <button className="btn btn-ghost ink" onClick={() => setPreview(true)}>
             <Icon name="eye" /> Предпросмотр
           </button>
@@ -289,7 +336,7 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
             list="subjects"
             placeholder="например, Математика"
             value={doc.subject}
-            onChange={(e) => update((d) => ({ ...d, subject: e.target.value }))}
+            onChange={(e) => update((d) => ({ ...d, subject: e.target.value }), "subject")}
           />
         </label>
         <label className="meta-field">
@@ -300,7 +347,7 @@ export function Editor({ initialDoc, initialPath, onClose, onDistributed }: Prop
             list="grades"
             placeholder="5"
             value={doc.gradeLevel}
-            onChange={(e) => update((d) => ({ ...d, gradeLevel: e.target.value }))}
+            onChange={(e) => update((d) => ({ ...d, gradeLevel: e.target.value }), "grade")}
           />
         </label>
         <div className="meta-field">
