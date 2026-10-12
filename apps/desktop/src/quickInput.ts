@@ -13,10 +13,17 @@
 //   в) 5/10
 //   Ответ: а, в                       ← или так: буквы/номера правильных вариантов
 //
+//   3. Сколько будет 1/4 + 1/4?       ← без вариантов, но со строкой «Ответ» — краткий ответ
+//   Ответ: 0,5; 1/2                   ← допустимые записи через «;» (запятая — десятичный знак)
+//
+//   4. 1/2 больше 1/3                 ← варианты «Верно» / «Неверно» — вопрос «верно / неверно»
+//   *Верно
+//   Неверно
+//
 // Несколько правильных → вопрос «несколько ответов».
 
 import type { Question } from "@testor/shared";
-import { newOption, newQuestion } from "./model";
+import { looksNumeric, newOption, newQuestion } from "./model";
 
 export interface ParsedQuestion {
   question: Question;
@@ -110,6 +117,14 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
   }
   q.text = questionText.trim();
 
+  // Только текст вопроса и строка «Ответ» — краткий ответ.
+  if (lines.length === 1 && answerSpec !== null) {
+    const answers = (answerSpec as string).split(";").map((a) => a.trim()).filter(Boolean);
+    const short = { ...newQuestion("short"), id: q.id, text: q.text, points: q.points };
+    short.data = { answers, numeric: answers.length > 0 && answers.every(looksNumeric), tolerance: null };
+    return { question: short, warnings: answers.length ? [] : ["Не указан верный ответ"] };
+  }
+
   const optionKeys: string[] = [];
   q.options = lines.slice(firstOption).map((line) => {
     let rest = line;
@@ -133,10 +148,22 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     return { ...newOption(), text: rest.trim(), correct };
   });
 
+  // «Верно» / «Неверно» — вопрос «верно / неверно»; «Ответ: верно» отмечает вариант по тексту.
+  const isTrueFalse =
+    q.options.length === 2 && q.options.map((o) => o.text.trim().toLowerCase()).join("|") === "верно|неверно";
+  if (isTrueFalse) {
+    q.type = "truefalse";
+    const spec = (answerSpec as string | null)?.trim().toLowerCase();
+    if (spec === "верно" || spec === "неверно") {
+      q.options.forEach((o) => (o.correct = o.text.trim().toLowerCase() === spec));
+      answerSpec = null;
+    }
+  }
+
   if (answerSpec !== null) applyAnswerSpec(q, optionKeys, answerSpec, warnings);
 
   const correctCount = q.options.filter((o) => o.correct).length;
-  if (correctCount > 1) q.type = "multiple";
+  if (correctCount > 1 && q.type === "single") q.type = "multiple";
   if (q.options.length < 2) warnings.push("Меньше двух вариантов ответа");
   if (correctCount === 0) warnings.push("Не отмечен правильный ответ");
   if (!q.text) warnings.push("Нет текста вопроса");

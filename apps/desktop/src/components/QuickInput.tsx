@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { Question } from "@testor/shared";
+import { shortData, type Question } from "@testor/shared";
 import { parseQuickInput } from "../quickInput";
 import { count, POINTS, QUESTIONS } from "../text";
 import { Icon } from "./Icon";
@@ -18,7 +18,21 @@ const EXAMPLE = `1. Чему равно 1/2 + 1/4?
 а) 2/4
 б) 3/5
 в) 5/10
-Ответ: а, в`;
+Ответ: а, в
+
+3. Сколько будет 1/4 + 1/4?
+Ответ: 0,5; 1/2
+
+4. 1/2 больше 1/3
+*Верно
+Неверно`;
+
+const TYPE_HINT: Record<Question["type"], string> = {
+  single: "один ответ",
+  multiple: "несколько",
+  truefalse: "верно / неверно",
+  short: "краткий ответ",
+};
 
 /** Окно быстрого ввода: вставить вопросы обычным текстом и сразу увидеть результат разбора. */
 export function QuickInput({ onAdd, onClose }: Props) {
@@ -57,7 +71,8 @@ export function QuickInput({ onAdd, onClose }: Props) {
             <div className="quick-help">
               <b>Вопросы</b> — через пустую строку, номер необязателен. <b>Верный ответ</b> — <code>*</code> или <code>+</code> в
               начале варианта либо строка <code>Ответ: а, в</code>. <b>Варианты</b> можно помечать <code>а)</code> <code>a.</code>{" "}
-              <code>1)</code> <code>-</code>. <b>Баллы</b> — <code>(2 балла)</code> в конце вопроса.
+              <code>1)</code> <code>-</code>. <b>Баллы</b> — <code>(2 балла)</code> в конце вопроса. <b>Краткий ответ</b> — без вариантов,
+              строка <code>Ответ: 0,5; 1/2</code>.
             </div>
           </div>
           <div className="quick-right">
@@ -70,10 +85,17 @@ export function QuickInput({ onAdd, onClose }: Props) {
                     <span className="qnum">{i + 1}</span>
                     <span className="quick-q-text">{q.text || <span className="muted italic">без текста</span>}</span>
                     <span className="hint">
-                      {q.type === "multiple" ? "несколько" : "один ответ"} · {count(q.points, POINTS)}
+                      {TYPE_HINT[q.type]} · {count(q.points, POINTS)}
                     </span>
                   </div>
                   <div className="quick-opts">
+                    {q.type === "short" &&
+                      shortData(q).answers.map((a, k) => (
+                        <span key={k} className="ok-text">
+                          <Icon name="check" size={14} stroke={1.8} />
+                          {a}
+                        </span>
+                      ))}
                     {q.options.map((o) => (
                       <span key={o.id} className={o.correct ? "ok-text" : ""}>
                         <Icon name={o.correct ? "check" : "dash"} size={14} stroke={o.correct ? 1.8 : 1.5} />

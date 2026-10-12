@@ -103,4 +103,32 @@ ANSWER: B`);
   it("пустой текст — нет вопросов", () => {
     expect(parseQuickInput("  \n\n ")).toEqual([]);
   });
+
+  it("краткий ответ: строка «Ответ» без вариантов", () => {
+    const [p] = parseQuickInput(`Сколько будет 1/4 + 1/4?
+Ответ: 0,5; 1/2`);
+    expect(p.question.type).toBe("short");
+    expect(p.question.data).toEqual({ answers: ["0,5", "1/2"], numeric: true, tolerance: null });
+    expect(p.warnings).toEqual([]);
+  });
+
+  it("краткий ответ словом", () => {
+    const [p] = parseQuickInput(`Столица Франции?
+Ответ: Париж`);
+    expect(p.question.data).toEqual({ answers: ["Париж"], numeric: false, tolerance: null });
+  });
+
+  it("верно / неверно", () => {
+    const [p] = parseQuickInput(`1/2 больше 1/3
+*Верно
+Неверно`);
+    expect(p.question.type).toBe("truefalse");
+    expect(p.question.options.map((o) => [o.text, o.correct])).toEqual([["Верно", true], ["Неверно", false]]);
+    const [q] = parseQuickInput(`1/2 меньше 1/3
+Верно
+Неверно
+Ответ: неверно`);
+    expect(q.question.options.map((o) => o.correct)).toEqual([false, true]);
+    expect(q.warnings).toEqual([]);
+  });
 });

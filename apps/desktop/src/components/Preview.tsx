@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { TestDoc } from "@testor/shared";
+import { answerChoice, answerIsEmpty, answerText, type Answer, type TestDoc } from "@testor/shared";
 import { assetSrc } from "../model";
 import { Icon } from "./Icon";
 
@@ -12,9 +12,9 @@ interface Props {
 /** Предпросмотр теста так, как его увидит ученик на телефоне. Ответы никуда не сохраняются. */
 export function Preview({ doc, startIndex, onClose }: Props) {
   const [index, setIndex] = useState(Math.min(startIndex, doc.questions.length - 1));
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
+  const [answers, setAnswers] = useState<Record<string, Answer>>({});
   const q = doc.questions[index];
-  const chosen = answers[q?.id] ?? [];
+  const chosen = answerChoice(answers[q?.id]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -32,7 +32,7 @@ export function Preview({ doc, startIndex, onClose }: Props) {
     setAnswers((a) => ({
       ...a,
       [q.id]:
-        q.type === "single"
+        q.type !== "multiple"
           ? [optionId]
           : chosen.includes(optionId)
             ? chosen.filter((id) => id !== optionId)
@@ -62,7 +62,7 @@ export function Preview({ doc, startIndex, onClose }: Props) {
             {doc.questions.map((qq, i) => (
               <button
                 key={qq.id}
-                className={i === index ? "cur" : answers[qq.id]?.length ? "done" : ""}
+                className={i === index ? "cur" : !answerIsEmpty(answers[qq.id]) ? "done" : ""}
                 onClick={() => setIndex(i)}
               >
                 {i + 1}
@@ -75,13 +75,23 @@ export function Preview({ doc, startIndex, onClose }: Props) {
             </div>
             <div className="ph-qtext">{q.text}</div>
             {image(q.imageId)}
-            <div className="ph-hint">{q.type === "single" ? "Выберите один ответ" : "Выберите все верные ответы"}</div>
+            <div className="ph-hint">
+              {q.type === "short" ? "Введите ответ" : q.type === "multiple" ? "Выберите все верные ответы" : "Выберите один ответ"}
+            </div>
+            {q.type === "short" && (
+              <input
+                className="ph-input"
+                placeholder="Ваш ответ"
+                value={answerText(answers[q.id])}
+                onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))}
+              />
+            )}
             {q.options.map((o) => {
               const on = chosen.includes(o.id);
               return (
                 <button key={o.id} className={on ? "ph-opt on" : "ph-opt"} onClick={() => choose(o.id)}>
-                  <span className={q.type === "single" ? "ph-mark radio" : "ph-mark"}>
-                    {on && (q.type === "single" ? <span className="ph-dot" /> : <Icon name="check" size={11} stroke={2.2} />)}
+                  <span className={q.type !== "multiple" ? "ph-mark radio" : "ph-mark"}>
+                    {on && (q.type !== "multiple" ? <span className="ph-dot" /> : <Icon name="check" size={11} stroke={2.2} />)}
                   </span>
                   <span className="ph-opt-body">
                     {o.text}

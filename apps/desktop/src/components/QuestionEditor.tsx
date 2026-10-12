@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AnswerOption, Asset, Question, QuestionType } from "@testor/shared";
+import { QUESTION_TYPES, type AnswerOption, type Asset, type Question, type QuestionType } from "@testor/shared";
 import { changeType, imageFromClipboard, move, newOption, questionIssues, toggleCorrect } from "../model";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
+import { ShortAnswerEditor } from "./ShortAnswerEditor";
 
 interface Props {
   question: Question;
@@ -22,6 +23,8 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
   const [focusOption, setFocusOption] = useState<string | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const issues = questionIssues(q);
+  // «Верно / неверно»: тексты вариантов фиксированы, учитель лишь отмечает верный.
+  const fixed = q.type === "truefalse";
 
   // Фокус на поле нового варианта после добавления (Enter) или удаления (Backspace).
   useEffect(() => {
@@ -68,6 +71,101 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
     pickImage(file, apply);
   };
 
+  const choiceBody = () => (
+    <>
+      <div className="options-title">
+        <span className="kicker">Варианты ответа</span>
+        <span className="hint">{q.type === "truefalse" ? "отметьте верное" : `отметьте ${q.type !== "multiple" ? "правильный" : "все правильные"}`}</span>
+      </div>
+
+      <div className="options">
+        {q.options.map((o, i) => (
+          <div key={o.id} className="option">
+            <button
+              className={`${q.type !== "multiple" ? "correct-mark radio" : "correct-mark"}${o.correct ? " on" : ""}`}
+              role={q.type !== "multiple" ? "radio" : "checkbox"}
+              aria-checked={o.correct}
+              onClick={() => onChange(toggleCorrect(q, o.id))}
+              title="Правильный ответ"
+            >
+              {o.correct && (q.type !== "multiple" ? <span className="dot" /> : <Icon name="check" size={12} stroke={2.2} />)}
+            </button>
+            <div className="option-body">
+              {fixed ? (
+                <span className="option-text">{o.text}</span>
+              ) : (
+              <input
+                data-option={o.id}
+                className="option-text"
+                placeholder={`Вариант ${i + 1}`}
+                value={o.text}
+                onChange={(e) => patchOption(o.id, { text: e.target.value })}
+                onPaste={(e) => pasteImage(e, (imageId) => patchOption(o.id, { imageId }))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    const next = q.options[i + 1];
+                    if (next) setFocusOption(next.id);
+                    else addOptionAfter(i);
+                  } else if (e.key === "Backspace" && !o.text && !o.imageId && q.options.length > 1) {
+                    e.preventDefault();
+                    removeOption(i);
+                  }
+                }}
+              />
+              )}
+              {!fixed && o.imageId && (
+                <ImageSlot
+                  compact
+                  asset={assets[o.imageId]}
+                  onPick={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onRemove={() => patchOption(o.id, { imageId: null })}
+                />
+              )}
+            </div>
+            <span className="option-note">{o.correct ? "верный" : ""}</span>
+            {!fixed && (
+            <div className="option-tools">
+              {!o.imageId && (
+                <ImageSlot
+                  compact
+                  asset={undefined}
+                  onPick={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onRemove={() => {}}
+                />
+              )}
+              <button className="btn btn-icon" title="Выше" disabled={i === 0} onClick={() => setOptions(move(q.options, i, i - 1))}>
+                <Icon name="up" />
+              </button>
+              <button
+                className="btn btn-icon"
+                title="Ниже"
+                disabled={i === q.options.length - 1}
+                onClick={() => setOptions(move(q.options, i, i + 1))}
+              >
+                <Icon name="dn" />
+              </button>
+              <button className="btn btn-icon" title="Удалить вариант" onClick={() => removeOption(i)}>
+                <Icon name="x" />
+              </button>
+            </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {!fixed && (
+      <div className="options-foot">
+        <button className="btn btn-ghost" onClick={() => addOptionAfter(q.options.length - 1)}>
+          <Icon name="plus" /> Вариант
+        </button>
+        <span className="small muted">
+          <kbd>Enter</kbd> — следующий вариант · <kbd>Backspace</kbd> в пустом — удалить · картинку можно вставить из буфера
+        </span>
+      </div>
+      )}
+    </>
+  );
+
   return (
     <div className="qedit">
       <div className="qedit-head">
@@ -85,24 +183,16 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
       </div>
 
       <div className="qedit-row">
-        <div className="seg" role="radiogroup" aria-label="Тип вопроса">
-          {(
-            [
-              ["single", "Один ответ"],
-              ["multiple", "Несколько ответов"],
-            ] as [QuestionType, string][]
-          ).map(([type, label]) => (
-            <button
-              key={type}
-              role="radio"
-              aria-checked={q.type === type}
-              className={q.type === type ? "on" : ""}
-              onClick={() => onChange(changeType(q, type))}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <label className="meta-field">
+          <span className="label">Тип</span>
+          <select className="select" value={q.type} onChange={(e) => onChange(changeType(q, e.target.value as QuestionType))}>
+            {QUESTION_TYPES.map(({ type, label }) => (
+              <option key={type} value={type}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="meta-field">
           <span className="label">Баллы</span>
           <input
@@ -133,88 +223,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
         onRemove={() => onChange({ ...q, imageId: null })}
       />
 
-      <div className="options-title">
-        <span className="kicker">Варианты ответа</span>
-        <span className="hint">отметьте {q.type === "single" ? "правильный" : "все правильные"}</span>
-      </div>
-
-      <div className="options">
-        {q.options.map((o, i) => (
-          <div key={o.id} className="option">
-            <button
-              className={`${q.type === "single" ? "correct-mark radio" : "correct-mark"}${o.correct ? " on" : ""}`}
-              role={q.type === "single" ? "radio" : "checkbox"}
-              aria-checked={o.correct}
-              onClick={() => onChange(toggleCorrect(q, o.id))}
-              title="Правильный ответ"
-            >
-              {o.correct && (q.type === "single" ? <span className="dot" /> : <Icon name="check" size={12} stroke={2.2} />)}
-            </button>
-            <div className="option-body">
-              <input
-                data-option={o.id}
-                className="option-text"
-                placeholder={`Вариант ${i + 1}`}
-                value={o.text}
-                onChange={(e) => patchOption(o.id, { text: e.target.value })}
-                onPaste={(e) => pasteImage(e, (imageId) => patchOption(o.id, { imageId }))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    const next = q.options[i + 1];
-                    if (next) setFocusOption(next.id);
-                    else addOptionAfter(i);
-                  } else if (e.key === "Backspace" && !o.text && !o.imageId && q.options.length > 1) {
-                    e.preventDefault();
-                    removeOption(i);
-                  }
-                }}
-              />
-              {o.imageId && (
-                <ImageSlot
-                  compact
-                  asset={assets[o.imageId]}
-                  onPick={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
-                  onRemove={() => patchOption(o.id, { imageId: null })}
-                />
-              )}
-            </div>
-            <span className="option-note">{o.correct ? "верный" : ""}</span>
-            <div className="option-tools">
-              {!o.imageId && (
-                <ImageSlot
-                  compact
-                  asset={undefined}
-                  onPick={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
-                  onRemove={() => {}}
-                />
-              )}
-              <button className="btn btn-icon" title="Выше" disabled={i === 0} onClick={() => setOptions(move(q.options, i, i - 1))}>
-                <Icon name="up" />
-              </button>
-              <button
-                className="btn btn-icon"
-                title="Ниже"
-                disabled={i === q.options.length - 1}
-                onClick={() => setOptions(move(q.options, i, i + 1))}
-              >
-                <Icon name="dn" />
-              </button>
-              <button className="btn btn-icon" title="Удалить вариант" onClick={() => removeOption(i)}>
-                <Icon name="x" />
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="options-foot">
-        <button className="btn btn-ghost" onClick={() => addOptionAfter(q.options.length - 1)}>
-          <Icon name="plus" /> Вариант
-        </button>
-        <span className="small muted">
-          <kbd>Enter</kbd> — следующий вариант · <kbd>Backspace</kbd> в пустом — удалить · картинку можно вставить из буфера
-        </span>
-      </div>
+      {q.type === "short" ? <ShortAnswerEditor question={q} onChange={onChange} /> : choiceBody()}
 
       {issues.length > 0 && (
         <div className="q-issues">
