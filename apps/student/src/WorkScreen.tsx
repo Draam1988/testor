@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { answerChoice, answerIsEmpty, answerText, type Answer, type PublicQuestion, type WorkPayload } from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
 import { Icon } from "./Icon";
+import { MathText } from "./MathText";
 
 /** Как часто повторять отправку неотправленных ответов. */
 const FLUSH_MS = 2000;
@@ -232,7 +233,11 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         <div class="kicker">
           Вопрос {index + 1} из {total}
         </div>
-        {q.text && <h2>{q.text}</h2>}
+        {q.text && (
+          <h2>
+            <MathText text={q.text} />
+          </h2>
+        )}
         {image(q.imageId)}
         <div class="note">{HINT[q.type]}</div>
         {q.type === "short" ? (
@@ -272,7 +277,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
                     {on && (q.type !== "multiple" ? <span class="dot" /> : <Icon name="check" size={13} stroke={2.2} />)}
                   </span>
                   <span class="opt-body">
-                    {o.text}
+                    <MathText text={o.text} />
                     {image(o.imageId)}
                   </span>
                   <span class="opt-letter">{LETTERS[i] ?? ""}</span>

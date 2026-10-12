@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { answerText, formatScore, type AttemptReport, type StudentWork } from "@testor/shared";
 import { assetUrl, workResult } from "./api";
 import { Icon } from "./Icon";
+import { MathText } from "./MathText";
 
 /** S10–S12: работа сдана; результат и разбор — если учитель разрешил. */
 export function Finished({ work, name, token }: { work: StudentWork; name: string; token: string }) {
@@ -109,7 +110,7 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
                   {formatScore(q.earned)} / {formatScore(q.points)}
                 </span>
               </div>
-              {q.text && <div class="review-q">{q.text}</div>}
+              {q.text && <div class="review-q"><MathText text={q.text} /></div>}
               {q.imageId && <img class="q-img" src={assetUrl(report.workId, q.imageId)} alt="" loading="lazy" />}
               {!q.answered && <div class="note small">Нет ответа</div>}
               {q.type === "short" && (
@@ -140,7 +141,7 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
                   <div key={o.id} class={`review-opt ${cls}${o.chosen ? " chosen" : ""}`}>
                     <span class="ring" />
                     <span>
-                      {o.text}
+                      <MathText text={o.text} />
                       {o.imageId && <img class="q-img" src={assetUrl(report.workId, o.imageId)} alt="" loading="lazy" />}
                     </span>
                     {note && <span class="opt-note">{note}</span>}

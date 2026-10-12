@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { answerChoice, answerIsEmpty, answerText, type Answer, type TestDoc } from "@testor/shared";
 import { assetSrc } from "../model";
 import { Icon } from "./Icon";
+import { MathText } from "./MathText";
 
 interface Props {
   doc: TestDoc;
@@ -73,7 +74,7 @@ export function Preview({ doc, startIndex, onClose }: Props) {
             <div className="ph-kicker">
               Вопрос {index + 1} из {total}
             </div>
-            <div className="ph-qtext">{q.text}</div>
+            <div className="ph-qtext"><MathText text={q.text} /></div>
             {image(q.imageId)}
             <div className="ph-hint">
               {q.type === "short" ? "Введите ответ" : q.type === "multiple" ? "Выберите все верные ответы" : "Выберите один ответ"}
@@ -94,7 +95,7 @@ export function Preview({ doc, startIndex, onClose }: Props) {
                     {on && (q.type !== "multiple" ? <span className="ph-dot" /> : <Icon name="check" size={11} stroke={2.2} />)}
                   </span>
                   <span className="ph-opt-body">
-                    {o.text}
+                    <MathText text={o.text} />
                     {image(o.imageId)}
                   </span>
                 </button>

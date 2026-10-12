@@ -3,6 +3,7 @@ import { shortData, type Question } from "@testor/shared";
 import { parseQuickInput } from "../quickInput";
 import { count, POINTS, QUESTIONS } from "../text";
 import { Icon } from "./Icon";
+import { MathText } from "./MathText";
 
 interface Props {
   onAdd: (questions: Question[]) => void;
@@ -83,7 +84,7 @@ export function QuickInput({ onAdd, onClose }: Props) {
                 <div key={q.id} className="quick-q">
                   <div className="quick-q-head">
                     <span className="qnum">{i + 1}</span>
-                    <span className="quick-q-text">{q.text || <span className="muted italic">без текста</span>}</span>
+                    <span className="quick-q-text">{q.text ? <MathText text={q.text} /> : <span className="muted italic">без текста</span>}</span>
                     <span className="hint">
                       {TYPE_HINT[q.type]} · {count(q.points, POINTS)}
                     </span>
@@ -99,7 +100,7 @@ export function QuickInput({ onAdd, onClose }: Props) {
                     {q.options.map((o) => (
                       <span key={o.id} className={o.correct ? "ok-text" : ""}>
                         <Icon name={o.correct ? "check" : "dash"} size={14} stroke={o.correct ? 1.8 : 1.5} />
-                        {o.text}
+                        <MathText text={o.text} />
                       </span>
                     ))}
                   </div>

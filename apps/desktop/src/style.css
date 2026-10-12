@@ -592,3 +592,6 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .connect-info .connect-buttons .btn { margin-top: 0; }
 .roster-work { color: var(--muted); font-size: 13px; }
 .stats-pick { margin-left: auto; max-width: 220px; font-size: 13px; padding-top: 4px; padding-bottom: 4px; }
+
+.math svg { display: inline-block; vertical-align: middle; max-width: 100%; }
+.math { white-space: nowrap; }

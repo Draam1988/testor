@@ -4,6 +4,7 @@ import { attemptDetail } from "../api";
 import { useAssetUrl } from "../serverUrl";
 import { count, POINTS } from "../text";
 import { Icon } from "./Icon";
+import { MathText } from "./MathText";
 
 const STATUS: Record<AttemptReport["status"], string> = {
   in_progress: "ещё отвечает",
@@ -75,7 +76,7 @@ export function AttemptDetail({
                     {!q.answered && " · без ответа"}
                   </span>
                 </div>
-                {q.text && <div className="panel-q-text">{q.text}</div>}
+                {q.text && <div className="panel-q-text"><MathText text={q.text} /></div>}
                 {q.imageId && assetUrl && <img className="panel-img" src={assetUrl(report.workId, q.imageId)} alt="" />}
                 {q.type === "short" && (
                   <>
@@ -100,7 +101,7 @@ export function AttemptDetail({
                     <div key={o.id} className={`panel-opt ${cls}`}>
                       <span className={o.chosen ? "ring filled" : "ring"} />
                       <span>
-                        {o.text}
+                        <MathText text={o.text} />
                         {o.imageId && assetUrl && <img className="panel-img small" src={assetUrl(report.workId, o.imageId)} alt="" />}
                       </span>
                       {note && <span className="panel-note">{note}</span>}

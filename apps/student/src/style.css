@@ -220,3 +220,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .opt.locked { cursor: default; }
 .opt.locked:not(.on) { opacity: 0.55; }
 .locked-note { display: flex; justify-content: center; align-items: center; gap: 6px; padding: 0 24px 12px; color: var(--ok); }
+
+.math svg { display: inline-block; vertical-align: middle; max-width: 100%; }
+.math { white-space: nowrap; }

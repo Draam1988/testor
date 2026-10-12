@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Question } from "@testor/shared";
 import { questionIssues } from "../model";
 import { Icon } from "./Icon";
+import { mathToPlain } from "@testor/shared";
 
 interface Props {
   questions: Question[];
@@ -59,7 +60,7 @@ export function QuestionList({ questions, selectedId, onSelect, onReorder, onAdd
               onDragEnd={endDrag}
             >
               <span className="qnum">{i + 1}</span>
-              <span className="qtext">{q.text.trim() || (q.imageId ? "Вопрос-картинка" : "Новый вопрос")}</span>
+              <span className="qtext">{mathToPlain(q.text).trim() || (q.imageId ? "Вопрос-картинка" : "Новый вопрос")}</span>
               {issues.length > 0 && (
                 <span className="qwarn" title={issues.join("\n")}>
                   !

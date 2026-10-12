@@ -244,7 +244,7 @@ fn demo_test() -> TestDoc {
         updated_at: 0,
         settings: serde_json::json!({}),
         questions: vec![
-            q("q1", "single", "Чему равно 1/2 + 1/4?", 1.0, vec![opt("a", "3/4", true), opt("b", "2/6", false), opt("c", "1/6", false)]),
+            q("q1", "single", "Чему равно $\\frac{1}{2}+\\frac{1}{4}$?", 1.0, vec![opt("a", "$\\frac{3}{4}$", true), opt("b", "2/6", false), opt("c", "1/6", false)]),
             q(
                 "q2",
                 "multiple",
