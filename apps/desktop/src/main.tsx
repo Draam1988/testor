@@ -2,6 +2,10 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import "./style.css";
+import { applyTheme, loadTheme } from "./theme";
+
+// Тема — до первой отрисовки, чтобы окно не мигало светлым.
+applyTheme(loadTheme());
 
 const render = () =>
   ReactDOM.createRoot(document.getElementById("root")!).render(

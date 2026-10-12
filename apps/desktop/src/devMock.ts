@@ -231,6 +231,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   "plugin:dialog|open": () => recent[0]?.path ?? null,
   "plugin:event|listen": () => ++callbackId,
   "plugin:event|unlisten": () => undefined,
+  "plugin:window|set_theme": () => undefined,
   "plugin:window|set_title": ({ value }) => {
     document.title = value;
   },

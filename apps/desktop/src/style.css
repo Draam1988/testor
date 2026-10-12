@@ -37,38 +37,37 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1a1816;
-    --surface: #24211e;
-    --text: #ebe5dc;
-    --accent: #c9974c;
-    --accent-100: #33291b;
-    --accent-600: #e1ad66;
-    --accent-700: #e1b574;
-    --divider: rgba(235, 229, 220, 0.14);
-    --text-a04: rgba(235, 229, 220, 0.04);
-    --text-a07: rgba(235, 229, 220, 0.07);
-    --text-a14: rgba(235, 229, 220, 0.14);
-    --text-a45: rgba(235, 229, 220, 0.45);
-    --accent-a07: rgba(201, 151, 76, 0.07);
-    --accent-a10: rgba(201, 151, 76, 0.1);
-    --accent-a12: rgba(201, 151, 76, 0.12);
-    --accent-a22: rgba(201, 151, 76, 0.22);
-    --n200: #34302c;
-    --n300: #46413c;
-    --n400: #5e5853;
-    --n500: #7d7771;
-    --n600: #9b958f;
-    --n700: #bab4ad;
-    --ok: #9bb27f;
-    --bad: #d98a7c;
-    --warn: #d6ab5e;
-    --backdrop: rgba(0, 0, 0, 0.55);
-    --shadow-md: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 4px 14px rgba(0, 0, 0, 0.45);
-    --shadow-lg: 0 0 0 1px rgba(235, 229, 220, 0.1), 0 18px 48px rgba(0, 0, 0, 0.65);
-    color-scheme: dark;
-  }
+/* Тёмная тема — переключатель в шапке (по умолчанию светлая). */
+:root[data-theme="dark"] {
+  --bg: #1a1816;
+  --surface: #24211e;
+  --text: #ebe5dc;
+  --accent: #c9974c;
+  --accent-100: #33291b;
+  --accent-600: #e1ad66;
+  --accent-700: #e1b574;
+  --divider: rgba(235, 229, 220, 0.14);
+  --text-a04: rgba(235, 229, 220, 0.04);
+  --text-a07: rgba(235, 229, 220, 0.07);
+  --text-a14: rgba(235, 229, 220, 0.14);
+  --text-a45: rgba(235, 229, 220, 0.45);
+  --accent-a07: rgba(201, 151, 76, 0.07);
+  --accent-a10: rgba(201, 151, 76, 0.1);
+  --accent-a12: rgba(201, 151, 76, 0.12);
+  --accent-a22: rgba(201, 151, 76, 0.22);
+  --n200: #34302c;
+  --n300: #46413c;
+  --n400: #5e5853;
+  --n500: #7d7771;
+  --n600: #9b958f;
+  --n700: #bab4ad;
+  --ok: #9bb27f;
+  --bad: #d98a7c;
+  --warn: #d6ab5e;
+  --backdrop: rgba(0, 0, 0, 0.55);
+  --shadow-md: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 0 0 1px rgba(235, 229, 220, 0.1), 0 18px 48px rgba(0, 0, 0, 0.65);
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -562,3 +561,12 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .ph-nav button { height: 42px; border-radius: 4px; border: 1px solid rgba(32, 31, 29, 0.16); background: transparent; color: #201f1d; font-family: var(--font-heading); font-size: 16px; font-weight: 600; cursor: pointer; }
 .ph-nav button.primary { border-color: #b68235; color: #b68235; }
 .ph-nav button:disabled { opacity: 0.45; cursor: default; }
+
+/* Переключатель темы */
+.theme-toggle { display: inline-flex; align-self: center; border: 1px solid var(--divider); border-radius: 4px; overflow: hidden; flex: none; }
+.theme-toggle button { width: 30px; height: 26px; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--n500); cursor: pointer; }
+.theme-toggle button + button { border-left: 1px solid var(--divider); }
+.theme-toggle button.on { color: var(--accent-700); box-shadow: inset 0 0 0 1px var(--accent); }
+.theme-toggle button:not(.on):hover { color: var(--text); background: var(--text-a07); }
+.topnav .right { margin-left: auto; display: flex; align-items: center; gap: 22px; }
+.topnav .right .live-tag { margin-left: 0; }
