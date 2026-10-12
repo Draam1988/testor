@@ -380,6 +380,15 @@ impl ClozeData {
     }
 }
 
+/// Верен ли ответ в пропуске.
+pub fn gap_is_right(g: &Gap, value: &str) -> bool {
+    if g.kind == "select" {
+        !value.is_empty() && g.correct.as_deref() == Some(value)
+    } else {
+        text_answer_matches(value, &g.answers, false, None)
+    }
+}
+
 /// Ключ порядка вариантов пропуска с выбором в `option_order` попытки.
 pub fn gap_order_key(question_id: &str, gap_id: &str) -> String {
     format!("{question_id}/{gap_id}")
@@ -585,11 +594,7 @@ pub fn grade_question(q: &Question, answer: &Answer) -> f64 {
                     let (Some(g), Some(v)) = (d.gap(id), m.get(id)) else {
                         return false;
                     };
-                    if g.kind == "select" {
-                        !v.is_empty() && g.correct.as_deref() == Some(v.as_str())
-                    } else {
-                        text_answer_matches(v, &g.answers, false, None)
-                    }
+                    gap_is_right(g, v)
                 }),
                 _ => false,
             }

@@ -1,6 +1,7 @@
 // Строки разбора для типов без вариантов: краткий ответ, соответствие, порядок.
 // Один набор строк для экрана ученика, окна учителя и картинки-разбора.
-import { answerChoice, answerText, type MatchingParts, type OrderingParts, type QuestionReport } from "./index";
+import { passageGapIds } from "./cloze";
+import { answerChoice, answerText, type ClozeParts, type MatchingParts, type OrderingParts, type QuestionReport } from "./index";
 
 export interface ReviewLine {
   /** Текст с возможными формулами $…$. */
@@ -31,6 +32,21 @@ export function reviewLines(q: QuestionReport): ReviewLine[] {
         note: key && !ok ? `верно: ${rightText(key[l.id])}` : undefined,
       });
     });
+  } else if (q.type === "cloze" && q.parts) {
+    const parts = q.parts as ClozeParts & { results?: Record<string, boolean> };
+    const given = q.given && typeof q.given === "object" && !Array.isArray(q.given) ? (q.given as Record<string, string>) : {};
+    const key = q.key && !Array.isArray(q.key) ? q.key : null;
+    passageGapIds(parts.passage).forEach((id, i) => {
+      const gap = parts.gaps.find((g) => g.id === id);
+      const v = given[id] ?? "";
+      const shown = gap?.kind === "select" ? (gap.options.find((o) => o.id === v)?.text ?? "") : v.trim();
+      const ok = parts.results ? parts.results[id] : null;
+      lines.push({
+        text: `Пропуск ${i + 1}: ${shown || "—"}`,
+        state: ok === null ? (q.isCorrect ? "right" : "plain") : ok ? "right" : "wrong",
+        note: key && ok === false ? `верно: ${key[id] ?? ""}` : undefined,
+      });
+    });
   } else if (q.type === "ordering" && q.parts) {
     const parts = q.parts as OrderingParts;
     const textOf = (ids: string[]) => ids.map((id) => parts.items.find((i) => i.id === id)?.text ?? "").join(", ");
@@ -44,4 +60,4 @@ export function reviewLines(q: QuestionReport): ReviewLine[] {
 }
 
 /** Типы, у которых разбор строится из `reviewLines`, а не из вариантов. */
-export const hasReviewLines = (type: string) => type === "short" || type === "matching" || type === "ordering";
+export const hasReviewLines = (type: string) => type === "short" || type === "matching" || type === "ordering" || type === "cloze";

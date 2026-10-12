@@ -1,7 +1,11 @@
 import {
   answerChoice,
   answerText,
+  joinPassage,
+  splitPassage,
+  mathToPlain,
   type Answer,
+  type ClozeParts,
   type MatchingParts,
   type OrderingParts,
   type PartItem,
@@ -47,6 +51,58 @@ export function QuestionInput({ q, workId, value, locked, onChange, onBlur }: Pr
         onInput={(e) => onChange((e.target as HTMLInputElement).value, false)}
         onBlur={onBlur}
       />
+    );
+  }
+
+  if (q.type === "cloze") {
+    const parts = q.data as unknown as ClozeParts;
+    const map = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, string>) : {};
+    const set = (id: string, v: string, now: boolean) => onChange({ ...map, [id]: v }, now);
+    return (
+      <div class="cloze">
+        {splitPassage(parts.passage).map((p, i) => {
+          if (p.kind === "text") return <MathText key={i} text={joinPassage([p])} />;
+          if (p.kind === "math") return <MathText key={i} text={`$${p.value}$`} />;
+          const gap = parts.gaps.find((g) => g.id === p.id);
+          if (!gap) return null;
+          if (gap.kind === "select") {
+            return (
+              <select
+                key={i}
+                class={`gap-select${locked ? " locked" : ""}`}
+                disabled={locked}
+                value={map[gap.id] ?? ""}
+                onChange={(e) => set(gap.id, (e.target as HTMLSelectElement).value, true)}
+              >
+                <option value="">—</option>
+                {gap.options.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {mathToPlain(o.text)}
+                  </option>
+                ))}
+              </select>
+            );
+          }
+          const text = map[gap.id] ?? "";
+          return (
+            <input
+              key={i}
+              class={`gap-input${locked ? " locked" : ""}`}
+              type="text"
+              inputMode="text"
+              autoComplete="off"
+              autoCapitalize="off"
+              spellcheck={false}
+              maxLength={100}
+              readOnly={locked}
+              style={{ width: `${Math.min(Math.max(text.length + 2, 6), 22)}ch` }}
+              value={text}
+              onInput={(e) => set(gap.id, (e.target as HTMLInputElement).value, false)}
+              onBlur={onBlur}
+            />
+          );
+        })}
+      </div>
     );
   }
 

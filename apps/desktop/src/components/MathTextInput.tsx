@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { joinMath, mathToPlain, splitMath, type MathSegment } from "@testor/shared";
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { joinPassage, mathToPlain, splitPassage, type PassagePart } from "@testor/shared";
 import { loadMath, mathLoaded } from "../mathLoader";
 import { FormulaEditor } from "./FormulaEditor";
 import { imageFromClipboard } from "../model";
@@ -21,6 +21,26 @@ interface Props {
   dataAttr?: Record<string, string>;
   /** Кнопка ∑ справа (добавляет формулу в конец). */
   children?: ReactNode;
+  /** Пропуски {{id}} как «кубики» (поле текста с пропусками). */
+  gaps?: GapChips;
+}
+
+/** Показ и правка пропусков-«кубиков» в тексте. */
+export interface GapChips {
+  /** Меняется, когда меняются подписи кубиков, — тогда поле перестраивается. */
+  signature: string;
+  label: (id: string) => string;
+  onOpen: (id: string, anchor: DOMRect) => void;
+  /** Ctrl/Cmd+G. */
+  onShortcut?: () => void;
+}
+
+/** Действия над полем снаружи (кнопки «Сделать пропуском»). */
+export interface MathTextHandle {
+  /** Выделенный текст вне формул и пропусков ("" — нет выделения). */
+  selectedText: () => string;
+  /** Заменить выделение (или вставить в каретку) пропуском-«кубиком». */
+  insertGap: (id: string) => void;
 }
 
 interface EditorState {
@@ -32,7 +52,7 @@ interface EditorState {
 
 /** Содержимое поля → строка. «Кубик» формулы — её LaTeX, <br> и блоки — переводы строк. */
 function serialize(root: HTMLElement): string {
-  const parts: MathSegment[] = [];
+  const parts: PassagePart[] = [];
   let text = "";
   const flush = () => {
     if (text) parts.push({ kind: "text", value: text });
@@ -43,7 +63,10 @@ function serialize(root: HTMLElement): string {
       if (child.nodeType === Node.TEXT_NODE) {
         text += (child.textContent ?? "").replace(/​/g, "");
       } else if (child instanceof HTMLElement) {
-        if (child.classList.contains("math-chip")) {
+        if (child.classList.contains("gap-chip")) {
+          flush();
+          parts.push({ kind: "gap", id: child.dataset.gap ?? "" });
+        } else if (child.classList.contains("math-chip")) {
           flush();
           const latex = child.dataset.latex ?? "";
           if (latex.trim()) parts.push({ kind: "math", value: latex });
@@ -60,7 +83,7 @@ function serialize(root: HTMLElement): string {
   };
   walk(root, true);
   flush();
-  return joinMath(parts);
+  return joinPassage(parts);
 }
 
 function fillChip(chip: HTMLElement) {
@@ -84,10 +107,22 @@ function makeChip(latex: string): HTMLElement {
   return chip;
 }
 
-function build(root: HTMLElement, value: string, multiline: boolean) {
+function makeGapChip(id: string, gaps: GapChips): HTMLElement {
+  const chip = document.createElement("span");
+  chip.className = "gap-chip";
+  chip.contentEditable = "false";
+  chip.dataset.gap = id;
+  chip.textContent = gaps.label(id);
+  return chip;
+}
+
+function build(root: HTMLElement, value: string, multiline: boolean, gaps?: GapChips) {
   root.textContent = "";
-  for (const seg of splitMath(value)) {
-    if (seg.kind === "math") root.appendChild(makeChip(seg.value));
+  for (const seg of splitPassage(value)) {
+    if (seg.kind === "gap") {
+      if (gaps) root.appendChild(makeGapChip(seg.id, gaps));
+      else root.appendChild(document.createTextNode(`{{${seg.id}}}`));
+    } else if (seg.kind === "math") root.appendChild(makeChip(seg.value));
     else {
       seg.value.split("\n").forEach((line, i) => {
         if (i) root.appendChild(document.createElement("br"));
@@ -100,7 +135,7 @@ function build(root: HTMLElement, value: string, multiline: boolean) {
 }
 
 /** Поле текста с формулами-«кубиками». Alt+= или ∑ — вставить формулу, щелчок по кубику — править. */
-export function MathTextInput({
+export const MathTextInput = forwardRef<MathTextHandle, Props>(function MathTextInput({
   value,
   onChange,
   placeholder,
@@ -111,18 +146,24 @@ export function MathTextInput({
   onPasteImage,
   dataAttr,
   children,
-}: Props) {
+  gaps,
+}, handle) {
   const ref = useRef<HTMLDivElement>(null);
+  /** Каретка / выделение на момент ухода фокуса (кнопки панели). */
+  const savedRange = useRef<Range | null>(null);
   /** Последнее значение, отданное наружу: DOM перестраивается только при чужом значении (иначе прыгает каретка). */
   const lastEmitted = useRef<string | null>(null);
+  const lastSignature = useRef<string | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
 
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || value === lastEmitted.current) return;
-    build(el, value, !!multiline);
+    const signature = gaps?.signature ?? "";
+    if (!el || (value === lastEmitted.current && signature === lastSignature.current)) return;
+    build(el, value, !!multiline, gaps);
     lastEmitted.current = value;
-  }, [value, multiline]);
+    lastSignature.current = signature;
+  }, [value, multiline, gaps?.signature]);
 
   useLayoutEffect(() => {
     if (!autoFocus || !ref.current) return;
@@ -146,6 +187,46 @@ export function MathTextInput({
     lastEmitted.current = s;
     onChange(s);
   };
+
+  const usableRange = (): Range | null => {
+    const el = ref.current;
+    if (!el) return null;
+    const sel = window.getSelection();
+    const live = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    if (live && el.contains(live.startContainer)) return live.cloneRange();
+    return savedRange.current && el.contains(savedRange.current.startContainer) ? savedRange.current.cloneRange() : null;
+  };
+
+  useImperativeHandle(handle, () => ({
+    selectedText: () => {
+      const r = usableRange();
+      if (!r || r.collapsed) return "";
+      const frag = r.cloneContents();
+      if (frag.querySelector(".math-chip, .gap-chip")) return "";
+      return r.toString().trim();
+    },
+    insertGap: (id: string) => {
+      const el = ref.current;
+      if (!el || !gaps) return;
+      let r = usableRange();
+      if (!r) {
+        r = document.createRange();
+        r.selectNodeContents(el);
+        r.collapse(false);
+      }
+      r.deleteContents();
+      const chip = makeGapChip(id, gaps);
+      r.insertNode(chip);
+      const after = document.createRange();
+      after.setStartAfter(chip);
+      after.collapse(true);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(after);
+      el.focus();
+      emit();
+    },
+  }));
 
   const caretRange = (): Range | null => {
     const el = ref.current;
@@ -207,7 +288,16 @@ export function MathTextInput({
         data-placeholder={placeholder}
         {...dataAttr}
         onInput={emit}
+        onBlur={() => {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount && ref.current?.contains(sel.getRangeAt(0).startContainer)) savedRange.current = sel.getRangeAt(0).cloneRange();
+        }}
         onKeyDown={(e) => {
+          if (gaps?.onShortcut && (e.metaKey || e.ctrlKey) && (e.key === "g" || e.key === "G" || e.code === "KeyG")) {
+            e.preventDefault();
+            gaps.onShortcut();
+            return;
+          }
           if (e.altKey && (e.key === "=" || e.code === "Equal")) {
             e.preventDefault();
             openNew();
@@ -224,6 +314,11 @@ export function MathTextInput({
           onKeyDown?.(e);
         }}
         onClick={(e) => {
+          const gap = (e.target as HTMLElement).closest<HTMLElement>(".gap-chip");
+          if (gap && gaps) {
+            gaps.onOpen(gap.dataset.gap ?? "", gap.getBoundingClientRect());
+            return;
+          }
           const chip = (e.target as HTMLElement).closest<HTMLElement>(".math-chip");
           if (chip) setEditor({ latex: chip.dataset.latex ?? "", anchor: chip.getBoundingClientRect(), chip, range: null });
         }}
@@ -242,7 +337,7 @@ export function MathTextInput({
           // Формулы $…$ во вставленном тексте становятся «кубиками».
           const el = ref.current;
           if (el) {
-            build(el, serialize(el), !!multiline);
+            build(el, serialize(el), !!multiline, gaps);
             el.focus();
             const sel = window.getSelection();
             const r = document.createRange();
@@ -272,4 +367,4 @@ export function MathTextInput({
       {editor && <FormulaEditor latex={editor.latex} anchor={editor.anchor} onDone={finish} onCancel={() => { setEditor(null); ref.current?.focus(); }} />}
     </>
   );
-}
+});

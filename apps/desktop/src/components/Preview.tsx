@@ -3,8 +3,12 @@ import {
   answerChoice,
   answerIsEmpty,
   answerText,
+  clozeData,
+  joinPassage,
+  mathToPlain,
   matchingData,
   orderingData,
+  splitPassage,
   type Answer,
   type PartItem,
   type Question,
@@ -91,12 +95,15 @@ export function Preview({ doc, startIndex, onClose }: Props) {
                 ? "Введите ответ"
                 : q.type === "multiple"
                   ? "Выберите все верные ответы"
-                  : q.type === "matching"
+                  : q.type === "cloze"
+                    ? "Заполните пропуски"
+                    : q.type === "matching"
                     ? "Сопоставьте: для каждой строки выберите букву"
                     : q.type === "ordering"
                       ? "Расставьте по порядку кнопками ↑ ↓"
                       : "Выберите один ответ"}
             </div>
+            {q.type === "cloze" && <PreviewCloze q={q} value={answers[q.id]} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))} />}
             {q.type === "matching" && <PreviewMatching q={q} value={answers[q.id]} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))} image={image} />}
             {q.type === "ordering" && <PreviewOrdering q={q} value={answers[q.id]} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))} image={image} />}
             {q.type === "short" && (
@@ -223,6 +230,33 @@ function PreviewOrdering({ q, value, onChange, image }: { q: Question; value: An
           <button disabled={i === list.length - 1} onClick={() => move(i, i + 1)}>↓</button>
         </div>
       ))}
+    </div>
+  );
+}
+
+function PreviewCloze({ q, value, onChange }: { q: Question; value: Answer | undefined; onChange: (a: Answer) => void }) {
+  const d = clozeData(q);
+  const map = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, string>) : {};
+  return (
+    <div className="ph-cloze">
+      {splitPassage(d.passage).map((p, i) => {
+        if (p.kind === "text") return <MathText key={i} text={joinPassage([p])} />;
+        if (p.kind === "math") return <MathText key={i} text={`$${p.value}$`} />;
+        const gap = d.gaps.find((g) => g.id === p.id);
+        if (!gap) return null;
+        return gap.kind === "select" ? (
+          <select key={i} value={map[gap.id] ?? ""} onChange={(e) => onChange({ ...map, [gap.id]: e.target.value })}>
+            <option value="">—</option>
+            {gap.options.map((o) => (
+              <option key={o.id} value={o.id}>
+                {mathToPlain(o.text)}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input key={i} value={map[gap.id] ?? ""} onChange={(e) => onChange({ ...map, [gap.id]: e.target.value })} />
+        );
+      })}
     </div>
   );
 }

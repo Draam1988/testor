@@ -6,7 +6,7 @@ use crate::error::AppResult;
 use crate::journal::Journal;
 use crate::test_file::Question;
 use crate::works::{
-    grade_question, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
+    gap_is_right, grade_question, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
     ShortData, Work,
 };
 use serde::Serialize;
@@ -97,8 +97,26 @@ pub fn attempt_report(
                 is_correct: earned > 0.0,
                 given: given.clone(),
                 key,
-                parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze")
-                    .then(|| public_data(q, &attempt.option_order)),
+                parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze").then(|| {
+                    let mut parts = public_data(q, &attempt.option_order);
+                    // Какие пропуски верны — только если учитель показывает правильные ответы.
+                    if reveal_correct && q.kind == "cloze" {
+                        let d = ClozeData::of(q);
+                        let results: serde_json::Map<String, serde_json::Value> = d
+                            .ordered()
+                            .into_iter()
+                            .map(|g| {
+                                let v = match &given {
+                                    Some(Answer::Map(m)) => m.get(&g.id).map(String::as_str).unwrap_or(""),
+                                    _ => "",
+                                };
+                                (g.id.clone(), serde_json::Value::Bool(gap_is_right(g, v)))
+                            })
+                            .collect();
+                        parts["results"] = serde_json::Value::Object(results);
+                    }
+                    parts
+                }),
                 options: options
                     .into_iter()
                     .map(|o| OptionReport {
@@ -462,7 +480,7 @@ mod tests {
         let c = &r.questions[0];
         assert!(!c.is_correct);
         assert_eq!(c.key, Some(serde_json::json!({ "g1": "Париж · Paris", "g2": "4" })));
-        assert!(c.parts.is_some());
+        assert_eq!(c.parts.as_ref().unwrap()["results"], serde_json::json!({ "g1": false, "g2": false }));
         let stats = question_stats(&j, &w).unwrap();
         let texts: Vec<&str> = stats[0].wrong_answers.iter().map(|w| w.text.as_str()).collect();
         assert!(texts.contains(&"Пропуск 1: Лондон") && texts.contains(&"Пропуск 2: 5"), "{texts:?}");

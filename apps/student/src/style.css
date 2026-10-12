@@ -248,3 +248,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .order-btn:disabled { opacity: 0.35; }
 .order-save { margin-top: 6px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* ── Пропуски в тексте ────────────────────────────────────────── */
+.cloze { font-family: var(--font-heading); font-size: 24px; font-weight: 600; line-height: 2.1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gap-input, .gap-select { font-family: var(--font-heading); font-size: 20px; font-weight: 600; height: 40px; padding: 0 8px; margin: 0 4px; border: 0; border-bottom: 1.5px solid var(--n500); border-radius: 0; background: var(--accent-a07); color: var(--text); vertical-align: baseline; max-width: 100%; }
+.gap-input:focus, .gap-select:focus { outline: none; border-bottom-color: var(--accent); }
+.gap-input.locked, .gap-select.locked { color: var(--n600); }

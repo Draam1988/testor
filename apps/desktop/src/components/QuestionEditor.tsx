@@ -4,6 +4,7 @@ import { changeType, move, newOption, questionIssues, toggleCorrect } from "../m
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
+import { ClozeEditor } from "./ClozeEditor";
 import { MatchingEditor } from "./MatchingEditor";
 import { OrderingEditor } from "./OrderingEditor";
 import { ShortAnswerEditor } from "./ShortAnswerEditor";
@@ -193,6 +194,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
         </label>
       </div>
 
+      {q.type !== "cloze" && (
       <div className="qtext-row">
         <MathTextInput
           multiline
@@ -208,6 +210,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
           </button>
         </MathTextInput>
       </div>
+      )}
 
       <ImageSlot
         asset={q.imageId ? assets[q.imageId] : undefined}
@@ -219,6 +222,8 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
         <ShortAnswerEditor question={q} onChange={onChange} />
       ) : q.type === "matching" ? (
         <MatchingEditor question={q} assets={assets} onChange={onChange} addImage={addImage} />
+      ) : q.type === "cloze" ? (
+        <ClozeEditor question={q} onChange={onChange} />
       ) : q.type === "ordering" ? (
         <OrderingEditor question={q} assets={assets} onChange={onChange} addImage={addImage} />
       ) : (

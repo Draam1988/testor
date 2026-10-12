@@ -247,6 +247,15 @@ fn demo_test() -> TestDoc {
     ordering.data = serde_json::json!({ "items": [
         { "id": "i1", "text": "$\\frac{1}{4}$" }, { "id": "i2", "text": "$\\frac{1}{3}$" }, { "id": "i3", "text": "$\\frac{1}{2}$" }
     ] });
+    let mut cloze = q("q9", "cloze", "Вставьте пропущенные слова", 1.0, vec![]);
+    cloze.data = serde_json::json!({
+        "passage": "Столица Франции — {{g1}}, а 2+2={{g2}}.",
+        "gaps": [
+            { "id": "g1", "kind": "input", "answers": ["Париж", "Paris"], "options": [], "correct": null },
+            { "id": "g2", "kind": "select", "answers": [],
+              "options": [{ "id": "o1", "text": "4" }, { "id": "o2", "text": "5" }, { "id": "o3", "text": "22" }], "correct": "o1" }
+        ]
+    });
     TestDoc {
         title: "Дроби — демо".into(),
         subject: "Математика".into(),
@@ -271,6 +280,7 @@ fn demo_test() -> TestDoc {
             true_false,
             matching,
             ordering,
+            cloze,
         ],
         assets,
     }

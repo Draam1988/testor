@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { answerIsEmpty, type Answer, type MatchingParts, type PublicQuestion, type WorkPayload } from "@testor/shared";
+import {
+  answerIsEmpty,
+  passageGapIds,
+  type Answer,
+  type ClozeParts,
+  type MatchingParts,
+  type PublicQuestion,
+  type WorkPayload,
+} from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
@@ -166,6 +174,11 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
       const left = (question.data as unknown as MatchingParts).left;
       const map = (draft ?? {}) as Record<string, string>;
       return left.every((l) => !!map[l.id]);
+    }
+    if (question.type === "cloze") {
+      const map = (draft ?? {}) as Record<string, string>;
+      const ids = passageGapIds((question.data as unknown as ClozeParts).passage);
+      return ids.every((id) => !!map[id]?.trim());
     }
     return true;
   };
