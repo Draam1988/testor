@@ -241,7 +241,7 @@ textarea.input { resize: none; }
 .filter-search { width: 280px; }
 .filters .select { min-width: 150px; }
 .lib-table { display: flex; flex-direction: column; border-top: 1px solid var(--text); }
-.lib-row { display: grid; grid-template-columns: minmax(200px, 1fr) 130px 70px 130px 70px 150px max-content; align-items: center; min-height: 64px; padding: 6px 0; border-bottom: 1px solid var(--divider); cursor: pointer; }
+.lib-row { display: grid; grid-template-columns: minmax(200px, 1fr) 130px 70px 130px 70px 150px 290px; align-items: center; min-height: 64px; padding: 6px 0; border-bottom: 1px solid var(--divider); cursor: pointer; }
 .lib-row:hover:not(.lib-head) { background: var(--text-a04); }
 .lib-head { min-height: 38px; cursor: default; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--n600); }
 .lib-title { font-family: var(--font-heading); font-size: 21px; font-weight: 600; line-height: 1.2; padding-right: 16px; }
