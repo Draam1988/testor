@@ -478,7 +478,7 @@ textarea.input { resize: none; }
 .meta-field { display: flex; align-items: center; gap: 10px; }
 .meta-warn { margin-left: auto; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.35; color: var(--warn); text-align: right; }
 .editor-alert { margin: 10px 28px 0; }
-.editor-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px 1fr; }
+.editor-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
 .qlist { display: flex; flex-direction: column; padding: 22px 0; border-right: 1px solid var(--divider); min-height: 0; }
 .qlist-head { padding: 0 24px 10px; }
 .qlist ol { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto; }
@@ -497,7 +497,7 @@ textarea.input { resize: none; }
 .qwarn { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--warn); color: var(--warn); font-size: 11px; font-weight: 600; }
 .qlist-foot { display: flex; flex-direction: column; gap: 8px; padding: 14px 24px 0; }
 .qlist-add { border-style: dashed; width: 100%; }
-.qedit { overflow-y: auto; padding: 30px 56px 48px; display: flex; flex-direction: column; gap: 18px; max-width: 960px; }
+.qedit { min-width: 0; overflow-x: hidden; overflow-y: auto; padding: 30px 56px 48px; display: flex; flex-direction: column; gap: 18px; max-width: 960px; }
 .qedit-head { display: flex; align-items: baseline; justify-content: space-between; }
 .qedit-head h2 { font-size: 34px; }
 .qedit-head .of { color: var(--n500); font-style: italic; }
@@ -615,7 +615,7 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .qtext-row .sigma { position: absolute; top: 8px; right: 8px; height: 30px; min-width: 30px; padding: 0 8px; font-size: 18px; }
 .qtext-row .qtext-input { padding-right: 52px; }
 .formula-field math-field::part(virtual-keyboard-toggle), .formula-field math-field::part(menu-toggle) { display: none; }
-.pair-row { display: grid; grid-template-columns: 28px 1fr 20px 1fr auto; align-items: center; gap: 10px; }
+.pair-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) 20px minmax(0, 1fr) auto; align-items: center; gap: 10px; }
 .pair-num { color: var(--n500); font-size: 14px; text-align: right; flex: none; width: 28px; }
 .pair-arrow { color: var(--n500); text-align: center; }
 .pair-side { min-width: 0; }
@@ -662,3 +662,18 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .qhint { margin-left: auto; font-size: 12px; flex: none; }
 .q-hint { margin: -4px 0 4px; }
 .lib-actions { display: flex; gap: 6px; justify-content: flex-end; }
+
+/* Длинный ответ без пробелов переносится внутри поля и не растягивает страницу. */
+.option, .option-body, .pair-side, .gap-pop .option, .review-answer { min-width: 0; }
+.option-text, .mti { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.options { min-width: 0; }
+
+/* Узкое окно: шапка редактора не вылезает за край. */
+@media (max-width: 1240px) {
+  .editor-head { gap: 8px; padding: 0 14px; }
+  .editor-head .vrule, .editor-stats { display: none; }
+  .title-input { min-width: 60px; flex: 1 1 200px; }
+  .editor-actions { gap: 2px; flex: none; }
+  .editor-actions .btn { padding-left: 8px; padding-right: 8px; }
+}
+.review-answer, .review-question { overflow-wrap: anywhere; }

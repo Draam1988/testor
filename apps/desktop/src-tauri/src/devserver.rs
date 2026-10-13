@@ -151,7 +151,7 @@ pub fn run() {
                     let (j, r) = (j.clone(), r.clone());
                     move |Query(q): Query<HashMap<String, String>>| async move {
                         let min = q.get("min").and_then(|m| m.parse().ok()).unwrap_or(1);
-                        let res: Vec<_> = j.active_works().unwrap_or_default().iter().map(|w| j.extend_work(&w.id, min)).collect();
+                        let res: Vec<_> = j.active_works().unwrap_or_default().iter().map(|w| j.extend_work(&w.id, min, crate::now_ms())).collect();
                         r.broadcast(RoomEvent::TimeChanged);
                         format!("{:?}", res.into_iter().map(|r| r.map(|w| w.deadline_at)).collect::<Vec<_>>())
                     }

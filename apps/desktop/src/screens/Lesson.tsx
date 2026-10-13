@@ -595,9 +595,14 @@ function WorkBar({
         {running && (
           <div className="workbar-row">
             {work.deadlineAt !== null && (
-              <button className="btn btn-secondary" onClick={() => extend(5)} title="Добавить всем 5 минут">
-                +5 мин
-              </button>
+              <>
+                <button className="btn btn-secondary" onClick={() => extend(-1)} title="Убавить всем минуту">
+                  −1 мин
+                </button>
+                <button className="btn btn-secondary" onClick={() => extend(5)} title="Добавить всем 5 минут">
+                  +5 мин
+                </button>
+              </>
             )}
             <button className="btn btn-secondary danger" onClick={end}>
               Завершить

@@ -955,7 +955,9 @@ impl Journal {
     }
 
     /// Добавляет время к работе с таймером.
-    pub fn extend_work(&self, work_id: &str, minutes: u32) -> AppResult<Work> {
+    /// Сдвигает срок работы: `minutes` > 0 — добавить время, < 0 — убавить.
+    /// Убавлять можно, пока до конца остаётся хотя бы 10 секунд (`now` — текущее время).
+    pub fn extend_work(&self, work_id: &str, minutes: i32, now: u64) -> AppResult<Work> {
         let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
         if work.ended_at.is_some() {
             return Err(AppError::new("Работа уже завершена"));
@@ -963,9 +965,13 @@ impl Journal {
         if work.deadline_at.is_none() {
             return Err(AppError::new("У работы нет ограничения по времени"));
         }
+        let deadline = work.deadline_at.unwrap_or(0) as i64 + i64::from(minutes) * 60_000;
+        if minutes < 0 && deadline < now as i64 + 10_000 {
+            return Err(AppError::new("Нельзя убавить: до конца останется слишком мало времени"));
+        }
         self.conn().execute(
-            "UPDATE works SET deadline_at = deadline_at + ?2 WHERE id = ?1",
-            params![work_id, i64::from(minutes) * 60_000],
+            "UPDATE works SET deadline_at = ?2 WHERE id = ?1",
+            params![work_id, deadline],
         )?;
         self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))
     }
@@ -1478,11 +1484,18 @@ pub(crate) mod tests {
     #[test]
     fn extend_moves_deadline() {
         let (j, w, _) = setup(WorkSettings { timer_minutes: Some(10), ..Default::default() });
-        let w2 = j.extend_work(&w.id, 5).unwrap();
+        let w2 = j.extend_work(&w.id, 5, 20_000).unwrap();
         assert_eq!(w2.deadline_at, Some(w.deadline_at.unwrap() + 5 * 60_000));
+        // Убавить на минуту можно, пока остаётся время.
+        let w3 = j.extend_work(&w.id, -1, 20_000).unwrap();
+        assert_eq!(w3.deadline_at, Some(w.deadline_at.unwrap() + 4 * 60_000));
+        // Нельзя убавить так, чтобы срок оказался в прошлом (или меньше 10 секунд).
+        let near = w3.deadline_at.unwrap() - 30_000;
+        assert!(j.extend_work(&w.id, -1, near).is_err());
+        assert_eq!(j.work(&w.id).unwrap().unwrap().deadline_at, w3.deadline_at);
 
         let (j, w, _) = setup(WorkSettings::default());
-        assert!(j.extend_work(&w.id, 5).is_err());
+        assert!(j.extend_work(&w.id, 5, 1).is_err());
     }
 
     #[test]

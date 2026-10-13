@@ -275,9 +275,9 @@ fn work_extend(
     j: State<Arc<journal::Journal>>,
     room: State<Arc<room::Room>>,
     work_id: String,
-    minutes: u32,
+    minutes: i32,
 ) -> AppResult<()> {
-    j.extend_work(&work_id, minutes)?;
+    j.extend_work(&work_id, minutes, now_ms())?;
     room.broadcast(room::RoomEvent::TimeChanged);
     Ok(())
 }
