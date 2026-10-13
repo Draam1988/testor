@@ -33,6 +33,10 @@ const handlers: Record<string, (args: any) => unknown> = {
     { path: "/d/Клетка.test", title: "Строение клетки", subject: "Биология", gradeLevel: "5", difficulty: "medium", questionCount: 8, updatedAt: 1, usage: { count: 1, lastAt: Date.now() - 5 * 86400000, lastClass: null } },
     { path: "/d/Present.test", title: "Present Simple", subject: "Английский", gradeLevel: "6", difficulty: "", questionCount: 15, updatedAt: 0, usage: { count: 0, lastAt: null, lastClass: null } },
   ],
+  test_delete: ({ path }) => {
+    files.delete(path);
+    recent = recent.filter((r) => r.path !== path);
+  },
   recent_list: () => recent,
   recent_remove: ({ path }) => {
     recent = recent.filter((r) => r.path !== path);

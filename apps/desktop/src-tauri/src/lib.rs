@@ -102,6 +102,24 @@ fn drafts_new(app: AppHandle) -> AppResult<Vec<drafts::DraftInfo>> {
     drafts::list_new(&drafts_dir(&app)?)
 }
 
+/// Удаляет файл теста с диска (журнал проведённых работ не затрагивается — у него своя копия теста).
+#[tauri::command]
+fn test_delete(app: AppHandle, path: String) -> AppResult<()> {
+    let p = PathBuf::from(&path);
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("test")) {
+        return Err(error::AppError::new("Это не файл теста"));
+    }
+    match std::fs::remove_file(&p) {
+        Ok(()) => {}
+        // Файл уже удалён вручную — просто убираем из списков.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(error::AppError::new(format!("Не удалось удалить файл: {e}"))),
+    }
+    recent::remove(&app, &path)?;
+    let _ = drafts::remove(&drafts_dir(&app)?, &path);
+    Ok(())
+}
+
 #[tauri::command]
 fn recent_list(app: AppHandle) -> AppResult<Vec<recent::RecentTest>> {
     recent::list(&app)
@@ -472,6 +490,7 @@ pub fn run() {
             test_open,
             test_save,
             recent_list,
+            test_delete,
             recent_remove,
             tests_dir,
             library_list,

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { DraftInfo, LibraryItem, TestDoc } from "@testor/shared";
-import { draftLoad, draftRemove, draftsNew, libraryList, testOpen, testsDir } from "../api";
+import { draftLoad, draftRemove, draftsNew, libraryList, testDelete, testOpen, testsDir } from "../api";
+import { useDialog } from "../components/Dialog";
 import { LaunchWork } from "../components/LaunchWork";
 import { PrintView } from "../print/PrintView";
 import { Icon } from "../components/Icon";
@@ -22,6 +23,7 @@ const FILTERS_KEY = "library";
 /** Вкладка «Тесты»: библиотека всех тестов с фильтрами. */
 export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
   const [drafts, setDrafts] = useState<DraftInfo[]>([]);
+  const [dialog, ask] = useDialog();
   const [items, setItems] = useState<LibraryItem[] | null>(null);
   const [filters, setFilters] = useState<LibraryFilters>(() => recallFilters(FILTERS_KEY));
   const [folder, setFolder] = useState("");
@@ -65,6 +67,25 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
       filters: [{ name: "Тест", extensions: ["test"] }],
     });
     if (typeof path === "string") openPath(path);
+  };
+
+  const removeTest = async (i: LibraryItem) => {
+    const ok = await ask({
+      title: `Удалить тест «${i.title.trim() || "Без названия"}»?`,
+      text: "Файл теста будет удалён с компьютера без возможности восстановления. Проведённые работы останутся в журнале.",
+      buttons: [
+        { id: "cancel", label: "Отмена" },
+        { id: "delete", label: "Удалить", kind: "danger" },
+      ],
+    });
+    if (ok !== "delete") return;
+    try {
+      await testDelete(i.path);
+    } catch (e) {
+      setError(String(e));
+    }
+    load();
+    loadDrafts();
   };
 
   const startDistribute = async (path: string) => {
@@ -157,6 +178,16 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
               <span className="num">{i.questionCount}</span>
               <span className={i.usage.count ? "lib-usage" : "lib-usage new"}>{usageText(i)}</span>
               <span className="lib-actions">
+                <button
+                  className="btn btn-ghost danger"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeTest(i);
+                  }}
+                  title="Удалить тест с компьютера"
+                >
+                  Удалить
+                </button>
               <button
                 className="btn btn-primary"
                 onClick={(e) => {
@@ -193,6 +224,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
           <span className="italic">{folder}</span>
         </div>
       )}
+      {dialog}
       {printDoc && <PrintView doc={printDoc} onClose={() => setPrintDoc(null)} />}
       {distribute && (
         <LaunchWork

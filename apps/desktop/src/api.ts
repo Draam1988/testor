@@ -36,6 +36,7 @@ export const draftSave = (draft: Draft) => invoke<void>("draft_save", { draft })
 export const draftLoad = (key: string) => invoke<Draft | null>("draft_load", { key });
 export const draftRemove = (key: string) => invoke<void>("draft_remove", { key });
 export const draftsNew = () => invoke<DraftInfo[]>("drafts_new");
+export const testDelete = (path: string) => invoke<void>("test_delete", { path });
 export const recentList = () => invoke<RecentTest[]>("recent_list");
 export const recentRemove = (path: string) => invoke<void>("recent_remove", { path });
 export const testsDir = () => invoke<string>("tests_dir");
