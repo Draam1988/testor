@@ -257,8 +257,20 @@ export interface TestDoc {
   /** Параметры запуска работы по умолчанию. */
   settings: Record<string, unknown>;
   questions: Question[];
+  /** Варианты теста; пусто — вариант один. Состав и порядок — `questionIds`, `questions` — общий список. */
+  variants: Variant[];
   assets: Record<string, Asset>;
 }
+
+/** Вариант теста: свой набор заданий. */
+export interface Variant {
+  id: string;
+  name: string;
+  questionIds: string[];
+}
+
+/** Как раздавать варианты теста: все первый · по кругу в порядке входа · случайно. */
+export type VariantMode = "off" | "circle" | "random";
 
 /** Элемент списка недавних тестов. */
 export interface RecentTest {
@@ -396,6 +408,8 @@ export interface WorkSettings {
   lockAnswers: boolean;
   /** Ученик может сохранить разбор картинкой. */
   allowDownload: boolean;
+  /** Раздача вариантов теста (если их несколько). */
+  variantMode: VariantMode;
 }
 
 export const DEFAULT_WORK_SETTINGS: WorkSettings = {
@@ -407,6 +421,7 @@ export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   gradeScale: DEFAULT_GRADE_SCALE,
   lockAnswers: false,
   allowDownload: true,
+  variantMode: "off",
 };
 
 export interface Work {
@@ -459,6 +474,10 @@ export interface AttemptProgress {
   grade: number | null;
   /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
   pendingReview: boolean;
+  /** Максимальный балл варианта этого ученика. */
+  maxScore: number;
+  /** Название варианта теста; null — вариант один. */
+  variant: string | null;
 }
 
 /** Работа глазами ученика (в StudentState). */
@@ -512,6 +531,8 @@ export interface AttemptReport {
   status: AttemptStatus;
   score: number;
   maxScore: number;
+  /** Название варианта теста; null — вариант один. */
+  variant: string | null;
   percent: number;
   grade: number;
   /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
@@ -597,7 +618,10 @@ export interface ResultRow {
   grade: number | null;
   /** Баллы за каждый вопрос в порядке исходного теста. */
   pendingReview: boolean;
+  variant: string | null;
   perQuestion: number[];
+  /** Максимум за каждый вопрос варианта ученика. */
+  perQuestionMax: number[];
 }
 
 export interface WorkResults {
@@ -625,6 +649,8 @@ export interface LibraryItem {
   gradeLevel: string;
   difficulty: Difficulty;
   questionCount: number;
+  /** Сколько вариантов у теста (1 — без вариантов). */
+  variantCount: number;
   updatedAt: number;
   usage: TestUsage;
 }

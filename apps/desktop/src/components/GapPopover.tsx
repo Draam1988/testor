@@ -102,7 +102,7 @@ export function GapPopover({ gap, anchor, onChange, onRemove, onClose }: Props) 
               </button>
               <input
                 className="option-text"
-                placeholder={`Вариант ${i + 1}`}
+                placeholder={`Ответ ${i + 1}`}
                 value={o.text}
                 onChange={(e) => onChange({ ...gap, options: gap.options.map((x) => (x.id === o.id ? { ...x, text: e.target.value } : x)) })}
               />
@@ -118,7 +118,7 @@ export function GapPopover({ gap, anchor, onChange, onRemove, onClose }: Props) 
             </div>
           ))}
           <button className="btn btn-ghost" onClick={() => onChange({ ...gap, options: [...gap.options, newPartItem()] })}>
-            <Icon name="plus" /> Вариант
+            <Icon name="plus" /> Ответ
           </button>
         </>
       )}

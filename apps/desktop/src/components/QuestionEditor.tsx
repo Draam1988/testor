@@ -96,7 +96,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
                 <MathTextInput
                   className="option-text"
                   dataAttr={{ "data-option": o.id }}
-                  placeholder={`Вариант ${i + 1}`}
+                  placeholder={`Ответ ${i + 1}`}
                   value={o.text}
                   onChange={(text) => patchOption(o.id, { text })}
                   onPasteImage={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
@@ -155,7 +155,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
       {!fixed && (
       <div className="options-foot">
         <button className="btn btn-ghost" onClick={() => addOptionAfter(q.options.length - 1)}>
-          <Icon name="plus" /> Вариант
+          <Icon name="plus" /> Ответ
         </button>
         <span className="small muted">
           <kbd>Enter</kbd> — следующий вариант · <kbd>Backspace</kbd> в пустом — удалить · картинку можно вставить из буфера · <kbd>Alt</kbd>+<kbd>=</kbd> — формула

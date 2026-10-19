@@ -9,7 +9,7 @@ import {
   type Question,
   type TestDoc,
 } from "@testor/shared";
-import { assetSrc, totalPoints } from "../model";
+import { assetSrc, hasVariants, variantQuestions } from "../model";
 import { count, POINTS } from "../text";
 import { Icon } from "../components/Icon";
 import { MathText } from "../components/MathText";
@@ -33,10 +33,16 @@ export function PrintView({ doc, onClose }: Props) {
   const [variant, setVariant] = useState(randomVariant);
   const [lines, setLines] = useState(4);
 
-  const rows = useMemo(
-    () => doc.questions.map((q) => ({ q, body: paperQuestion(q, variant, shuffle) })),
-    [doc.questions, variant, shuffle],
-  );
+  // Варианты теста: печатается выбранный или все подряд.
+  const several = hasVariants(doc);
+  const [which, setWhich] = useState<string>("all");
+  const sheets = useMemo(() => {
+    const list = several ? doc.variants.filter((v) => which === "all" || v.id === which) : [null];
+    return list.map((v) => ({
+      name: v ? v.name : null,
+      rows: variantQuestions(doc, v?.id ?? null).map((q) => ({ q, body: paperQuestion(q, variant + (v ? v.name.length : 0), shuffle) })),
+    }));
+  }, [doc, several, which, variant, shuffle]);
 
   const print = () => {
     // В WKWebView на macOS window.print() может не открыть диалог — печатаем средствами окна.
@@ -46,7 +52,7 @@ export function PrintView({ doc, onClose }: Props) {
   };
 
   const image = (id: string | null) => (id && doc.assets[id] ? <img className="print-img" src={assetSrc(doc.assets[id])} alt="" /> : null);
-  const title = `${doc.title.trim() || "Без названия"}${shuffle ? ` · вариант ${variant}` : ""}`;
+
 
   return (
     <div className="print-root">
@@ -64,6 +70,19 @@ export function PrintView({ doc, onClose }: Props) {
             </button>
           ))}
         </div>
+        {several && (
+          <label className="meta-field">
+            <span className="label">Вариант теста</span>
+            <select className="select" value={which} onChange={(e) => setWhich(e.target.value)}>
+              <option value="all">Все варианты</option>
+              {doc.variants.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="check inline">
           <input type="checkbox" checked={large} onChange={(e) => setLarge(e.target.checked)} />
           <span className="box">
@@ -114,11 +133,13 @@ export function PrintView({ doc, onClose }: Props) {
       </div>
 
       <div className={`print-pages${large ? " large" : ""}`}>
+        {sheets.map(({ name, rows }) => (
+          <div key={name ?? "single"} className="print-variant-group">
         {what !== "key" && (
           <div className="print-sheet">
             <div className="print-head">
               <div className="print-title">{doc.title.trim() || "Без названия"}</div>
-              {shuffle && <div className="print-variant-mark">Вариант {variant}</div>}
+              {(name || shuffle) && <div className="print-variant-mark">{[name, shuffle ? `шифр ${variant}` : null].filter(Boolean).join(" · ")}</div>}
             </div>
             <div className="print-fill">
               Фамилия, имя <span className="print-line wide" /> Класс <span className="print-line short" /> Дата <span className="print-line short" />
@@ -143,7 +164,7 @@ export function PrintView({ doc, onClose }: Props) {
         {what !== "test" && (
           <div className={`print-sheet key${what === "both" ? " after" : ""}`}>
             <div className="print-title">
-              Ключ · {title}
+              Ключ · {doc.title.trim() || "Без названия"}{name ? ` · ${name}` : ""}
             </div>
             <table className="print-key">
               <thead>
@@ -166,11 +187,13 @@ export function PrintView({ doc, onClose }: Props) {
               </tbody>
             </table>
             <p className="print-scale">
-              Всего {count(totalPoints(doc), POINTS)}. Шкала: «5» — от {DEFAULT_GRADE_SCALE.five}%, «4» — от {DEFAULT_GRADE_SCALE.four}%, «3» — от{" "}
+              Всего {count(rows.reduce((n, r) => n + r.q.points, 0), POINTS)}. Шкала: «5» — от {DEFAULT_GRADE_SCALE.five}%, «4» — от {DEFAULT_GRADE_SCALE.four}%, «3» — от{" "}
               {DEFAULT_GRADE_SCALE.three}%.
             </p>
           </div>
         )}
+          </div>
+        ))}
       </div>
     </div>
   );

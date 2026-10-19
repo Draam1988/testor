@@ -17,6 +17,7 @@ import {
   type Question,
   type QuestionType,
   type TestDoc,
+  type Variant,
 } from "@testor/shared";
 
 export const uid = () => crypto.randomUUID();
@@ -91,6 +92,7 @@ export function newTest(): TestDoc {
     updatedAt: 0,
     settings: {},
     questions: [newQuestion()],
+    variants: [],
     assets: {},
   };
 }
@@ -218,6 +220,72 @@ export function toggleCorrect(q: Question, optionId: string): Question {
           : o,
     ),
   };
+}
+
+// ── Варианты теста ───────────────────────────────────────────────────────
+
+export const newVariantId = () => "v" + uid().replace(/-/g, "").slice(0, 8);
+
+/** Есть ли у теста несколько вариантов. */
+export const hasVariants = (doc: TestDoc) => doc.variants.length >= 2;
+
+/** Вопросы варианта в его порядке; если вариантов нет — все вопросы. */
+export function variantQuestions(doc: TestDoc, variantId: string | null): Question[] {
+  if (!hasVariants(doc)) return doc.questions;
+  const v = doc.variants.find((x) => x.id === variantId) ?? doc.variants[0];
+  return v.questionIds.map((id) => doc.questions.find((q) => q.id === id)).filter((q): q is Question => !!q);
+}
+
+/** Тест глазами редактора: только вопросы выбранного варианта (остальное — как есть). */
+export const viewOfVariant = (doc: TestDoc, variantId: string | null): TestDoc =>
+  hasVariants(doc) ? { ...doc, questions: variantQuestions(doc, variantId) } : doc;
+
+/** Обратная операция: правки вида (вопросы, картинки, паспорт теста) возвращаются в полный тест. */
+export function mergeVariantView(full: TestDoc, variantId: string | null, view: TestDoc): TestDoc {
+  if (!hasVariants(full)) return { ...view, variants: full.variants };
+  const current = full.variants.find((v) => v.id === variantId) ?? full.variants[0];
+  const variants = full.variants.map((v) => (v.id === current.id ? { ...v, questionIds: view.questions.map((q) => q.id) } : v));
+  // Общий список — по порядку вариантов: сначала вопросы первого, потом второго…
+  const byId = new Map<string, Question>();
+  for (const q of full.questions) byId.set(q.id, q);
+  for (const q of view.questions) byId.set(q.id, q);
+  const questions = variants.flatMap((v) => v.questionIds.map((id) => byId.get(id)).filter((q): q is Question => !!q));
+  return { ...view, variants, questions };
+}
+
+const variantName = (n: number) => `Вариант ${n}`;
+
+/** Разворачивает тест без вариантов в один именованный вариант (перед добавлением второго). */
+function withBaseVariant(doc: TestDoc): Variant[] {
+  return hasVariants(doc) ? doc.variants : [{ id: newVariantId(), name: variantName(1), questionIds: doc.questions.map((q) => q.id) }];
+}
+
+/** Новый пустой вариант — с одним пустым вопросом. Возвращает тест и id нового варианта. */
+export function addVariant(doc: TestDoc): { doc: TestDoc; id: string } {
+  const variants = withBaseVariant(doc);
+  const q = newQuestion();
+  const v: Variant = { id: newVariantId(), name: variantName(variants.length + 1), questionIds: [q.id] };
+  return { doc: { ...doc, variants: [...variants, v], questions: [...doc.questions, q] }, id: v.id };
+}
+
+/** Копия варианта со всеми вопросами (новые id) — чтобы не писать вариант с нуля. */
+export function duplicateVariant(doc: TestDoc, variantId: string | null): { doc: TestDoc; id: string } {
+  const variants = withBaseVariant(doc);
+  const source = variants.find((x) => x.id === variantId) ?? variants[0];
+  const copies = variantQuestions({ ...doc, variants }, source.id).map((q) => duplicateQuestion(q));
+  const v: Variant = { id: newVariantId(), name: variantName(variants.length + 1), questionIds: copies.map((q) => q.id) };
+  return { doc: { ...doc, variants: [...variants, v], questions: [...doc.questions, ...copies] }, id: v.id };
+}
+
+export function renameVariant(doc: TestDoc, variantId: string, name: string): TestDoc {
+  return { ...doc, variants: doc.variants.map((v) => (v.id === variantId ? { ...v, name } : v)) };
+}
+
+/** Удаляет вариант вместе с его вопросами; остался один — тест снова «без вариантов». */
+export function deleteVariant(doc: TestDoc, variantId: string): TestDoc {
+  const gone = new Set(doc.variants.find((v) => v.id === variantId)?.questionIds ?? []);
+  const variants = doc.variants.filter((v) => v.id !== variantId);
+  return { ...doc, variants: variants.length >= 2 ? variants : [], questions: doc.questions.filter((q) => !gone.has(q.id)) };
 }
 
 export function move<T>(list: T[], from: number, to: number): T[] {

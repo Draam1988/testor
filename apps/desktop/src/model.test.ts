@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { clozeData, matchingData, orderingData, passageGapIds, shortData } from "@testor/shared";
-import { changeType, duplicateQuestion, newGap, newQuestion, questionIssues, syncGaps, toggleCorrect } from "./model";
+import {
+  addVariant,
+  changeType,
+  deleteVariant,
+  duplicateQuestion,
+  duplicateVariant,
+  mergeVariantView,
+  newGap,
+  newQuestion,
+  newTest,
+  questionIssues,
+  renameVariant,
+  syncGaps,
+  toggleCorrect,
+  variantQuestions,
+  viewOfVariant,
+} from "./model";
 
 describe("типы вопросов", () => {
   it("новый вопрос каждого типа", () => {
@@ -94,5 +110,42 @@ describe("типы вопросов", () => {
     expect(s.options[0].text).toBe("Париж");
     const back = changeType({ ...newQuestion("single"), text: "Текст" }, "cloze");
     expect(clozeData(back).passage).toBe("Текст");
+  });
+
+  it("варианты: дублирование, правка вида, удаление", () => {
+    const base = newTest();
+    base.questions = [{ ...newQuestion(), text: "Реши x²−5x+6=0" }, { ...newQuestion(), text: "Второй" }];
+    // Дублирование теста без вариантов: получается «Вариант 1» и копия «Вариант 2».
+    const dup = duplicateVariant(base, null);
+    expect(dup.doc.variants.map((v) => v.name)).toEqual(["Вариант 1", "Вариант 2"]);
+    const [v1, v2] = dup.doc.variants;
+    expect(dup.id).toBe(v2.id);
+    expect(variantQuestions(dup.doc, v2.id).map((q) => q.text)).toEqual(["Реши x²−5x+6=0", "Второй"]);
+    // У копии новые id вопросов.
+    expect(v2.questionIds.some((id) => v1.questionIds.includes(id))).toBe(false);
+
+    // Правка во втором варианте не трогает первый.
+    const view = viewOfVariant(dup.doc, v2.id);
+    const edited = { ...view, questions: view.questions.map((q, i) => (i === 0 ? { ...q, text: "Реши x²+x−12=0" } : q)) };
+    const merged = mergeVariantView(dup.doc, v2.id, edited);
+    expect(variantQuestions(merged, v1.id)[0].text).toBe("Реши x²−5x+6=0");
+    expect(variantQuestions(merged, v2.id)[0].text).toBe("Реши x²+x−12=0");
+    expect(merged.questions).toHaveLength(4);
+
+    // Вопрос добавляется в нужный вариант, общий список идёт по порядку вариантов.
+    const more = mergeVariantView(merged, v1.id, { ...viewOfVariant(merged, v1.id), questions: [...variantQuestions(merged, v1.id), newQuestion()] });
+    expect(variantQuestions(more, v1.id)).toHaveLength(3);
+    expect(variantQuestions(more, v2.id)).toHaveLength(2);
+
+    expect(renameVariant(more, v1.id, "Вариант А").variants[0].name).toBe("Вариант А");
+
+    // Новый пустой вариант и удаление: остался один вариант — снова «без вариантов».
+    const third = addVariant(more);
+    expect(third.doc.variants).toHaveLength(3);
+    const two = deleteVariant(third.doc, third.id);
+    expect(two.variants).toHaveLength(2);
+    const one = deleteVariant(two, v2.id);
+    expect(one.variants).toEqual([]);
+    expect(one.questions.length).toBe(3);
   });
 });

@@ -9,10 +9,11 @@ import {
   type RosterEntry,
   type SchoolClass,
   type TestDoc,
+  type VariantMode,
   type WorkSettings,
 } from "@testor/shared";
 import { classesList, lessonEnd, lessonView, testOpen, testsDir, workStart } from "../api";
-import { questionIssues, totalPoints } from "../model";
+import { hasVariants, questionIssues, variantQuestions } from "../model";
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
 import { Icon } from "./Icon";
@@ -104,7 +105,15 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
     if (typeof p === "string") openTest(p);
   };
 
-  const problems = doc ? doc.questions.map((q, i) => [i + 1, questionIssues(q)] as const).filter(([, x]) => x.length) : [];
+  const problems = doc
+    ? hasVariants(doc)
+        ? doc.variants.flatMap((v) =>
+            variantQuestions(doc, v.id)
+              .map((q, i) => [`${v.name}, ${i + 1}`, questionIssues(q)] as const)
+              .filter(([, x]) => x.length),
+          )
+        : doc.questions.map((q, i) => [String(i + 1), questionIssues(q)] as const).filter(([, x]) => x.length)
+    : [];
   const newLessonNeeded = lesson === null || !useCurrent;
   const running = lesson?.works.filter((w) => w.endedAt === null) ?? [];
   // Работа «для всех» уже идёт — новую можно выдать только отмеченным.
@@ -173,7 +182,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
               <div className="launch-test">
                 <span className="launch-title">{doc.title.trim() || "Без названия"}</span>
                 <span className="muted">
-                  {count(doc.questions.length, QUESTIONS)} · {count(totalPoints(doc), POINTS)}
+                  {count(variantQuestions(doc, null).length, QUESTIONS)} · {count(variantQuestions(doc, null).reduce((n, q) => n + q.points, 0), POINTS)}{hasVariants(doc) && ` · вариантов: ${doc.variants.length}`}
                 </span>
                 {!givenDoc && (
                   <button className="btn btn-ghost" style={{ marginLeft: "auto" }} onClick={() => setStep("test")}>
@@ -190,7 +199,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                     <ul>
                       {problems.slice(0, 5).map(([n, issues]) => (
                         <li key={n}>
-                          Вопрос {n}: {issues.join(", ").toLowerCase()}
+                          {n.includes(",") ? n.replace(", ", ", вопрос ") : `Вопрос ${n}`}: {issues.join(", ").toLowerCase()}
                         </li>
                       ))}
                     </ul>
@@ -333,6 +342,45 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       мин
                     </div>
                     {timerOn && <div className="hint indent">Когда время выйдет, работа закроется сама — засчитаются данные ответы.</div>}
+                    {doc && hasVariants(doc) && (
+                      <>
+                        <Check
+                          checked={settings.variantMode !== "off"}
+                          onChange={(v) => setSettings({ ...settings, variantMode: v ? "circle" : "off" })}
+                        >
+                          Разные варианты ({doc.variants.length})
+                        </Check>
+                        {settings.variantMode !== "off" ? (
+                          <div className="indent">
+                            <div className="seg" role="radiogroup" aria-label="Как раздавать варианты">
+                              {(
+                                [
+                                  ["circle", "По кругу"],
+                                  ["random", "Случайно"],
+                                ] as [VariantMode, string][]
+                              ).map(([id, label]) => (
+                                <button
+                                  key={id}
+                                  role="radio"
+                                  aria-checked={settings.variantMode === id}
+                                  className={settings.variantMode === id ? "on" : ""}
+                                  onClick={() => setSettings({ ...settings, variantMode: id })}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="hint">
+                              {settings.variantMode === "circle"
+                                ? "Варианты выдаются по порядку входа: 1, 2, 1, 2… — соседи почти всегда получают разное."
+                                : "Каждый ученик получает случайный вариант."}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="hint indent">Без галочки все получат «{doc.variants[0].name}».</div>
+                        )}
+                      </>
+                    )}
                     <Check checked={settings.shuffleQuestions} onChange={(v) => setSettings({ ...settings, shuffleQuestions: v })}>
                       Перемешать вопросы
                     </Check>

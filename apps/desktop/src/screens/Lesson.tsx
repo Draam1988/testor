@@ -404,8 +404,9 @@ function Progress({ work, entry }: { work: Work; entry: RosterEntry }) {
   }
   return (
     <span className={p.status === "submitted" ? "progress ok-text" : "progress warn-text"}>
+      {p.variant && <span className="variant-chip">{p.variant.replace("Вариант ", "В")}</span>}
       {p.status === "submitted" ? "сдано" : "время вышло"} ·{" "}
-      {p.pendingReview ? <i>{formatScore(p.score ?? 0)}/{formatScore(work.maxScore)} б. · не проверено</i> : <>{formatScore(p.score ?? 0)}/{formatScore(work.maxScore)} б.</>}
+      {p.pendingReview ? <i>{formatScore(p.score ?? 0)}/{formatScore(p.maxScore)} б. · не проверено</i> : <>{formatScore(p.score ?? 0)}/{formatScore(p.maxScore)} б.</>}
       {p.grade !== null && (
         <span className={`grade g${p.grade}`} style={p.pendingReview ? { fontStyle: "italic", opacity: 0.6 } : undefined}>
           {p.grade}

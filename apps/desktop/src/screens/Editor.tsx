@@ -9,13 +9,22 @@ import { optionsOf } from "../library";
 import { useDialog } from "../components/Dialog";
 import { Preview } from "../components/Preview";
 import { PrintView } from "../print/PrintView";
+import { VariantBar } from "../components/VariantBar";
 import { QuestionEditor } from "../components/QuestionEditor";
 import { QuestionList } from "../components/QuestionList";
 import { QuickInput } from "../components/QuickInput";
 import { LaunchWork } from "../components/LaunchWork";
 import { History, singleStringChange } from "../history";
 import {
+  addVariant,
+  deleteVariant,
   duplicateQuestion,
+  duplicateVariant,
+  hasVariants,
+  mergeVariantView,
+  renameVariant,
+  variantQuestions,
+  viewOfVariant,
   imageToAsset,
   isQuestionEmpty,
   move,
@@ -36,7 +45,13 @@ interface Props {
 }
 
 export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDistributed }: Props) {
-  const [doc, setDoc] = useState(initialDoc);
+  // Полный тест (со всеми вариантами) и выбранный вариант; редактор работает с `doc` — вопросами выбранного варианта.
+  const [fullDoc, setDoc] = useState(initialDoc);
+  const [variantId, setVariantId] = useState<string | null>(initialDoc.variants[0]?.id ?? null);
+  const activeVariant = hasVariants(fullDoc) ? (fullDoc.variants.find((v) => v.id === variantId)?.id ?? fullDoc.variants[0].id) : null;
+  const doc = viewOfVariant(fullDoc, activeVariant);
+  const activeRef = useRef(activeVariant);
+  activeRef.current = activeVariant;
   const [path, setPath] = useState(initialPath);
   const [selectedId, setSelectedId] = useState(initialDoc.questions[0]?.id ?? "");
   const [preview, setPreview] = useState(false);
@@ -62,12 +77,18 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
   const dirty = rev !== savedRev;
 
   // Текущий документ и история правок (отмена / повтор). docRef обновляется сразу, до перерисовки.
-  const docRef = useRef(doc);
+  const docRef = useRef(initialDoc);
   const history = useRef(new History<TestDoc>(initialDoc));
 
   /** Любая правка теста; `group` — ключ поля: набор текста в нём объединяется в один шаг отмены. */
   const update = (fn: (d: TestDoc) => TestDoc, group?: string) => {
-    const next = fn(docRef.current);
+    const full = docRef.current;
+    const vid = hasVariants(full) ? (activeRef.current ?? full.variants[0].id) : null;
+    commit(mergeVariantView(full, vid, fn(viewOfVariant(full, vid))), group);
+  };
+
+  /** Правка всего теста сразу (варианты). */
+  const commit = (next: TestDoc, group?: string) => {
     docRef.current = next;
     history.current.push(next, { group });
     setDoc(next);
@@ -84,11 +105,48 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
     setRev((r) => r + 1);
     const had = new Set(before.questions.map((q) => q.id));
     const appeared = value.questions.find((q) => !had.has(q.id));
-    if (appeared) setSelectedId(appeared.id);
-    else if (!value.questions.some((q) => q.id === selectedId)) {
+    if (appeared) {
+      setSelectedId(appeared.id);
+      // Вернулся вопрос из другого варианта — переключаемся на него.
+      const owner = value.variants.find((v) => v.questionIds.includes(appeared.id));
+      if (owner) setVariantId(owner.id);
+    } else if (!value.questions.some((q) => q.id === selectedId)) {
       const i = Math.min(Math.max(0, before.questions.findIndex((q) => q.id === selectedId)), value.questions.length - 1);
       setSelectedId(value.questions[i]?.id ?? "");
     }
+  };
+
+  // ── Варианты теста ──────────────────────────────────────────────────────
+
+  const goVariant = (id: string) => {
+    setVariantId(id);
+    setSelectedId(variantQuestions(docRef.current, id)[0]?.id ?? "");
+  };
+  const addNewVariant = () => {
+    const r = addVariant(docRef.current);
+    commit(r.doc);
+    goVariant(r.id);
+  };
+  const duplicateCurrentVariant = () => {
+    const r = duplicateVariant(docRef.current, activeRef.current);
+    commit(r.doc);
+    goVariant(r.id);
+  };
+  const removeVariant = async (id: string) => {
+    const v = docRef.current.variants.find((x) => x.id === id);
+    const ok = await ask({
+      title: `Удалить «${v?.name ?? "вариант"}»?`,
+      text: "Вместе с ним удалятся все его вопросы. Остальные варианты не изменятся.",
+      buttons: [
+        { id: "cancel", label: "Отмена" },
+        { id: "delete", label: "Удалить", kind: "danger" },
+      ],
+    });
+    if (ok !== "delete") return;
+    const next = deleteVariant(docRef.current, id);
+    commit(next);
+    goVariant(hasVariants(next) ? next.variants[0].id : "");
+    if (!hasVariants(next)) setSelectedId(next.questions[0]?.id ?? "");
   };
 
   // Подсказки из журнала: как решали вопросы в прошлых работах с этим файлом.
@@ -359,7 +417,14 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
     if (await confirmLeave()) onClose();
   };
 
-  const problemNums = doc.questions.map((q, i) => (questionIssues(q).length ? i + 1 : 0)).filter(Boolean);
+  // Замечания — по всему тесту, у вариантов — с названием варианта.
+  const problemLabels = hasVariants(fullDoc)
+    ? fullDoc.variants.flatMap((v) =>
+        variantQuestions(fullDoc, v.id)
+          .map((q, i) => (questionIssues(q).length ? `${v.name}, вопрос ${i + 1}` : ""))
+          .filter(Boolean),
+      )
+    : doc.questions.map((q, i) => (questionIssues(q).length ? `Вопрос ${i + 1}` : "")).filter(Boolean);
 
   return (
     <div className="editor">
@@ -451,12 +516,12 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
             ))}
           </div>
         </div>
-        {problemNums.length > 0 && (
+        {problemLabels.length > 0 && (
           <span className="meta-warn">
             <Icon name="alert" size={14} />
-            {problemNums.length === 1
-              ? `Вопрос ${problemNums[0]} требует внимания.`
-              : `Вопросы ${problemNums.join(", ")} требуют внимания.`}{" "}
+            {problemLabels.length === 1
+              ? `${problemLabels[0]} требует внимания.`
+              : `Требуют внимания: ${problemLabels.slice(0, 4).join("; ")}${problemLabels.length > 4 ? "…" : ""}.`}{" "}
             Сохранить можно, раздать — нет.
           </span>
         )}
@@ -477,6 +542,16 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
           {error}
         </div>
       )}
+
+      <VariantBar
+        variants={fullDoc.variants}
+        activeId={activeVariant}
+        onSelect={goVariant}
+        onAdd={addNewVariant}
+        onDuplicate={duplicateCurrentVariant}
+        onRename={(id, name) => commit(renameVariant(docRef.current, id, name), `variant.${id}`)}
+        onDelete={removeVariant}
+      />
 
       <div className="editor-body">
         <QuestionList
@@ -507,7 +582,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
 
       {distributing && (
         <LaunchWork
-          doc={doc}
+          doc={fullDoc}
           path={path}
           onClose={() => setDistributing(false)}
           onLaunched={() => {

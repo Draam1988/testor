@@ -175,7 +175,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
               <span>{i.subject}</span>
               <span className="num">{i.gradeLevel}</span>
               <Level difficulty={i.difficulty} />
-              <span className="num">{i.questionCount}</span>
+              <span className="num">{i.questionCount}{i.variantCount > 1 && <span className="variant-chip" title="Вариантов теста">×{i.variantCount}</span>}</span>
               <span className={i.usage.count ? "lib-usage" : "lib-usage new"}>{usageText(i)}</span>
               <span className="lib-actions">
                 <button

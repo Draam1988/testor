@@ -51,7 +51,7 @@ export function AttemptDetail({
             <div className="panel-head">
               <div className="title-block">
                 <div className="kicker">
-                  {report.title} · {STATUS[report.status]}
+                  {report.title}{report.variant ? ` · ${report.variant}` : ""} · {STATUS[report.status]}
                 </div>
                 <h2 className="panel-title">{report.name}</h2>
               </div>

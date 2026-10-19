@@ -337,17 +337,20 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                   title="Открыть работу ученика"
                 >
                   <span className="muted num">{i + 1}</span>
-                  <span className="res-name">{row.name}</span>
+                  <span className="res-name">
+                    {row.name}
+                    {row.variant && <span className="variant-chip">{row.variant.replace("Вариант ", "В")}</span>}
+                  </span>
                   <span className={`italic small ${row.pendingReview || row.status === "closed" ? "warn-text" : row.status === "in_progress" ? "muted" : ""}`}>
                     {row.pendingReview ? "не проверено" : STATUS[row.status]}
                   </span>
-                  <span className="num">{row.score === null ? "—" : `${formatScore(row.score)} / ${formatScore(r.work.maxScore)}`}</span>
+                  <span className="num">{row.score === null ? "—" : `${formatScore(row.score)} / ${formatScore(row.variant ? row.perQuestionMax.reduce((a, b) => a + b, 0) : r.work.maxScore)}`}</span>
                   <span className="num">{row.percent === null ? "—" : Math.round(row.percent)}</span>
                   <span>{row.grade !== null && <span className={`grade g${row.grade}`}>{row.grade}</span>}</span>
                   <span className="res-qs marks">
                     {row.status !== "in_progress" &&
                       row.perQuestion.map((v, q) =>
-                        v >= r.questionPoints[q] ? (
+                        v >= (row.perQuestionMax[q] ?? r.questionPoints[q]) ? (
                           <span key={q} className="ok-text">
                             <Icon name="check" stroke={1.8} />
                           </span>

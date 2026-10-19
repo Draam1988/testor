@@ -8,7 +8,7 @@ use crate::answer_check::{parse_number, passage_gap_ids, text_answer_matches};
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
 use crate::lessons::{Lesson, Participant};
-use crate::test_file::{Question, TestDoc, Variant};
+use crate::test_file::{Question, TestDoc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -1372,7 +1372,7 @@ impl Journal {
 pub(crate) mod tests {
     use super::*;
     use crate::lessons::{JoinRequest, LessonMode};
-    use crate::test_file::AnswerOption;
+    use crate::test_file::{AnswerOption, Variant};
     use std::collections::BTreeMap;
 
     pub fn sample_doc() -> TestDoc {

@@ -9,6 +9,7 @@ const item = (title: string, over: Partial<LibraryItem> = {}): LibraryItem => ({
   gradeLevel: "",
   difficulty: "",
   questionCount: 5,
+  variantCount: 1,
   updatedAt: 0,
   usage: { count: 0, lastAt: null, lastClass: null },
   ...over,
