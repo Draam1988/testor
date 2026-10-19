@@ -18,6 +18,8 @@ interface EditorState {
   key: number;
   /** Ключ черновика ещё не сохранённого теста ("new:…"). */
   draftKey?: string;
+  /** Тест ещё нигде не сохранён (импорт из Excel) — закрытие спросит, сохранять ли. */
+  dirty?: boolean;
 }
 
 export function App() {
@@ -89,6 +91,7 @@ export function App() {
         initialDoc={editor.doc}
         initialPath={editor.path}
         initialDraftKey={editor.draftKey}
+        initialDirty={editor.dirty}
         onClose={() => setEditor(null)}
         onDistributed={() => {
           setEditor(null);
@@ -112,7 +115,7 @@ export function App() {
           <Home
             onNew={() => setEditor({ doc: newTest(), path: null, key: Date.now() })}
             onOpen={(doc, path) => setEditor({ doc, path, key: Date.now() })}
-            onOpenDraft={(doc, draftKey) => setEditor({ doc, path: null, key: Date.now(), draftKey })}
+            onOpenDraft={(doc, draftKey, dirty) => setEditor({ doc, path: null, key: Date.now(), draftKey, dirty })}
             onDistributed={() => setSection("lesson")}
           />
         )}

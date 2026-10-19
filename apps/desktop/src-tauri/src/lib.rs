@@ -13,6 +13,7 @@ mod room;
 mod server;
 mod test_file;
 mod works;
+mod xlsx_io;
 
 #[cfg(feature = "devserver")]
 pub mod devserver;
@@ -333,6 +334,18 @@ fn print_window(window: tauri::WebviewWindow) -> AppResult<()> {
     Ok(())
 }
 
+/// Тест целиком — в один файл Excel (все данные, картинки и варианты).
+#[tauri::command]
+fn xlsx_export(doc: test_file::TestDoc, path: String) -> AppResult<()> {
+    xlsx_io::export(&doc, &PathBuf::from(path))
+}
+
+/// Читает таблицу Excel в новый тест (в файл не сохраняется) и сообщает, что пришлось угадать.
+#[tauri::command]
+fn xlsx_import(path: String) -> AppResult<xlsx_io::Imported> {
+    xlsx_io::import(&PathBuf::from(path), now_ms())
+}
+
 /// Подсказки из журнала по вопросам теста, который уже проводился.
 #[tauri::command]
 fn question_history(
@@ -519,6 +532,8 @@ pub fn run() {
             drafts_new,
             review_queue,
             question_history,
+            xlsx_export,
+            xlsx_import,
             print_window,
             review_answer,
             attempt_detail,

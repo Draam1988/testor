@@ -167,6 +167,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       .filter((d) => d.key.startsWith("new:"))
       .map(({ key, title, savedAt }) => ({ key, title, savedAt })),
   question_history: () => [],
+  xlsx_export: () => undefined,
+  xlsx_import: () => ({ doc: { title: "Импорт", subject: "", author: "", gradeLevel: "", difficulty: "", createdAt: 0, updatedAt: 0, settings: {}, questions: [], variants: [], assets: {} }, warnings: [] }),
   review_queue: () => [
     { participantId: "p2", name: "Петрова Анна", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Приводим к общему знаменателю,\nпотом складываем числители.", review: null },
     { participantId: "p1", name: "Иванов Иван", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Складываем верх и низ.", review: { score: 1, comment: "Неверно", reviewedAt: 1 } },

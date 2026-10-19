@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { DraftInfo, LibraryItem, TestDoc } from "@testor/shared";
-import { draftLoad, draftRemove, draftsNew, libraryList, testDelete, testOpen, testsDir } from "../api";
+import { draftLoad, draftRemove, draftsNew, libraryList, testDelete, testOpen, testsDir, xlsxExport, xlsxImport } from "../api";
 import { useDialog } from "../components/Dialog";
 import { LaunchWork } from "../components/LaunchWork";
 import { PrintView } from "../print/PrintView";
@@ -13,7 +13,7 @@ interface Props {
   onNew: () => void;
   onOpen: (doc: TestDoc, path: string) => void;
   /** Открыть черновик ещё не сохранённого теста. */
-  onOpenDraft: (doc: TestDoc, draftKey: string) => void;
+  onOpenDraft: (doc: TestDoc, draftKey: string, dirty?: boolean) => void;
   /** Тест раздан — перейти к уроку. */
   onDistributed: () => void;
 }
@@ -88,6 +88,51 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
     loadDrafts();
   };
 
+  /** «Импорт из Excel»: таблица → новый тест в редакторе (сохранить нужно самому). */
+  const importExcel = async () => {
+    const path = await openDialog({
+      title: "Импорт теста из Excel",
+      defaultPath: await testsDir(),
+      filters: [{ name: "Таблица Excel", extensions: ["xlsx"] }],
+    });
+    if (typeof path !== "string") return;
+    try {
+      const { doc, warnings } = await xlsxImport(path);
+      if (warnings.length) {
+        const shown = warnings.slice(0, 8).map((w) => `• ${w}`);
+        const more = warnings.length > 8 ? `\n…и ещё ${warnings.length - 8}` : "";
+        const ok = await ask({
+          title: `Тест прочитан, замечаний: ${warnings.length}`,
+          text: <div style={{ whiteSpace: "pre-wrap" }}>{shown.join("\n") + more}</div>,
+          buttons: [
+            { id: "cancel", label: "Отмена" },
+            { id: "open", label: "Открыть в редакторе", kind: "primary" },
+          ],
+        });
+        if (ok !== "open") return;
+      }
+      onOpenDraft(doc, `new:${crypto.randomUUID()}`, true);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const exportExcel = async (i: LibraryItem) => {
+    try {
+      const doc = await testOpen(i.path);
+      const name = doc.title.trim().replace(/[\\/:*?"<>|]/g, "_") || "Тест";
+      const chosen = await saveDialog({
+        title: "Экспорт в Excel",
+        defaultPath: `${folder || (await testsDir())}/${name}.xlsx`,
+        filters: [{ name: "Таблица Excel", extensions: ["xlsx"] }],
+      });
+      if (!chosen) return;
+      await xlsxExport(doc, chosen.toLowerCase().endsWith(".xlsx") ? chosen : `${chosen}.xlsx`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const startDistribute = async (path: string) => {
     try {
       setDistribute({ doc: await testOpen(path), path });
@@ -105,6 +150,9 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
           <h1 className="page-title">Тесты</h1>
         </div>
         <div className="page-actions">
+          <button className="btn btn-secondary btn-tall" onClick={importExcel} title="Создать тест из таблицы Excel">
+            Импорт из Excel…
+          </button>
           <button className="btn btn-secondary btn-tall" onClick={pickFile}>
             Открыть файл…
           </button>
@@ -178,6 +226,16 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
               <span className="num">{i.questionCount}{i.variantCount > 1 && <span className="variant-chip" title="Вариантов теста">×{i.variantCount}</span>}</span>
               <span className={i.usage.count ? "lib-usage" : "lib-usage new"}>{usageText(i)}</span>
               <span className="lib-actions">
+                <button
+                  className="btn btn-ghost"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    exportExcel(i);
+                  }}
+                  title="Весь тест в один файл Excel"
+                >
+                  Excel
+                </button>
                 <button
                   className="btn btn-ghost danger"
                   onClick={(e) => {

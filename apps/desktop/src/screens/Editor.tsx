@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { Difficulty, Question, QuestionHistory, TestDoc } from "@testor/shared";
-import { draftLoad, draftRemove, draftSave, libraryList, questionHistory, testSave, testsDir } from "../api";
+import { draftLoad, draftRemove, draftSave, libraryList, questionHistory, testSave, testsDir, xlsxExport } from "../api";
 import { Icon } from "../components/Icon";
 import { count, POINTS, QUESTIONS } from "../text";
 import { optionsOf } from "../library";
@@ -39,12 +39,14 @@ interface Props {
   initialPath: string | null;
   /** Ключ черновика, если тест открыт из списка черновиков. */
   initialDraftKey?: string;
+  /** Открыт импортированный тест: считается несохранённым. */
+  initialDirty?: boolean;
   onClose: () => void;
   /** Тест раздан — редактор закрывается, открывается урок. */
   onDistributed: () => void;
 }
 
-export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDistributed }: Props) {
+export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty, onClose, onDistributed }: Props) {
   // Полный тест (со всеми вариантами) и выбранный вариант; редактор работает с `doc` — вопросами выбранного варианта.
   const [fullDoc, setDoc] = useState(initialDoc);
   const [variantId, setVariantId] = useState<string | null>(initialDoc.variants[0]?.id ?? null);
@@ -72,7 +74,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
   const [dialog, ask] = useDialog();
 
   // Номер правки: изменения, сделанные во время сохранения, не должны считаться сохранёнными.
-  const [rev, setRev] = useState(0);
+  const [rev, setRev] = useState(initialDirty ? 1 : 0);
   const [savedRev, setSavedRev] = useState(0);
   const dirty = rev !== savedRev;
 
@@ -413,6 +415,23 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
     setDistributing(true);
   };
 
+  /** Весь тест (все варианты и картинки) — в один файл Excel. */
+  const exportExcel = async () => {
+    const name = docRef.current.title.trim().replace(/[\\/:*?"<>|]/g, "_") || "Тест";
+    const chosen = await saveDialog({
+      title: "Экспорт в Excel",
+      defaultPath: `${await testsDir()}/${name}.xlsx`,
+      filters: [{ name: "Таблица Excel", extensions: ["xlsx"] }],
+    });
+    if (!chosen) return;
+    try {
+      await xlsxExport(docRef.current, chosen.toLowerCase().endsWith(".xlsx") ? chosen : `${chosen}.xlsx`);
+      setError(null);
+    } catch (e) {
+      setError(`Не удалось сохранить таблицу: ${e}`);
+    }
+  };
+
   const back = async () => {
     if (await confirmLeave()) onClose();
   };
@@ -451,6 +470,9 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, onClose, onDi
           </button>
           <button className="btn btn-icon" onClick={() => travel(true)} disabled={!history.current.canRedo} title="Повторить (Cmd/Ctrl+Shift+Z)">
             <Icon name="redo" />
+          </button>
+          <button className="btn btn-ghost ink" onClick={exportExcel} title="Весь тест в один файл Excel — для правки и передачи коллегам">
+            В Excel…
           </button>
           <button className="btn btn-ghost ink" onClick={() => setPrinting(true)} title="Печать теста и ключа ответов">
             Печать…

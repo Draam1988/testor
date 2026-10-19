@@ -29,6 +29,8 @@ export const qrSvg = (text: string) => invoke<string>("qr_svg", { text });
 // Тесты
 export const testOpen = (path: string) => invoke<TestDoc>("test_open", { path });
 export const testSave = (path: string, doc: TestDoc) => invoke<TestDoc>("test_save", { path, doc });
+export const xlsxExport = (doc: TestDoc, path: string) => invoke<void>("xlsx_export", { doc, path });
+export const xlsxImport = (path: string) => invoke<{ doc: TestDoc; warnings: string[] }>("xlsx_import", { path });
 export const questionHistory = (path: string, doc: TestDoc) => invoke<QuestionHistory[]>("question_history", { path, doc });
 
 // Черновики
