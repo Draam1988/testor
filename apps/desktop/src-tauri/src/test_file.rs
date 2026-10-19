@@ -34,9 +34,51 @@ pub struct TestDoc {
     #[serde(default = "empty_object")]
     pub settings: serde_json::Value,
     pub questions: Vec<Question>,
+    /// Варианты теста. Пусто — вариант один (все вопросы). Иначе у каждого свой набор заданий:
+    /// состав и порядок — `question_ids`, а `questions` — общий список всех вопросов.
+    #[serde(default)]
+    pub variants: Vec<Variant>,
     /// Картинки: id → данные. Сохраняются только те, на которые есть ссылки.
     #[serde(default)]
     pub assets: BTreeMap<String, Asset>,
+}
+
+/// Вариант теста: свой набор заданий.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Variant {
+    pub id: String,
+    pub name: String,
+    pub question_ids: Vec<String>,
+}
+
+impl TestDoc {
+    /// Вопросы варианта в его порядке; если вариантов нет — все вопросы.
+    pub fn variant_questions(&self, variant_id: Option<&str>) -> Vec<&Question> {
+        match (variant_id, self.variants.is_empty()) {
+            (_, true) => self.questions.iter().collect(),
+            (id, false) => {
+                let v = id.and_then(|id| self.variants.iter().find(|v| v.id == id)).unwrap_or(&self.variants[0]);
+                v.question_ids.iter().filter_map(|qid| self.questions.iter().find(|q| &q.id == qid)).collect()
+            }
+        }
+    }
+
+    /// Приводит варианты в порядок: лишние id убираются, вопрос без варианта попадает в первый,
+    /// вопрос не входит в два варианта сразу. Один вариант равносилен «без вариантов».
+    pub fn normalize_variants(&mut self) {
+        if self.variants.len() < 2 {
+            self.variants.clear();
+            return;
+        }
+        let known: HashSet<String> = self.questions.iter().map(|q| q.id.clone()).collect();
+        let mut seen: HashSet<String> = HashSet::new();
+        for v in &mut self.variants {
+            v.question_ids.retain(|id| known.contains(id) && seen.insert(id.clone()));
+        }
+        let orphans: Vec<String> = self.questions.iter().map(|q| q.id.clone()).filter(|id| !seen.contains(id)).collect();
+        self.variants[0].question_ids.extend(orphans);
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -121,6 +163,7 @@ fn collect_image_ids(v: &serde_json::Value, out: &mut HashSet<String>) {
 /// чтобы сбой посреди записи не испортил существующий файл.
 pub fn save(path: &Path, doc: &TestDoc, now: u64) -> AppResult<TestDoc> {
     let mut doc = doc.clone();
+    doc.normalize_variants();
     if doc.created_at == 0 {
         doc.created_at = now;
     }
@@ -166,6 +209,9 @@ fn write_db(path: &Path, doc: &TestDoc) -> AppResult<()> {
         meta.execute(params!["created_at", doc.created_at.to_string()])?;
         meta.execute(params!["updated_at", doc.updated_at.to_string()])?;
         meta.execute(params!["settings", doc.settings.to_string()])?;
+        if !doc.variants.is_empty() {
+            meta.execute(params!["variants", serde_json::to_string(&doc.variants)?])?;
+        }
 
         let mut q_stmt = tx.prepare(
             "INSERT INTO questions (id, pos, type, text, image_id, points, data)
@@ -280,7 +326,7 @@ pub fn load(path: &Path) -> AppResult<TestDoc> {
         })?
         .collect::<Result<_, _>>()?;
 
-    Ok(TestDoc {
+    let mut doc = TestDoc {
         title: get("title"),
         subject: get("subject"),
         author: get("author"),
@@ -290,8 +336,11 @@ pub fn load(path: &Path) -> AppResult<TestDoc> {
         updated_at: num("updated_at"),
         settings: serde_json::from_str(&get("settings")).unwrap_or_else(|_| empty_object()),
         questions,
+        variants: serde_json::from_str(&get("variants")).unwrap_or_default(),
         assets,
-    })
+    };
+    doc.normalize_variants();
+    Ok(doc)
 }
 
 /// Карточка теста для библиотеки — без вопросов и картинок, читается быстро.
@@ -302,7 +351,10 @@ pub struct TestMeta {
     pub subject: String,
     pub grade_level: String,
     pub difficulty: String,
+    /// Вопросов в одном (первом) варианте.
     pub question_count: u32,
+    /// Сколько вариантов у теста (1 — без вариантов).
+    pub variant_count: u32,
     pub updated_at: u64,
 }
 
@@ -319,8 +371,13 @@ pub fn read_meta(path: &Path) -> AppResult<TestMeta> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let get = |k: &str| meta.get(k).cloned().unwrap_or_default();
-    let question_count: u32 = conn.query_row("SELECT COUNT(*) FROM questions", [], |r| r.get(0))?;
+    let mut question_count: u32 = conn.query_row("SELECT COUNT(*) FROM questions", [], |r| r.get(0))?;
+    let variants: Vec<Variant> = serde_json::from_str(&get("variants")).unwrap_or_default();
+    if variants.len() >= 2 {
+        question_count = variants[0].question_ids.len() as u32;
+    }
     Ok(TestMeta {
+        variant_count: variants.len().max(1) as u32,
         title: get("title"),
         subject: get("subject"),
         grade_level: get("grade_level"),
@@ -380,6 +437,7 @@ mod tests {
                     ],
                 },
             ],
+            variants: vec![],
             assets,
         }
     }
@@ -412,6 +470,7 @@ mod tests {
                 grade_level: "5".into(),
                 difficulty: "medium".into(),
                 question_count: 2,
+                variant_count: 1,
                 updated_at: 5,
             }
         );
@@ -465,5 +524,28 @@ mod tests {
         doc.assets.insert("img2".into(), Asset { mime: "image/png".into(), data: "AAAA".into() });
         save(&path, &doc, 1).unwrap();
         assert!(load(&path).unwrap().assets.contains_key("img2"));
+    }
+
+    #[test]
+    fn variants_roundtrip_and_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.test");
+        let mut doc = sample();
+        let ids: Vec<String> = doc.questions.iter().map(|q| q.id.clone()).collect();
+        doc.variants = vec![
+            Variant { id: "a".into(), name: "Вариант 1".into(), question_ids: vec![ids[0].clone()] },
+            Variant { id: "b".into(), name: "Вариант 2".into(), question_ids: vec![ids[1].clone()] },
+        ];
+        save(&path, &doc, 1).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.variants, doc.variants);
+        assert_eq!(loaded.variant_questions(Some("b"))[0].id, ids[1]);
+        let meta = read_meta(&path).unwrap();
+        assert_eq!((meta.variant_count, meta.question_count), (2, 1));
+        // Файл без вариантов читается как раньше.
+        let plain = dir.path().join("p.test");
+        save(&plain, &sample(), 1).unwrap();
+        assert!(load(&plain).unwrap().variants.is_empty());
+        assert_eq!(read_meta(&plain).unwrap().variant_count, 1);
     }
 }

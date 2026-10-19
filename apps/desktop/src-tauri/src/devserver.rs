@@ -285,6 +285,7 @@ fn demo_test() -> TestDoc {
             cloze,
             essay,
         ],
+        variants: vec![],
         assets,
     }
 }

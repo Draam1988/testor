@@ -89,6 +89,8 @@ ALTER TABLE works ADD COLUMN join_code TEXT NOT NULL DEFAULT '';
 ALTER TABLE answers ADD COLUMN manual_score REAL;
 ALTER TABLE answers ADD COLUMN comment TEXT;
 ALTER TABLE answers ADD COLUMN reviewed_at INTEGER;
+", "
+ALTER TABLE attempts ADD COLUMN variant TEXT;
 "];
 
 pub struct Journal {

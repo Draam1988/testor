@@ -6,7 +6,7 @@ use crate::error::AppResult;
 use crate::journal::{sort_key, Journal};
 use crate::test_file::Question;
 use crate::works::{
-    gap_is_right, grade_question, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
+    gap_is_right, attempt_max, grade_question, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
     Review, ShortData, Work,
 };
 use serde::Serialize;
@@ -59,6 +59,8 @@ pub struct AttemptReport {
     pub status: AttemptStatus,
     pub score: f64,
     pub max_score: f64,
+    /// Название варианта теста; None — у теста один вариант.
+    pub variant: Option<String>,
     pub percent: f64,
     pub grade: u8,
     /// Есть развёрнутые ответы, которые учитель ещё не оценил.
@@ -145,14 +147,16 @@ pub fn attempt_report(
         .collect();
     let score: f64 = questions.iter().map(|q| q.earned).sum();
     let pending_review = questions.iter().any(|q| q.pending);
-    let pct = percent(score, work.max_score);
+    let max_score = attempt_max(&doc, attempt.variant.as_deref());
+    let pct = percent(score, max_score);
     Ok(AttemptReport {
         work_id: work.id.clone(),
         title: work.title.clone(),
         name: name.to_string(),
         status: attempt.status,
         score,
-        max_score: work.max_score,
+        max_score,
+        variant: attempt.variant.as_ref().and_then(|id| doc.variants.iter().find(|v| &v.id == id)).map(|v| v.name.clone()),
         percent: pct,
         grade: work.settings.grade_scale.grade(pct),
         pending_review,
@@ -274,7 +278,7 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
                 id: q.id.clone(),
                 text: q.text.clone(),
                 points: q.points,
-                attempts: attempts.len() as u32,
+                attempts: attempts.iter().filter(|a| a.question_order.contains(&q.id)).count() as u32,
                 answered: chosen_lists.len() as u32,
                 correct: if essay {
                     scores.iter().filter(|s| **s >= q.points).count() as u32

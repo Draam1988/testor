@@ -40,9 +40,8 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
                 .into_iter()
                 .map(|work| {
                     let progress = journal.work_progress(&work)?;
-                    let scores: Vec<f64> = progress.iter().filter_map(|p| p.score).collect();
-                    let avg = (!scores.is_empty())
-                        .then(|| scores.iter().map(|s| percent(*s, work.max_score)).sum::<f64>() / scores.len() as f64);
+                    let percents: Vec<f64> = progress.iter().filter_map(|p| p.score.map(|s| percent(s, p.max_score))).collect();
+                    let avg = (!percents.is_empty()).then(|| percents.iter().sum::<f64>() / percents.len() as f64);
                     Ok(WorkSummary {
                         participants: progress.len() as u32,
                         finished: progress.iter().filter(|p| p.status != AttemptStatus::InProgress).count() as u32,
@@ -69,8 +68,12 @@ pub struct ResultRow {
     pub grade: Option<u8>,
     /// Есть развёрнутые ответы, которые ещё не оценены.
     pub pending_review: bool,
-    /// Баллы за каждый вопрос в порядке исходного теста.
+    /// Вариант теста ученика; None — у теста один вариант.
+    pub variant: Option<String>,
+    /// Баллы за каждый вопрос в порядке варианта ученика.
     pub per_question: Vec<f64>,
+    /// Максимум за каждый вопрос варианта ученика (у вариантов баллы могут различаться).
+    pub per_question_max: Vec<f64>,
 }
 
 #[derive(Serialize, Debug)]
@@ -106,11 +109,13 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
             percent: finished.then_some(report.percent),
             grade: finished.then_some(report.grade),
             pending_review: finished && report.pending_review,
+            variant: report.variant.clone(),
             per_question: doc
-                .questions
+                .variant_questions(attempt.variant.as_deref())
                 .iter()
                 .map(|q| report.questions.iter().find(|r| r.id == q.id).map_or(0.0, |r| r.earned))
                 .collect(),
+            per_question_max: doc.variant_questions(attempt.variant.as_deref()).iter().map(|q| q.points).collect(),
         });
     }
     rows.sort_by_key(|r| sort_key(&r.name));
@@ -131,7 +136,12 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
     }
 
     Ok(WorkResults {
-        question_points: doc.questions.iter().map(|q| q.points).collect(),
+        // Заголовки столбцов — по самому длинному варианту.
+        question_points: crate::works::variant_ids(&doc)
+            .iter()
+            .map(|v| doc.variant_questions(v.as_deref()).iter().map(|q| q.points).collect::<Vec<f64>>())
+            .max_by_key(|p| p.len())
+            .unwrap_or_default(),
         work,
         lesson,
         rows,
@@ -337,13 +347,19 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
         format!("{started} · {class} · вопросов: {}, баллов: {}", r.work.question_count, num(r.work.max_score)),
         &sub,
     )?;
-    let headers = ["№", "Ученик", "Статус", "Баллы", "%", "Оценка"];
+    // Столбец «Вариант» — только если у теста несколько вариантов.
+    let with_variant = r.rows.iter().any(|x| x.variant.is_some());
+    let first_q: u16 = if with_variant { 7 } else { 6 };
+    let mut headers = vec!["№", "Ученик", "Статус", "Баллы", "%", "Оценка"];
+    if with_variant {
+        headers.push("Вариант");
+    }
     for (c, h) in headers.iter().enumerate() {
         let f = if c == 1 || c == 2 { &head } else { &head_c };
         ws.write_string_with_format(3, c as u16, *h, f)?;
     }
     for q in 0..qn {
-        ws.write_string_with_format(3, 6 + q, format!("В{}", q + 1), &head_c)?;
+        ws.write_string_with_format(3, first_q + q, format!("В{}", q + 1), &head_c)?;
     }
 
     let mut row = 4u32;
@@ -367,9 +383,12 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
         if let Some(g) = x.grade {
             ws.write_number_with_format(row, 5, f64::from(g), &center)?;
         }
+        if let Some(v) = &x.variant {
+            ws.write_string_with_format(row, 6, v, &center)?;
+        }
         if x.status != AttemptStatus::InProgress {
             for (q, v) in x.per_question.iter().enumerate() {
-                ws.write_number_with_format(row, 6 + q as u16, *v, &dec)?;
+                ws.write_number_with_format(row, first_q + q as u16, *v, &dec)?;
             }
         }
         row += 1;
@@ -387,7 +406,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     ws.set_column_width(4, 7)?;
     ws.set_column_width(5, 8)?;
     for q in 0..qn {
-        ws.set_column_width(6 + q, 5)?;
+        ws.set_column_width(first_q + q, 5)?;
     }
     ws.set_freeze_panes(4, 2)?;
     if row > 4 {

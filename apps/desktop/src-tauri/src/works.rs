@@ -8,7 +8,7 @@ use crate::answer_check::{parse_number, passage_gap_ids, text_answer_matches};
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
 use crate::lessons::{Lesson, Participant};
-use crate::test_file::{Question, TestDoc};
+use crate::test_file::{Question, TestDoc, Variant};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -59,6 +59,19 @@ impl GradeScale {
     }
 }
 
+/// Как раздавать варианты теста ученикам.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VariantMode {
+    /// Все получают первый вариант.
+    #[default]
+    Off,
+    /// По кругу в порядке входа: 1, 2, 3, 1, 2… — соседи почти всегда получают разное.
+    Circle,
+    /// Случайный вариант.
+    Random,
+}
+
 /// Параметры запуска работы.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -75,6 +88,8 @@ pub struct WorkSettings {
     pub lock_answers: bool,
     /// Ученик может сохранить разбор картинкой (если результат ему показан).
     pub allow_download: bool,
+    /// Раздача вариантов теста (если у теста их несколько).
+    pub variant_mode: VariantMode,
 }
 
 impl Default for WorkSettings {
@@ -88,6 +103,7 @@ impl Default for WorkSettings {
             grade_scale: GradeScale::default(),
             lock_answers: false,
             allow_download: true,
+            variant_mode: VariantMode::Off,
         }
     }
 }
@@ -194,6 +210,8 @@ pub struct Attempt {
     pub question_order: Vec<String>,
     /// Порядок вариантов по вопросам.
     pub option_order: HashMap<String, Vec<String>>,
+    /// Вариант теста, который достался ученику (None — у теста один вариант).
+    pub variant: Option<String>,
 }
 
 /// Прогресс ученика по работе — для пульта учителя.
@@ -208,6 +226,10 @@ pub struct AttemptProgress {
     pub grade: Option<u8>,
     /// Есть развёрнутые ответы, которые учитель ещё не оценил.
     pub pending_review: bool,
+    /// Максимальный балл варианта этого ученика.
+    pub max_score: f64,
+    /// Название варианта теста; None — у теста один вариант.
+    pub variant: Option<String>,
 }
 
 const WORK_COLUMNS: &str = "id, lesson_id, title, settings, question_count, max_score, started_at, deadline_at, \
@@ -232,7 +254,7 @@ fn work_from_row(r: &Row) -> rusqlite::Result<Work> {
 }
 
 const ATTEMPT_COLUMNS: &str =
-    "id, work_id, participant_id, status, started_at, submitted_at, score, question_order, option_order";
+    "id, work_id, participant_id, status, started_at, submitted_at, score, question_order, option_order, variant";
 
 fn attempt_from_row(r: &Row) -> rusqlite::Result<Attempt> {
     let q: String = r.get(7)?;
@@ -247,6 +269,7 @@ fn attempt_from_row(r: &Row) -> rusqlite::Result<Attempt> {
         score: r.get(6)?,
         question_order: serde_json::from_str(&q).unwrap_or_default(),
         option_order: serde_json::from_str(&o).unwrap_or_default(),
+        variant: r.get(9)?,
     })
 }
 
@@ -255,13 +278,45 @@ pub fn validate_test(doc: &TestDoc) -> AppResult<()> {
     if doc.questions.is_empty() {
         return Err(AppError::new("В тесте нет вопросов"));
     }
-    for (i, q) in doc.questions.iter().enumerate() {
-        let problem = question_problem(q);
-        if let Some(p) = problem {
-            return Err(AppError::new(format!("Вопрос {}: {p}. Исправьте тест в конструкторе.", i + 1)));
+    if doc.variants.is_empty() {
+        for (i, q) in doc.questions.iter().enumerate() {
+            if let Some(p) = question_problem(q) {
+                return Err(AppError::new(format!("Вопрос {}: {p}. Исправьте тест в конструкторе.", i + 1)));
+            }
+        }
+        return Ok(());
+    }
+    for v in &doc.variants {
+        let questions = doc.variant_questions(Some(&v.id));
+        if questions.is_empty() {
+            return Err(AppError::new(format!("В варианте «{}» нет вопросов. Исправьте тест в конструкторе.", v.name)));
+        }
+        for (i, q) in questions.iter().enumerate() {
+            if let Some(p) = question_problem(q) {
+                return Err(AppError::new(format!("{}, вопрос {}: {p}. Исправьте тест в конструкторе.", v.name, i + 1)));
+            }
         }
     }
     Ok(())
+}
+
+/// Сумма баллов вариантов: наибольшая — «максимум» работы для пульта и журнала.
+pub fn variants_max_score(doc: &TestDoc) -> f64 {
+    variant_ids(doc).iter().map(|v| attempt_max(doc, v.as_deref())).fold(0.0, f64::max)
+}
+
+/// Id вариантов теста; у теста без вариантов — один `None`.
+pub fn variant_ids(doc: &TestDoc) -> Vec<Option<String>> {
+    if doc.variants.is_empty() {
+        vec![None]
+    } else {
+        doc.variants.iter().map(|v| Some(v.id.clone())).collect()
+    }
+}
+
+/// Максимальный балл варианта.
+pub fn attempt_max(doc: &TestDoc, variant: Option<&str>) -> f64 {
+    doc.variant_questions(variant).iter().map(|q| q.points).sum()
 }
 
 /// Типы вопросов, которые знает эта версия программы.
@@ -771,7 +826,7 @@ impl Journal {
 
         let id = new_id();
         let title = if doc.title.trim().is_empty() { "Без названия".to_string() } else { doc.title.trim().to_string() };
-        let max_score: f64 = doc.questions.iter().map(|q| q.points).sum();
+        let max_score = variants_max_score(doc);
         let deadline = settings.timer_minutes.map(|m| now + u64::from(m) * 60_000);
         // Код считается до записи: внутри execute соединение уже занято.
         let join_code = self.fresh_code(lesson_id)?;
@@ -786,7 +841,7 @@ impl Journal {
                 source_path,
                 serde_json::to_string(doc)?,
                 serde_json::to_string(settings)?,
-                doc.questions.len() as i64,
+                variant_ids(doc).iter().map(|v| doc.variant_questions(v.as_deref()).len()).max().unwrap_or(0) as i64,
                 max_score,
                 now as i64,
                 deadline.map(|d| d as i64),
@@ -1008,12 +1063,24 @@ impl Journal {
             return Err(AppError::new("Работа уже завершена"));
         }
         let doc = self.work_doc(&work.id)?;
-        let mut question_order: Vec<String> = doc.questions.iter().map(|q| q.id.clone()).collect();
+        // Вариант теста: по кругу в порядке входа или случайно.
+        let variants = variant_ids(&doc);
+        let variant: Option<String> = if variants.len() < 2 {
+            variants.into_iter().next().flatten()
+        } else {
+            let index = match work.settings.variant_mode {
+                VariantMode::Off => 0,
+                VariantMode::Circle => self.attempts(&work.id)?.len() % variants.len(),
+                VariantMode::Random => fastrand::usize(..variants.len()),
+            };
+            variants[index].clone()
+        };
+        let questions = doc.variant_questions(variant.as_deref());
+        let mut question_order: Vec<String> = questions.iter().map(|q| q.id.clone()).collect();
         if work.settings.shuffle_questions {
             fastrand::shuffle(&mut question_order);
         }
-        let option_order: HashMap<String, Vec<String>> = doc
-            .questions
+        let option_order: HashMap<String, Vec<String>> = questions
             .iter()
             .flat_map(|q| {
                 let mut entries = vec![(q.id.clone(), shown_order(q, work.settings.shuffle_options))];
@@ -1030,15 +1097,16 @@ impl Journal {
             .collect();
 
         self.conn().execute(
-            "INSERT OR IGNORE INTO attempts (id, work_id, participant_id, status, started_at, question_order, option_order)
-             VALUES (?1, ?2, ?3, 'in_progress', ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO attempts (id, work_id, participant_id, status, started_at, question_order, option_order, variant)
+             VALUES (?1, ?2, ?3, 'in_progress', ?4, ?5, ?6, ?7)",
             params![
                 new_id(),
                 work.id,
                 participant_id,
                 now as i64,
                 serde_json::to_string(&question_order)?,
-                serde_json::to_string(&option_order)?
+                serde_json::to_string(&option_order)?,
+                variant
             ],
         )?;
         // INSERT OR IGNORE: при одновременном открытии с двух вкладок выживет одна попытка.
@@ -1079,6 +1147,7 @@ impl Journal {
             .questions
             .iter()
             .find(|q| q.id == question_id)
+            .filter(|q| attempt.question_order.contains(&q.id)) // вопрос другого варианта — чужой
             .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
         check_answer(q, answer)?;
         if work.settings.lock_answers {
@@ -1135,38 +1204,46 @@ impl Journal {
 
     /// Прогресс всех учеников по работе.
     pub fn work_progress(&self, work: &Work) -> AppResult<Vec<AttemptProgress>> {
-        let essays = essay_ids(&*self.work_doc(&work.id)?);
+        let doc = self.work_doc(&work.id)?;
+        let essays = essay_ids(&doc);
         let mut list = {
             let conn = self.conn();
             let mut stmt = conn.prepare(
                 "SELECT a.participant_id, a.status, a.score,
-                        (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id), a.id
+                        (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id), a.id, a.variant
                  FROM attempts a WHERE a.work_id = ?1",
             )?;
             let rows = stmt
                 .query_map(params![work.id], |r| {
-                    let score: Option<f64> = r.get(2)?;
+                    let variant: Option<String> = r.get(5)?;
                     Ok((
                         AttemptProgress {
                             participant_id: r.get(0)?,
                             status: AttemptStatus::parse(&r.get::<_, String>(1)?),
-                            grade: score.map(|s| work.settings.grade_scale.grade(percent(s, work.max_score))),
-                            score,
+                            grade: None,
+                            score: r.get(2)?,
                             answered: r.get(3)?,
                             pending_review: false,
+                            max_score: 0.0,
+                            variant: None,
                         },
                         r.get::<_, String>(4)?,
+                        variant,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
-        if !essays.is_empty() {
-            for (p, attempt_id) in &mut list {
+        for (p, attempt_id, variant) in &mut list {
+            // Максимум и оценка — по варианту самого ученика.
+            p.max_score = attempt_max(&doc, variant.as_deref());
+            p.grade = p.score.map(|s| work.settings.grade_scale.grade(percent(s, p.max_score)));
+            p.variant = variant.as_ref().and_then(|id| doc.variants.iter().find(|v| &v.id == id)).map(|v| v.name.clone());
+            if !essays.is_empty() {
                 p.pending_review = self.has_pending(attempt_id, &essays)?;
             }
         }
-        Ok(list.into_iter().map(|(p, _)| p).collect())
+        Ok(list.into_iter().map(|(p, _, _)| p).collect())
     }
 
     /// Есть ли у попытки непроверенные развёрнутые ответы (пустой ответ проверки не требует).
@@ -1329,6 +1406,7 @@ pub(crate) mod tests {
                     options: vec![opt("d", true), opt("e", false), opt("f", true)],
                 },
             ],
+            variants: vec![],
             assets: BTreeMap::new(),
         }
     }
@@ -1898,5 +1976,96 @@ pub(crate) mod tests {
         let b = j.attempt(&w.id, &petr.id).unwrap().unwrap();
         assert!(!j.pending_review(&w, &b.id).unwrap());
         assert!(j.review_answer(&w, &b, "e", Some(1.0), None, 14_000).unwrap_err().to_string().contains("не ответил"));
+    }
+
+    /// Тест с двумя вариантами: В1 — q1 (1 балл), q2 (2 балла); В2 — q3 (1 балл), q4 (1 балл).
+    fn variants_doc() -> TestDoc {
+        let mut doc = sample_doc_all_types();
+        doc.variants = vec![
+            Variant { id: "v1".into(), name: "Вариант 1".into(), question_ids: vec!["q1".into(), "q2".into()] },
+            Variant { id: "v2".into(), name: "Вариант 2".into(), question_ids: vec!["q3".into(), "q4".into()] },
+        ];
+        doc
+    }
+
+    #[test]
+    fn variants_are_normalized_and_validated() {
+        let mut doc = variants_doc();
+        doc.variants[0].question_ids.push("нет-такого".into());
+        doc.variants[1].question_ids.push("q1".into()); // уже в первом
+        doc.normalize_variants();
+        assert_eq!(doc.variants[0].question_ids, vec!["q1", "q2"]);
+        assert_eq!(doc.variants[1].question_ids, vec!["q3", "q4"]);
+        // Вопрос без варианта попадает в первый.
+        doc.questions.push(Question { id: "q9".into(), ..doc.questions[0].clone() });
+        doc.normalize_variants();
+        assert_eq!(doc.variants[0].question_ids.last().unwrap(), "q9");
+        // Один вариант равносилен «без вариантов».
+        doc.variants.truncate(1);
+        doc.normalize_variants();
+        assert!(doc.variants.is_empty());
+
+        // Пустой вариант и ошибка в вопросе называют вариант.
+        let mut empty = variants_doc();
+        empty.variants[1].question_ids.clear();
+        assert!(validate_test(&empty).unwrap_err().to_string().contains("Вариант 2"));
+        let mut broken = variants_doc();
+        broken.questions[3].options.pop();
+        let err = validate_test(&broken).unwrap_err().to_string();
+        assert!(err.contains("Вариант 2, вопрос 2"), "{err}");
+    }
+
+    #[test]
+    fn variants_circle_random_and_max_scores() {
+        let doc = variants_doc();
+        assert_eq!(variants_max_score(&doc), 3.0);
+        assert_eq!(attempt_max(&doc, Some("v2")), 2.0);
+
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let mk = |name: &str| {
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) }, 1_000)
+                .unwrap()
+                .participant
+        };
+        let people: Vec<_> = ["Аров А", "Бров Б", "Вров В", "Гров Г"].iter().map(|n| mk(n)).collect();
+        let settings = WorkSettings { variant_mode: VariantMode::Circle, ..Default::default() };
+        let w = j.start_work(&l.id, &doc, None, &settings, None, 10_000).unwrap();
+        assert_eq!((w.max_score, w.question_count), (3.0, 2));
+
+        let attempts: Vec<_> = people.iter().map(|p| j.open_attempt(&w, &p.id, 11_000).unwrap()).collect();
+        let got: Vec<_> = attempts.iter().map(|a| a.variant.clone().unwrap()).collect();
+        assert_eq!(got, vec!["v1", "v2", "v1", "v2"], "по кругу");
+        assert_eq!(attempts[0].question_order, vec!["q1", "q2"]);
+        assert_eq!(attempts[1].question_order, vec!["q3", "q4"]);
+        // Повторное открытие — тот же вариант.
+        assert_eq!(j.open_attempt(&w, &people[1].id, 12_000).unwrap().variant.as_deref(), Some("v2"));
+        // Вопрос чужого варианта принять нельзя.
+        assert!(j.save_answer(&w, &attempts[1], "q1", &pick(&["a"]), 12_000).is_err());
+        // Вопрос чужого варианта принять нельзя: его нет в порядке ученика — ответ на него не засчитается.
+        let a2 = &attempts[1];
+        j.save_answer(&w, a2, "q3", &Answer::Text("1/2".into()), 12_000).unwrap();
+        j.save_answer(&w, a2, "q4", &pick(&["t"]), 12_000).unwrap();
+        assert_eq!(j.submit_attempt(&w, a2, 13_000).unwrap(), 2.0);
+        // Максимум и оценка — по варианту ученика: 2 из 2 баллов — пятёрка.
+        let progress = j.work_progress(&w).unwrap();
+        let p = progress.iter().find(|p| p.participant_id == people[1].id).unwrap();
+        assert_eq!((p.max_score, p.grade, p.variant.as_deref()), (2.0, Some(5), Some("Вариант 2")));
+        let a1 = j.attempt(&w.id, &people[0].id).unwrap().unwrap();
+        let p1 = progress.iter().find(|p| p.participant_id == people[0].id).unwrap();
+        assert_eq!((p1.max_score, a1.variant.as_deref()), (3.0, Some("v1")));
+
+        // Без режима «разные варианты» все получают первый.
+        let (j2, w2, pid2) = {
+            let j = Journal::in_memory().unwrap();
+            let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+            let p = j
+                .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
+                .unwrap()
+                .participant;
+            let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+            (j, w, p.id)
+        };
+        assert_eq!(j2.open_attempt(&w2, &pid2, 11_000).unwrap().variant.as_deref(), Some("v1"));
     }
 }

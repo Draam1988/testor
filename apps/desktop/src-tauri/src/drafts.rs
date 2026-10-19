@@ -93,6 +93,7 @@ mod tests {
             updated_at: 0,
             settings: serde_json::json!({}),
             questions: vec![],
+            variants: vec![],
             assets: BTreeMap::new(),
         }
     }
