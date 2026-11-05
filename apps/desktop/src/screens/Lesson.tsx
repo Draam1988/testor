@@ -1,3 +1,4 @@
+import { ActivityIndicator } from "../components/ActivityIndicator";
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { formatScore, type LessonMode, type LessonView, type Presence, type RosterEntry, type SchoolClass, type Work } from "@testor/shared";
@@ -280,6 +281,7 @@ function ActiveLesson({
                 <span className="roster-name">
                   {e.name}
                   {works.length > 1 && work && <span className="roster-work"> · {work.title}</span>}
+                  <ActivityIndicator activity={e.progress?.activity} offline={e.presence === "offline"} />
                 </span>
                 <span className="roster-status">
                   {work && e.progress ? <Progress work={work} entry={e} /> : PRESENCE_LABEL[e.presence]}

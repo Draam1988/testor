@@ -14,6 +14,7 @@ import { QuestionEditor } from "../components/QuestionEditor";
 import { QuestionList } from "../components/QuestionList";
 import { QuickInput } from "../components/QuickInput";
 import { LaunchWork } from "../components/LaunchWork";
+import { DraftSaver } from "../draftSaver";
 import { History, singleStringChange } from "../history";
 import {
   addVariant,
@@ -166,7 +167,9 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
   // ── Черновик: автосохранение правок на случай сбоя ──────────────────────
   /** Ключ черновика: путь файла, пока тест не сохранён — "new:…". */
   const draftKey = useRef(initialPath ?? initialDraftKey ?? `new:${uid()}`);
-  const lastDraftRev = useRef(0);
+  const draftSaver = useRef(new DraftSaver());
+  const savingRef = useRef(false);
+  const [draftError, setDraftError] = useState(false);
 
   const index = Math.max(0, doc.questions.findIndex((q) => q.id === selectedId));
   const question = doc.questions[index];
@@ -263,9 +266,12 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         if (!chosen) return false;
         target = chosen.toLowerCase().endsWith(".test") ? chosen : `${chosen}.test`;
       }
+      if (savingRef.current) return false;
+      savingRef.current = true;
       setSaving(true);
       const startedRev = revRef.current;
       try {
+        await draftSaver.current.wait();
         const saved = await testSave(target, docRef.current);
         // Метаданные файла меняются без шага истории.
         const stamped = { ...docRef.current, createdAt: saved.createdAt, updatedAt: saved.updatedAt };
@@ -276,8 +282,10 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         // Файл сохранён — черновик больше не нужен (и черновик нового теста тоже).
         const oldKey = draftKey.current;
         draftKey.current = target;
-        draftRemove(oldKey).catch(() => {});
-        draftRemove(target).catch(() => {});
+        await draftRemove(oldKey).catch(() => {});
+        if (target !== oldKey) await draftRemove(target).catch(() => {});
+        draftSaver.current.reset();
+        setDraftError(false);
         setSavedRev(startedRev);
         setError(null);
         loadHints(target);
@@ -286,6 +294,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         setError(`Не удалось сохранить: ${e}`);
         return false;
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     },
@@ -306,7 +315,11 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
     });
     if (choice === "save") return save();
     // Учитель сам отказался от правок — черновик тоже не нужен.
-    if (choice === "discard") draftRemove(draftKey.current).catch(() => {});
+    if (choice === "discard") {
+      savingRef.current = true;
+      await draftSaver.current.wait();
+      await draftRemove(draftKey.current).catch(() => {});
+    }
     return choice === "discard";
   }, [ask, save]);
 
@@ -333,13 +346,16 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
   }, [save]);
 
   useEffect(() => {
+    let alive = true;
     const timer = setInterval(() => {
-      if (revRef.current === savedRevRef.current || revRef.current === lastDraftRev.current) return;
-      lastDraftRev.current = revRef.current;
+      if (savingRef.current || revRef.current === savedRevRef.current) return;
       const d = docRef.current;
-      draftSave({ key: draftKey.current, title: d.title, savedAt: Date.now(), doc: d }).catch(() => {});
+      const draft = { key: draftKey.current, title: d.title, savedAt: Date.now(), doc: d };
+      draftSaver.current.save(revRef.current, () => draftSave(draft))
+        .then(() => { if (alive) setDraftError(false); })
+        .catch(() => { if (alive) setDraftError(true); });
     }, 5000);
-    return () => clearInterval(timer);
+    return () => { alive = false; clearInterval(timer); };
   }, []);
 
   // При открытии файла: есть свежий черновик — предложить восстановить.
@@ -559,6 +575,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         </datalist>
       </div>
 
+      {draftError && <div className="alert" role="alert">Черновик не удалось сохранить. Повторю автоматически; можно сохранить тест вручную.</div>}
       {error && (
         <div className="alert editor-alert" onClick={() => setError(null)}>
           {error}

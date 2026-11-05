@@ -465,7 +465,11 @@ export interface ReviewItem {
   review: Review | null;
 }
 
+/** Observed page visibility, independent of network connection. */
+export interface ActivitySummary { count: number; hiddenMs: number; hidden: boolean }
+
 export interface AttemptProgress {
+  activity?: ActivitySummary;
   participantId: string;
   status: AttemptStatus;
   answered: number;
@@ -525,6 +529,7 @@ export interface WorkPayload {
 
 /** Разбор попытки: для ученика (GET /api/work/result) и учителя (команда `attempt_detail`). */
 export interface AttemptReport {
+  activity?: ActivitySummary;
   workId: string;
   title: string;
   name: string;
@@ -609,6 +614,7 @@ export interface LessonSummary {
 }
 
 export interface ResultRow {
+  activity?: ActivitySummary;
   participantId: string;
   name: string;
   status: AttemptStatus;

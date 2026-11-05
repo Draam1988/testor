@@ -1,0 +1,205 @@
+"""Regression smoke against the disposable Rust devserver (never production).
+
+Start: pnpm build:student && cargo run --manifest-path apps/desktop/src-tauri/Cargo.toml --features devserver --bin devserver
+Run: uv run --with playwright python tests/browser_regressions.py
+Requires locally installed Chrome. Visibility changes below are synthetic browser events;
+physical phone background/screen-lock delivery needs a separate device check.
+"""
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from playwright.sync_api import sync_playwright, expect
+
+BASE = "http://localhost:8765"
+
+
+def api(path, data=None, token=None, code=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["x-testor-token"] = token
+    if code:
+        headers["x-testor-code"] = code
+    request = urllib.request.Request(BASE + path, headers=headers,
+        data=json.dumps(data).encode() if data is not None else None)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            raw = response.read().decode()
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return raw
+    except urllib.error.HTTPError as error:
+        return {"http": error.code, "error": error.read().decode()}
+
+
+def join(name):
+    state = api("/api/state")
+    return api("/api/join", {"lessonId": state["lesson"]["id"], "name": name})["token"]
+
+
+def activity(name):
+    entry = next(e for e in api("/dev/view")["entries"] if e["name"] == name)
+    return entry["progress"]["activity"]
+
+
+def eventually(page, check):
+    for _ in range(50):
+        if check():
+            return
+        page.wait_for_timeout(100)
+    assert check(), "condition did not become true"
+
+
+def visibility(page, hidden):
+    page.evaluate("""hidden => {
+        Object.defineProperty(document, 'visibilityState', {configurable:true, value:hidden?'hidden':'visible'});
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""", hidden)
+
+
+api("/dev/end")
+api("/dev/start?mode=open")
+api("/dev/work")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    name = "Проверка Событий"
+    token = join(name)
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ')')
+    page.goto(BASE)
+    expect(page.locator(".activity-notice")).to_be_visible()
+    eventually(page, lambda: activity(name) is not None)
+    page.wait_for_timeout(200)
+    visibility(page, True)
+    eventually(page, lambda: activity(name)["hidden"])
+    page.wait_for_timeout(200)
+    visibility(page, False)
+    eventually(page, lambda: not activity(name)["hidden"] and activity(name)["hiddenMs"] > 0)
+    assert activity(name)["count"] == 1
+    page.route("**/api/work/activity", lambda route: route.abort())
+    visibility(page, True)
+    page.wait_for_timeout(200)
+    assert activity(name)["count"] == 1
+    page.unroute("**/api/work/activity")
+    page.reload()
+    eventually(page, lambda: activity(name)["count"] == 2)
+    print("PASS visibility push, offline persistence and replay")
+
+    work = api("/api/work/open", {}, token)
+    essay = next(q for q in work["questions"] if q["type"] == "essay")
+    assert essay["data"]["maxLength"] == 1000
+    page.get_by_role("button", name="Вопрос 10", exact=True).click()
+    page.locator("textarea").fill("😀" * 1001)
+    assert len(page.locator("textarea").input_value()) == 1000
+    eventually(page, lambda: len(api("/api/work/open", {}, token)["answers"].get("q10", "")) == 1000)
+    assert api("/api/work/answer", {"questionId": "q10", "answer": "я" * 1001}, token)["http"] == 409
+    page.route("**/api/work/answer", lambda route: route.fulfill(status=409, json={"error": "Ответ слишком длинный"}))
+    page.locator("textarea").fill("Новый ответ")
+    expect(page.get_by_text("Ответ не принят: Ответ слишком длинный")).to_be_visible(timeout=5000)
+    assert "Нет связи" not in page.locator(".sync").inner_text()
+    page.unroute("**/api/work/answer")
+    page.locator("textarea").fill("Исправленный ответ")
+    eventually(page, lambda: api("/api/work/open", {}, token)["answers"].get("q10") == "Исправленный ответ")
+    print("PASS essay Unicode limit and validation feedback")
+
+    page.route("**/api/work/answer", lambda route: route.abort())
+    page.get_by_role("button", name="Вопрос 1", exact=True).click()
+    page.get_by_role("radio").first.click()
+    page.wait_for_timeout(100)
+    api("/dev/kick?name=" + urllib.parse.quote(name))
+    second = join("Проверка Другой Ученик")
+    page.unroute("**/api/work/answer")
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(second) + ')')
+    page.reload()
+    expect(page.locator(".activity-notice")).to_be_visible()
+    page.wait_for_timeout(300)
+    assert api("/api/work/open", {}, second)["answers"] == {}
+    assert not errors, errors
+    print("PASS queued answers isolated after identity reset")
+    context.close()
+
+    api("/dev/end")
+    api("/dev/start?mode=open")
+    api("/dev/work?lock=1")
+    token = join("Проверка Подтверждения")
+    context = browser.new_context()
+    page = context.new_page()
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ')')
+    page.goto(BASE)
+    expect(page.get_by_role("radio").first).to_be_visible()
+    attempts = [0]
+
+    def lose_ack(route):
+        attempts[0] += 1
+        if attempts[0] == 1:
+            assert route.fetch().status == 200
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route("**/api/work/answer", lose_ack)
+    page.get_by_role("radio").first.click()
+    page.get_by_role("button", name="Ответить", exact=True).click()
+    eventually(page, lambda: attempts[0] >= 2)
+    expect(page.locator(".sync")).not_to_contain_text("Нет связи")
+    page.get_by_role("button", name="Сдать работу", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    expect(page.locator(".grade")).to_be_visible()
+    print("PASS lost acknowledgement of locked answer and submit")
+
+    report = api("/api/work/result", token=token)
+    calls = [0]
+
+    def revised_result(route):
+        calls[0] += 1
+        route.fulfill(json={**report, "score": 13, "percent": 100, "grade": 5})
+
+    page.route("**/api/work/result", revised_result)
+    api("/dev/release")
+    expect(page.locator(".grade")).to_have_text("5")
+    assert calls[0] > 0
+    print("PASS result refresh after teacher event without page reload")
+    context.close()
+
+    api("/dev/end")
+    api("/dev/start?mode=open")
+    api("/dev/work")
+    token = join("Проверка Завершения")
+    context = browser.new_context()
+    page = context.new_page()
+    # Set the token once, so reload cannot accidentally restore an invalidated identity.
+    page.goto(BASE)
+    page.evaluate("t => localStorage.setItem('testor.token', t)", token)
+    page.reload()
+    expect(page.locator(".activity-notice")).to_be_visible()
+    page.wait_for_timeout(300)
+    page.route("**/api/work/activity", lambda route: route.abort())
+    visibility(page, True)
+    page.wait_for_timeout(150)
+    api("/dev/end")
+    expect(page.get_by_text("Урок завершён", exact=True)).to_be_visible()
+    page.wait_for_function("localStorage.getItem('testor.token') === null")
+    page.unroute("**/api/work/activity")
+    page.reload()
+    eventually(page, lambda: page.evaluate("""Object.entries(localStorage)
+        .filter(([k]) => k.startsWith('testor.visibility.'))
+        .every(([, value]) => JSON.parse(value).events.length === 0)"""))
+    print("PASS late activity replay after lesson end and token removal")
+    context.close()
+    browser.close()
+
+api("/dev/end")
+api("/dev/start?mode=named&code=1")
+api("/dev/work?for=")
+code = api("/dev/view")["works"][0]["joinCode"]
+state = api("/api/state", code=code)
+for student in state["roster"][:2]:
+    result = api("/api/join", {"lessonId": state["lesson"]["id"], "studentId": student["studentId"], "code": code})
+    assert "token" in result, result
+assert len(api("/api/state", code=code)["roster"]) == len(state["roster"])
+api("/dev/end")
+print("PASS free work QR stays available to multiple pupils")

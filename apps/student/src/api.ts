@@ -10,20 +10,31 @@ import {
   type WorkPayload,
 } from "@testor/shared";
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, public status = 0) { super(message); }
+  get retryable() { return this.status === 0 || this.status >= 500 || this.status === 429; }
+}
 
 async function request<T>(path: string, init: RequestInit = {}, token?: string | null, code?: string | null): Promise<T> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token) headers[TOKEN_HEADER] = token;
   if (code) headers[CODE_HEADER] = code;
   let res: Response;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (init.signal?.aborted) abort();
+  init.signal?.addEventListener("abort", abort, { once: true });
+  const timeout = setTimeout(abort, 15_000);
   try {
-    res = await fetch(path, { ...init, headers, cache: "no-store" });
+    res = await fetch(path, { ...init, signal: controller.signal, headers, cache: "no-store" });
   } catch {
     throw new ApiError("Нет связи с компьютером учителя");
+  } finally {
+    clearTimeout(timeout);
+    init.signal?.removeEventListener("abort", abort);
   }
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(body?.error ?? `Ошибка ${res.status}`);
+  if (!res.ok) throw new ApiError(body?.error ?? `Ошибка ${res.status}`, res.status);
   return body as T;
 }
 
@@ -34,9 +45,9 @@ export const leave = (token: string) => request<null>("/api/leave", { method: "P
 export const ping = () => request<unknown>("/api/ping");
 
 // Работа
-export const workOpen = (token: string) => request<WorkPayload>("/api/work/open", { method: "POST", body: "{}" }, token);
-export const workAnswer = (token: string, questionId: string, answer: Answer) =>
-  request<null>("/api/work/answer", { method: "POST", body: JSON.stringify({ questionId, answer }) }, token);
-export const workSubmit = (token: string) => request<null>("/api/work/submit", { method: "POST", body: "{}" }, token);
+export const workOpen = (token: string, signal?: AbortSignal) => request<WorkPayload>("/api/work/open", { method: "POST", body: "{}", signal }, token);
+export const workAnswer = (token: string, questionId: string, answer: Answer, workId: string, signal?: AbortSignal) =>
+  request<null>("/api/work/answer", { method: "POST", body: JSON.stringify({ questionId, answer, workId }), signal }, token);
+export const workSubmit = (token: string, workId: string) => request<null>("/api/work/submit", { method: "POST", body: JSON.stringify({ workId }) }, token);
 export const assetUrl = (workId: string, assetId: string) => `/api/work/${workId}/asset/${assetId}`;
 export const workResult = (token: string) => request<AttemptReport>("/api/work/result", {}, token);

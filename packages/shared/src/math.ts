@@ -2,8 +2,26 @@
 
 export type MathSegment = { kind: "text"; value: string } | { kind: "math"; value: string };
 
-/** Есть ли в строке формула (быстрая проверка, чтобы не грузить библиотеку формул зря). */
-export const hasMath = (s: string) => splitMath(s).some((p) => p.kind === "math");
+/** Есть ли в строке явная формула или простая дробь вида 2/3. */
+export const hasMath = (s: string) => splitMathWithFractions(s).some((p) => p.kind === "math");
+
+/** Разбивает текст и явные формулы, превращая обычные числовые дроби в формулы для показа. */
+export function splitMathWithFractions(s: string): MathSegment[] {
+  return splitMath(s).flatMap((part) => {
+    if (part.kind === "math") return [part];
+    const out: MathSegment[] = [];
+    const fraction = /(\d+)\s*\/\s*(\d+)/g;
+    let end = 0;
+    for (const match of part.value.matchAll(fraction)) {
+      const index = match.index ?? 0;
+      if (index > end) out.push({ kind: "text", value: part.value.slice(end, index) });
+      out.push({ kind: "math", value: `\\frac{${match[1]}}{${match[2]}}` });
+      end = index + match[0].length;
+    }
+    if (end < part.value.length) out.push({ kind: "text", value: part.value.slice(end) });
+    return out.length ? out : [part];
+  });
+}
 
 export function splitMath(s: string): MathSegment[] {
   const out: MathSegment[] = [];

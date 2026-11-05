@@ -18,4 +18,12 @@ describe("показ формул", () => {
     expect(html).toContain("a&lt;b ");
     expect(html).toContain('<span class="math">');
   });
+
+  it("обычные числовые дроби показывает с горизонтальной чертой", () => {
+    const html = mathTextToHtml("Ответ: 2/3");
+    expect(html).toContain("Ответ: ");
+    expect(html).toContain('<span class="math">');
+    expect(html).toContain('data-mml-node="mfrac"');
+    expect(html).not.toContain("2/3");
+  });
 });

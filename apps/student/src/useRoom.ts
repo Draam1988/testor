@@ -16,9 +16,11 @@ export function useRoom() {
   const [state, setState] = useState<StudentState | null>(null);
   const [token, setTokenState] = useState<string | null>(loadToken);
   const [wsOpen, setWsOpen] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   // «Время программы − время телефона»: часы телефона могут спешить или отставать.
   const [clockOffset, setClockOffset] = useState(0);
+  const refreshId = useRef(0);
   const tokenRef = useRef(token);
   tokenRef.current = token;
 
@@ -29,10 +31,12 @@ export function useRoom() {
   }, []);
 
   const refresh = useCallback(async () => {
+    const id = ++refreshId.current;
     const sentWith = tokenRef.current;
     const sentAt = Date.now();
     try {
       const s = await getState(sentWith, lessonCode);
+      if (id !== refreshId.current || sentWith !== tokenRef.current) return;
       // Середина запроса — лучшая оценка момента, когда сервер прочитал часы.
       setClockOffset(s.serverNow - Math.round((sentAt + Date.now()) / 2));
       // Пока шёл запрос, ученик подписался или его сбросили — ответ устарел.
@@ -40,9 +44,10 @@ export function useRoom() {
       // Токен больше не действует (урок завершён или учитель сбросил подпись).
       if (sentWith && !s.me) setToken(null);
       setState(s);
+      setRevision((n) => n + 1);
       setLoadError(null);
     } catch (e) {
-      if (sentWith === tokenRef.current) setLoadError(e instanceof Error ? e.message : String(e));
+      if (id === refreshId.current && sentWith === tokenRef.current) setLoadError(e instanceof Error ? e.message : String(e));
     }
   }, [setToken]);
 
@@ -111,5 +116,5 @@ export function useRoom() {
   }, [wsOpen, refresh]);
 
   const online = wsOpen || (state !== null && loadError === null);
-  return { state, online, loadError, refresh, setToken, token, clockOffset };
+  return { state, online, loadError, refresh, setToken, token, clockOffset, revision };
 }

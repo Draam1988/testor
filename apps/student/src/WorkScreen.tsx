@@ -9,6 +9,7 @@ import {
   type WorkPayload,
 } from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
+import { loadPending, savePending, type Answers } from "./pending";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
 import { QuestionInput } from "./QuestionInput";
@@ -27,28 +28,6 @@ interface Props {
   onFinished: () => void;
 }
 
-type Answers = Record<string, Answer>;
-
-// Неотправленные ответы переживают перезагрузку страницы и обрыв связи.
-const pendingKey = (workId: string) => `testor.pending.${workId}`;
-
-function loadPending(workId: string): Answers {
-  try {
-    return JSON.parse(localStorage.getItem(pendingKey(workId)) ?? "{}");
-  } catch {
-    return {};
-  }
-}
-
-function savePending(workId: string, pending: Answers) {
-  try {
-    if (Object.keys(pending).length) localStorage.setItem(pendingKey(workId), JSON.stringify(pending));
-    else localStorage.removeItem(pendingKey(workId));
-  } catch {
-    /* приватный режим — остаётся в памяти */
-  }
-}
-
 export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished }: Props) {
   const [work, setWork] = useState<WorkPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -64,6 +43,10 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   const pending = useRef<Answers>({});
   const [pendingCount, setPendingCount] = useState(0);
   const [syncFailed, setSyncFailed] = useState(false);
+  const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
+  const rejected = useRef(new Set<string>());
+  const alive = useRef(true);
+  const controller = useRef<AbortController | null>(null);
   // Идущая отправка: новые вызовы ждут её, а не теряются.
   const flushing = useRef<Promise<void> | null>(null);
   // Ответ изменился во время отправки — после неё отправить ещё раз, сразу.
@@ -71,21 +54,27 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   const workRef = useRef<WorkPayload | null>(null);
 
   useEffect(() => {
-    workOpen(token)
+    alive.current = true;
+    controller.current = new AbortController();
+    workOpen(token, controller.current.signal)
       .then((w) => {
-        pending.current = loadPending(w.workId);
+        if (!alive.current) return;
+        try { pending.current = loadPending(w.workId, token, localStorage); } catch { pending.current = {}; }
         setPendingCount(Object.keys(pending.current).length);
         // Неотправленные ответы новее сохранённых на сервере.
         setAnswers({ ...w.answers, ...pending.current });
         workRef.current = w;
         setWork(w);
+        onFinished(); // Refresh attempt status after opening it (starts visibility tracking).
         flush();
       })
       .catch((e) => {
+        if (!alive.current) return;
         // Работа уже сдана или завершена — пусть экран урока покажет актуальное состояние.
         if (e instanceof ApiError && /сдана|завершена/.test(e.message)) onFinished();
         else setLoadError(e instanceof Error ? e.message : String(e));
       });
+    return () => { alive.current = false; controller.current?.abort(); workRef.current = null; };
   }, [token]);
 
   /** Отправить очередь ответов. Повторные вызовы во время отправки не теряются. */
@@ -100,19 +89,35 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
       do {
         again.current = false;
         for (const [qid, ans] of Object.entries(pending.current)) {
-          await workAnswer(token, qid, ans);
+          if (!alive.current) return;
+          if (rejected.current.has(qid)) continue;
+          try {
+            await workAnswer(token, qid, ans, w.workId, controller.current?.signal);
+          } catch (e) {
+            if (!alive.current) return;
+            if (e instanceof ApiError && !e.retryable && !/сдана|завершена|Время вышло/.test(e.message) && e.status !== 401) {
+              if (pending.current[qid] === ans) {
+                rejected.current.add(qid);
+                setAnswerErrors((prev) => ({ ...prev, [qid]: e.message }));
+              }
+              continue;
+            }
+            throw e;
+          }
+          if (!alive.current) return;
           // Пока отправляли, ученик мог снова изменить ответ — тогда он остаётся в очереди.
           if (pending.current[qid] === ans) delete pending.current[qid];
-          savePending(w.workId, pending.current);
+          try { savePending(w.workId, token, pending.current, localStorage); } catch { /* memory queue remains */ }
           setPendingCount(Object.keys(pending.current).length);
         }
-      } while (again.current || Object.keys(pending.current).length > 0);
+      } while (alive.current && again.current);
       setSyncFailed(false);
     };
     flushing.current = run()
       .catch((e) => {
+        if (!alive.current) return;
         // Время вышло или работа закрыта — сервер больше не примет ответы.
-        if (e instanceof ApiError && /сдана|завершена|Время вышло/.test(e.message)) onFinished();
+        if (e instanceof ApiError && (/сдана|завершена|Время вышло/.test(e.message) || e.status === 401)) onFinished();
         else setSyncFailed(true);
       })
       .finally(() => {
@@ -147,14 +152,16 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
   const answeredCount = work.questions.filter((x) => !answerIsEmpty(answers[x.id])).length;
 
   const locked = work.lockAnswers;
-  const isCommitted = (qid: string) => locked && !answerIsEmpty(answers[qid]);
+  const isCommitted = (qid: string) => locked && !answerErrors[qid] && !answerIsEmpty(answers[qid]);
   /** Что показано: принятый ответ или (при запрете перевыбора) черновик. */
-  const shown = (qid: string) => (locked && answerIsEmpty(answers[qid]) ? drafts[qid] : answers[qid]);
+  const shown = (qid: string) => (locked && !isCommitted(qid) ? drafts[qid] ?? answers[qid] : answers[qid]);
   /** Ответ в очередь. Текст (`now = false`) уходит периодической отправкой, а не на каждую букву. */
   const send = (qid: string, answer: Answer, now = true) => {
     setAnswers((a) => ({ ...a, [qid]: answer }));
     pending.current = { ...pending.current, [qid]: answer };
-    savePending(work.workId, pending.current);
+    rejected.current.delete(qid);
+    setAnswerErrors((prev) => { const next = { ...prev }; delete next[qid]; return next; });
+    try { savePending(work.workId, token, pending.current, localStorage); } catch { /* memory queue remains */ }
     setPendingCount(Object.keys(pending.current).length);
     if (now) flush();
   };
@@ -203,9 +210,10 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
     setSubmitError(null);
     try {
       await flush();
+      if (rejected.current.size) throw new Error("Есть непринятые ответы — исправьте отмеченные вопросы");
       if (Object.keys(pending.current).length) throw new Error("Не все ответы отправлены — проверьте связь с Wi‑Fi");
-      await workSubmit(token);
-      savePending(work.workId, {});
+      await workSubmit(token, work.workId);
+      try { savePending(work.workId, token, {}, localStorage); } catch { /* storage unavailable */ }
       onFinished();
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : String(e));
@@ -221,6 +229,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
 
   return (
     <div class="work">
+      <p class="note small activity-notice">Во время работы учителю видны скрытия страницы и их длительность, в том числе при блокировке экрана.</p>
       <div class="work-head">
         <div class="work-meta">
           <span class="work-title">{work.title}</span>
@@ -236,7 +245,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
           {work.questions.map((x, i) => (
             <button
               key={x.id}
-              class={i === index ? "cur" : !answerIsEmpty(answers[x.id]) ? "done" : ""}
+              class={i === index ? "cur" : answerErrors[x.id] ? "answer-error" : !answerIsEmpty(answers[x.id]) ? "done" : ""}
               onClick={() => go(i)}
               aria-label={`Вопрос ${i + 1}${!answerIsEmpty(answers[x.id]) ? ", отвечен" : ""}`}
             >
@@ -267,6 +276,8 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         />
       </div>
 
+      {answerErrors[q.id] && <p class="error-text" role="alert">Ответ не принят: {answerErrors[q.id]}</p>}
+
       {isCommitted(q.id) && (
         <div class="note small center-text locked-note">
           <Icon name="check" size={13} stroke={1.6} /> Ответ принят — изменить его нельзя
@@ -277,6 +288,8 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         <div class={syncFailed || !online ? "sync off" : "sync"}>
           {syncFailed || !online ? (
             "Нет связи — ответы сохранены на телефоне и отправятся сами"
+          ) : Object.keys(answerErrors).length ? (
+            "Есть непринятые ответы — проверьте отмеченные вопросы"
           ) : pendingCount ? (
             "Сохраняю…"
           ) : (

@@ -53,6 +53,7 @@ pub struct QuestionReport {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AttemptReport {
+    pub activity: crate::activity::ActivitySummary,
     pub work_id: String,
     pub title: String,
     pub name: String,
@@ -150,6 +151,7 @@ pub fn attempt_report(
     let max_score = attempt_max(&doc, attempt.variant.as_deref());
     let pct = percent(score, max_score);
     Ok(AttemptReport {
+        activity: journal.activity_summary(attempt, work, crate::now_ms())?,
         work_id: work.id.clone(),
         title: work.title.clone(),
         name: name.to_string(),

@@ -47,7 +47,8 @@ export function saveWasInLesson(value: boolean) {
 /** Есть ли на телефоне неотправленные ответы (очередь WorkScreen в localStorage). */
 export function hasPendingAnswers(): boolean {
   try {
-    return Object.keys(localStorage).some((k) => k.startsWith("testor.pending.") && localStorage.getItem(k) !== "{}");
+    const token = loadToken();
+    return !!token && Object.keys(localStorage).some((k) => k.startsWith(`testor.pending.v2.${encodeURIComponent(token)}.`) && localStorage.getItem(k) !== "{}");
   } catch {
     return false;
   }

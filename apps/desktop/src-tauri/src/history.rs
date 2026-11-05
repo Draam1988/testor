@@ -59,6 +59,7 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultRow {
+    pub activity: crate::activity::ActivitySummary,
     pub participant_id: String,
     pub name: String,
     pub status: AttemptStatus,
@@ -101,6 +102,7 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
         let prog = progress.iter().find(|x| x.participant_id == p.id);
         let finished = attempt.status != AttemptStatus::InProgress;
         rows.push(ResultRow {
+            activity: report.activity.clone(),
             participant_id: p.id.clone(),
             name: p.name.clone(),
             status: attempt.status,

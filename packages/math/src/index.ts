@@ -8,7 +8,7 @@ import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
 import "mathjax-full/js/input/tex/base/BaseConfiguration.js";
 import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
 import "mathjax-full/js/input/tex/noundefined/NoUndefinedConfiguration.js";
-import { splitMath } from "@testor/shared";
+import { splitMathWithFractions } from "@testor/shared";
 
 const adaptor = liteAdaptor();
 RegisterHTMLHandler(adaptor);
@@ -35,7 +35,7 @@ const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 /** Текст с формулами → HTML: текст экранирован, формулы — <span class="math"><svg…></span>. */
 export function mathTextToHtml(text: string): string {
-  return splitMath(text)
+  return splitMathWithFractions(text)
     .map((p) => (p.kind === "text" ? escapeHtml(p.value) : `<span class="math">${latexToSvg(p.value)}</span>`))
     .join("");
 }

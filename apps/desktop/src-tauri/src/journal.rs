@@ -91,6 +91,26 @@ ALTER TABLE answers ADD COLUMN comment TEXT;
 ALTER TABLE answers ADD COLUMN reviewed_at INTEGER;
 ", "
 ALTER TABLE attempts ADD COLUMN variant TEXT;
+", "
+ALTER TABLE works ADD COLUMN qr_open INTEGER NOT NULL DEFAULT 0;
+UPDATE works SET qr_open = 1 WHERE assignees IS NULL OR assignees = '[]';
+CREATE TABLE matching_aliases (
+    attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    question_id TEXT NOT NULL,
+    canonical_id TEXT NOT NULL,
+    public_id TEXT NOT NULL,
+    PRIMARY KEY (attempt_id, question_id, canonical_id),
+    UNIQUE (attempt_id, question_id, public_id)
+);
+", "
+CREATE TABLE activity_events (
+    attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    event_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    hidden INTEGER NOT NULL,
+    PRIMARY KEY (attempt_id, event_id)
+);
+CREATE INDEX activity_order ON activity_events(attempt_id, at, event_id);
 "];
 
 pub struct Journal {

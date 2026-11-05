@@ -5,7 +5,7 @@ import { Icon } from "./Icon";
 import { MathText } from "./MathText";
 
 /** S10–S12: работа сдана; результат и разбор — если учитель разрешил. */
-export function Finished({ work, name, token }: { work: StudentWork; name: string; token: string }) {
+export function Finished({ work, name, token, revision }: { work: StudentWork; name: string; token: string; revision: number }) {
   const [report, setReport] = useState<AttemptReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
@@ -32,11 +32,19 @@ export function Finished({ work, name, token }: { work: StudentWork; name: strin
   );
 
   useEffect(() => {
-    if (!work.resultsAvailable) return;
-    workResult(token)
-      .then(setReport)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [work.id, work.resultsAvailable, work.pendingReview, token]);
+    if (!work.resultsAvailable) { setReport(null); return; }
+    let alive = true;
+    let retry: ReturnType<typeof setTimeout>;
+    const load = () => workResult(token).then((result) => {
+      if (alive && result.workId === work.id) { setReport(result); setError(null); }
+    }).catch((e) => {
+      if (!alive) return;
+      setError(e instanceof Error ? e.message : String(e));
+      retry = setTimeout(load, 3000);
+    });
+    load();
+    return () => { alive = false; clearTimeout(retry); };
+  }, [work.id, work.resultsAvailable, work.pendingReview, token, revision]);
 
   // Пока учитель проверяет развёрнутые ответы, оценки нет: она появится сама.
   const waiting = work.pendingReview || !!report?.pendingReview;

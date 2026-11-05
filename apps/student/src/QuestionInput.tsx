@@ -62,16 +62,15 @@ export function QuestionInput({ q, workId, value, locked, onChange, onBlur }: Pr
         <textarea
           class={`essay-input${locked ? " locked" : ""}`}
           rows={6}
-          maxLength={max}
           autoCapitalize="sentences"
           placeholder="Ваш ответ"
           readOnly={locked}
           value={text}
-          onInput={(e) => onChange((e.target as HTMLTextAreaElement).value, false)}
+          onInput={(e) => { const el = e.target as HTMLTextAreaElement; el.value = Array.from(el.value).slice(0, max).join(""); onChange(el.value, false); }}
           onBlur={onBlur}
         />
         <div class="essay-count">
-          {text.length} / {max}
+          {Array.from(text).length} / {max}
         </div>
       </div>
     );

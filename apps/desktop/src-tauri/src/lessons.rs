@@ -179,19 +179,32 @@ impl Journal {
     }
 
     pub fn end_lesson(&self, id: &str, now: u64) -> AppResult<()> {
-        self.conn().execute(
-            "UPDATE lessons SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
-            params![id, now as i64],
-        )?;
+        let works = self.running_works(id)?;
+        let mut results = Vec::new();
+        for work in &works {
+            let doc = self.work_doc(&work.id)?;
+            for attempt in self.attempts(&work.id)? {
+                if attempt.status == crate::works::AttemptStatus::InProgress {
+                    results.push((attempt.id.clone(), self.attempt_score(&doc, &attempt.id)?));
+                }
+            }
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (attempt_id, score) in results {
+            tx.execute("UPDATE attempts SET status = 'closed', submitted_at = ?2, score = ?3 WHERE id = ?1 AND status = 'in_progress'", params![attempt_id, now as i64, score])?;
+        }
+        tx.execute("UPDATE works SET ended_at = ?2 WHERE lesson_id = ?1 AND ended_at IS NULL", params![id, now as i64])?;
+        tx.execute("UPDATE lessons SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL", params![id, now as i64])?;
+        tx.commit()?;
         Ok(())
     }
 
-    /// Завершает уроки, забытые открытыми дольше `max_age_ms` (например, программу закрыли на ночь).
+    /// Close stale lessons through the ordinary grading path.
     pub fn end_stale_lessons(&self, now: u64, max_age_ms: u64) -> AppResult<()> {
-        self.conn().execute(
-            "UPDATE lessons SET ended_at = ?1 WHERE ended_at IS NULL AND started_at < ?2",
-            params![now as i64, now.saturating_sub(max_age_ms) as i64],
-        )?;
+        let ids: Vec<String> = self.conn().prepare("SELECT id FROM lessons WHERE ended_at IS NULL AND started_at < ?1")?
+            .query_map([now.saturating_sub(max_age_ms) as i64], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        for id in ids { self.end_lesson(&id, now)?; }
         Ok(())
     }
 
@@ -279,6 +292,12 @@ impl Journal {
     }
 
     /// Участник по токену телефона — только в идущем уроке и если его не сбросили.
+    /// Late visibility observations may arrive after the lesson ends; reset identities remain revoked.
+    pub fn participant_for_activity(&self, token: &str) -> AppResult<Option<Participant>> {
+        let id: Option<String> = self.conn().query_row("SELECT id FROM participants WHERE token = ?1 AND removed = 0", [token], |r| r.get(0)).optional()?;
+        match id { Some(id) => self.participant(&id), None => Ok(None) }
+    }
+
     pub fn participant_by_token(&self, token: &str) -> AppResult<Option<Participant>> {
         Ok(self
             .conn()

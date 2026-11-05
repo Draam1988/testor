@@ -1,0 +1,61 @@
+export interface VisibilityEvent { id: string; at: number; hidden: boolean }
+interface State { events: VisibilityEvent[]; lastHidden?: boolean; lastAt: number }
+type Store = Pick<Storage, "getItem" | "setItem">;
+const PREFIX = "testor.visibility.v1.";
+const keyPart = (value: string) => encodeURIComponent(value).replace(/\./g, "%2E");
+
+/** Pending events retain their original identity even after the current lesson ends. */
+export function storedVisibilityQueues(storage?: Store) {
+  const queues: { token: string; workId: string; queue: VisibilityQueue }[] = [];
+  for (const key of Object.keys(storage ?? {})) {
+    if (!key.startsWith(PREFIX)) continue;
+    try {
+      const parts = key.slice(PREFIX.length).split(".");
+      if (parts.length !== 2) continue;
+      const [token, workId] = parts.map(decodeURIComponent);
+      if (!token || !workId) continue;
+      const queue = new VisibilityQueue(token, workId, storage);
+      if (queue.batch().length) queues.push({ token, workId, queue });
+    } catch { /* ignore malformed storage keys */ }
+  }
+  return queues;
+}
+/** Durable events belonging to exactly one participant and work. */
+export class VisibilityQueue {
+  private state: State = { events: [], lastAt: 0 };
+  private key: string;
+  private acknowledged = new Set<string>();
+  constructor(token: string, workId: string, private storage?: Store) {
+    this.key = `${PREFIX}${keyPart(token)}.${keyPart(workId)}`;
+    this.read();
+  }
+  private read() {
+    try {
+      const raw = JSON.parse(this.storage?.getItem(this.key) ?? "null");
+      if (raw && Array.isArray(raw.events) && Number.isFinite(raw.lastAt)) {
+        const valid = (e: VisibilityEvent) => e && typeof e.id === "string" && Number.isFinite(e.at) && typeof e.hidden === "boolean";
+        const merged = new Map<string, VisibilityEvent>();
+        for (const e of [...raw.events, ...this.state.events]) if (valid(e) && !this.acknowledged.has(e.id)) merged.set(e.id, e);
+        const latest = raw.lastAt > this.state.lastAt ? raw : this.state;
+        this.state = { events: [...merged.values()].sort((a, b) => a.at - b.at), lastAt: latest.lastAt, lastHidden: latest.lastHidden };
+      }
+    } catch { /* memory fallback */ }
+  }
+  private persist() { try { this.storage?.setItem(this.key, JSON.stringify(this.state)); } catch { /* memory fallback */ } }
+  record(hidden: boolean, now: number) {
+    this.read();
+    if (this.state.lastHidden === hidden) return;
+    const at = Math.max(Math.round(now), this.state.lastAt + 1);
+    this.state.events.push({ id: `${at}-${Math.random().toString(36).slice(2)}`, at, hidden });
+    this.state.lastAt = at;
+    this.state.lastHidden = hidden;
+    this.persist();
+  }
+  batch() { this.read(); return this.state.events.slice(0, 100); }
+  acknowledge(ids: string[]) {
+    this.read();
+    for (const id of ids) this.acknowledged.add(id);
+    this.state.events = this.state.events.filter(e => !this.acknowledged.has(e.id));
+    this.persist();
+  }
+}

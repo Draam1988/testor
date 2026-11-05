@@ -1,5 +1,5 @@
 // Разбор работы картинкой (JPG): рисуется на canvas теми же шрифтами, что на экране.
-import { formatScore, hasReviewLines, mathToPlain, reviewLines, splitMath, type AttemptReport } from "@testor/shared";
+import { formatScore, hasReviewLines, mathToPlain, reviewLines, splitMathWithFractions, type AttemptReport } from "@testor/shared";
 import { assetUrl } from "./api";
 
 const W = 1080;
@@ -92,7 +92,7 @@ function layout(
     width += t.w;
     if (t.h) height = Math.max(height, t.h + 6);
   };
-  for (const seg of splitMath(text)) {
+  for (const seg of splitMathWithFractions(text)) {
     const img = seg.kind === "math" ? formulas.get(formulaKey(seg.value, color, px)) : undefined;
     if (seg.kind === "math" && img) {
       const h = Number(img.dataset.h);
@@ -129,7 +129,7 @@ async function loadFormulas(report: AttemptReport): Promise<Formulas> {
   const map: Formulas = new Map();
   const wanted: { latex: string; color: string; px: number }[] = [];
   const add = (text: string, px: number, colors: string[]) => {
-    for (const seg of splitMath(text)) {
+    for (const seg of splitMathWithFractions(text)) {
       if (seg.kind === "math") for (const color of colors) wanted.push({ latex: seg.value, color, px });
     }
   };

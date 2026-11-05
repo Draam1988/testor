@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasMath, joinMath, mathToPlain, splitMath } from "@testor/shared";
+import { hasMath, joinMath, mathToPlain, splitMath, splitMathWithFractions } from "@testor/shared";
 
 describe("формулы в тексте", () => {
   it("делит на текст и формулы", () => {
@@ -26,8 +26,17 @@ describe("формулы в тексте", () => {
   });
 
   it("признак и текстовая замена", () => {
-    expect(hasMath("1/2")).toBe(false);
+    expect(hasMath("1/2")).toBe(true);
     expect(hasMath("$x$")).toBe(true);
     expect(mathToPlain("Найдите $\\frac{1}{2}$")).toBe("Найдите (1)/(2)");
+  });
+
+  it("для показа превращает простые дроби в формулы, не меняя исходный текст", () => {
+    expect(splitMathWithFractions("Дроби 2/3 и $\\frac{1}{4}$")).toEqual([
+      { kind: "text", value: "Дроби " },
+      { kind: "math", value: "\\frac{2}{3}" },
+      { kind: "text", value: " и " },
+      { kind: "math", value: "\\frac{1}{4}" },
+    ]);
   });
 });

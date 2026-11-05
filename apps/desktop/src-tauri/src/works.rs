@@ -218,6 +218,7 @@ pub struct Attempt {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AttemptProgress {
+    pub activity: crate::activity::ActivitySummary,
     pub participant_id: String,
     pub status: AttemptStatus,
     pub answered: u32,
@@ -505,6 +506,7 @@ pub fn public_data(q: &Question, orders: &HashMap<String, Vec<String>>) -> serde
                 .collect();
             serde_json::json!({ "passage": d.passage, "gaps": gaps })
         }
+        "essay" => serde_json::json!({ "maxLength": EssayData::limit(q) }),
         "short" => serde_json::json!({ "numeric": ShortData::of(q).numeric }),
         "matching" => {
             let d = MatchingData::of(q);
@@ -832,8 +834,8 @@ impl Journal {
         let join_code = self.fresh_code(lesson_id)?;
         self.conn().execute(
             "INSERT INTO works (id, lesson_id, title, source_path, test_snapshot, settings,
-                                question_count, max_score, started_at, deadline_at, assignees, join_code)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                question_count, max_score, started_at, deadline_at, assignees, join_code, qr_open)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
                 lesson_id,
@@ -847,6 +849,7 @@ impl Journal {
                 deadline.map(|d| d as i64),
                 assignees.map(serde_json::to_string).transpose()?,
                 join_code,
+                assignees.is_none_or(|list| list.is_empty()),
             ],
         )?;
         self.work(&id)?.ok_or_else(|| AppError::new("Не удалось запустить работу"))
@@ -902,8 +905,9 @@ impl Journal {
     /// Может ли ученик класса подключиться по QR этой работы: он в её списке, а если
     /// список не задан — ему не выдана другая идущая работа.
     pub fn work_open_to(&self, work: &Work, student_id: &str) -> AppResult<bool> {
-        if let Some(list) = work.assignees.as_ref().filter(|l| !l.is_empty()) {
-            return Ok(list.iter().any(|k| k == student_id));
+        let qr_open: bool = self.conn().query_row("SELECT qr_open FROM works WHERE id = ?1", [&work.id], |r| r.get(0))?;
+        if !qr_open {
+            return Ok(work.assignees.as_ref().is_some_and(|list| list.iter().any(|k| k == student_id)));
         }
         let elsewhere = self
             .running_works(&work.lesson_id)?
@@ -1155,16 +1159,9 @@ impl Journal {
                 let msg = if matches!(answer, Answer::Text(_)) { "Введите ответ" } else { "Выберите ответ" };
                 return Err(AppError::new(msg));
             }
-            let exists = self
-                .conn()
-                .query_row(
-                    "SELECT 1 FROM answers WHERE attempt_id = ?1 AND question_id = ?2",
-                    params![attempt.id, question_id],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
-            if exists {
+            if let Some(saved) = self.answers(&attempt.id)?.get(question_id) {
+                // A lost acknowledgement is a retry, not an attempt to change the answer.
+                if saved == answer { return Ok(()); }
                 return Err(AppError::new("Ответ уже принят — изменить его нельзя"));
             }
         }
@@ -1218,6 +1215,7 @@ impl Journal {
                     let variant: Option<String> = r.get(5)?;
                     Ok((
                         AttemptProgress {
+                            activity: Default::default(),
                             participant_id: r.get(0)?,
                             status: AttemptStatus::parse(&r.get::<_, String>(1)?),
                             grade: None,
@@ -1235,6 +1233,9 @@ impl Journal {
             rows
         };
         for (p, attempt_id, variant) in &mut list {
+            if let Some(attempt) = self.attempt(&work.id, &p.participant_id)? {
+                p.activity = self.activity_summary(&attempt, work, crate::now_ms())?;
+            }
             // Максимум и оценка — по варианту самого ученика.
             p.max_score = attempt_max(&doc, variant.as_deref());
             p.grade = p.score.map(|s| work.settings.grade_scale.grade(percent(s, p.max_score)));
@@ -1425,6 +1426,41 @@ pub(crate) mod tests {
 
     pub fn pick(v: &[&str]) -> Answer {
         Answer::Choice(v.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn review_locked_retry_and_stale_lesson() {
+        let (j, w, pid) = setup(WorkSettings { lock_answers: true, ..Default::default() });
+        let a = j.open_attempt(&w, &pid, 11_000).unwrap();
+        j.save_answer(&w, &a, "q1", &pick(&["a"]), 12_000).unwrap();
+        assert!(j.save_answer(&w, &a, "q1", &pick(&["a"]), 13_000).is_ok(), "identical retry must succeed");
+        assert!(j.save_answer(&w, &a, "q1", &pick(&["b"]), 13_000).is_err());
+        j.end_stale_lessons(50_000_000, 43_200_000).unwrap();
+        assert!(j.work(&w.id).unwrap().unwrap().ended_at.is_some());
+        let a = j.attempt(&w.id, &pid).unwrap().unwrap();
+        assert_eq!(a.status, AttemptStatus::Closed);
+        assert_eq!(a.score, Some(1.0));
+    }
+
+    #[test]
+    fn review_free_qr_stays_open_after_assignment() {
+        let (j, w, _) = setup(WorkSettings::default());
+        j.end_work(&w.id, 11_000).unwrap();
+        let w = j.start_work(&w.lesson_id, &sample_doc(), None, &WorkSettings::default(), Some(&[]), 12_000).unwrap();
+        assert!(j.work_open_to(&w, "student-a").unwrap());
+        j.assign_to_work(&w, "student-a").unwrap();
+        let w = j.work(&w.id).unwrap().unwrap();
+        assert!(j.work_open_to(&w, "student-b").unwrap(), "a free QR must remain free");
+    }
+
+    #[test]
+    fn review_essay_public_limit() {
+        let mut q = sample_doc().questions.remove(0);
+        q.kind = "essay".into();
+        for limit in [500, 1000, 2000, 5000] {
+            q.data = serde_json::json!({ "maxLength": limit });
+            assert_eq!(public_data(&q, &HashMap::new())["maxLength"], limit);
+        }
     }
 
     #[test]

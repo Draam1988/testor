@@ -4,6 +4,7 @@ import { join, leave, ping } from "./api";
 import { Icon } from "./Icon";
 import { hasPendingAnswers, loadWasInLesson, saveWasInLesson } from "./token";
 import { lessonCode, useRoom } from "./useRoom";
+import { useActivity } from "./useActivity";
 import { Finished } from "./Finished";
 import { WorkScreen } from "./WorkScreen";
 
@@ -16,7 +17,8 @@ export const splitName = (name: string): [string, string] => {
 };
 
 export function App() {
-  const { state, online, loadError, refresh, setToken, token, clockOffset } = useRoom();
+  const { state, online, loadError, refresh, setToken, token, clockOffset, revision } = useRoom();
+  useActivity(token, state?.work?.id ?? null, !!state?.work?.active && state.work.myStatus === "in_progress", clockOffset);
   // Был ли ученик в уроке — чтобы после завершения показать «урок завершён», а не «ещё не начался».
   const [wasInLesson, setWasInLesson] = useState(loadWasInLesson);
 
@@ -94,7 +96,7 @@ export function App() {
     if (state.me && token && work?.active && (work.myStatus === null || work.myStatus === "in_progress")) {
       return (
         <WorkScreen
-          key={work.id}
+          key={`${work.id}:${token}`}
           token={token}
           deadlineAt={work.deadlineAt}
           clockOffset={clockOffset}
@@ -105,7 +107,7 @@ export function App() {
     }
 
     if (state.me && token && work && (work.myStatus === "submitted" || work.myStatus === "closed")) {
-      return <Finished work={work} name={state.me.name} token={token} />;
+      return <Finished key={work.id} work={work} name={state.me.name} token={token} revision={revision} />;
     }
 
     if (state.me) {

@@ -1,3 +1,4 @@
+import { ActivityIndicator } from "../components/ActivityIndicator";
 import { useEffect, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { formatScore, type LessonSummary, type WorkResults } from "@testor/shared";
@@ -340,6 +341,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                   <span className="res-name">
                     {row.name}
                     {row.variant && <span className="variant-chip">{row.variant.replace("Вариант ", "В")}</span>}
+                    <ActivityIndicator activity={row.activity} />
                   </span>
                   <span className={`italic small ${row.pendingReview || row.status === "closed" ? "warn-text" : row.status === "in_progress" ? "muted" : ""}`}>
                     {row.pendingReview ? "не проверено" : STATUS[row.status]}

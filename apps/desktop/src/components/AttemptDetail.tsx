@@ -1,3 +1,4 @@
+import { ActivityIndicator } from "./ActivityIndicator";
 import { useEffect, useState } from "react";
 import { formatScore, reviewLines, type AttemptReport } from "@testor/shared";
 import { attemptDetail, reviewAnswer } from "../api";
@@ -65,6 +66,7 @@ export function AttemptDetail({
                 {formatScore(report.score)} / {count(report.maxScore, POINTS)} · {Math.round(report.percent)}%
               </span>
             </div>
+            <div className="panel-activity"><ActivityIndicator activity={report.activity} /><p className="small muted">Скрытие страницы не доказывает списывание. При потере связи события могут поступить с задержкой.</p></div>
             {report.questions.map((q) => (
               <div key={q.id} className="panel-q">
                 <div className="panel-q-head">

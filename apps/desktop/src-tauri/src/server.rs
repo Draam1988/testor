@@ -72,6 +72,7 @@ pub fn router(ctx: ServerCtx) -> Router {
         .route("/api/work/open", post(work_open))
         .route("/api/work/answer", post(work_answer))
         .route("/api/work/submit", post(work_submit))
+        .route("/api/work/activity", post(work_activity))
         .route("/api/work/result", get(work_result))
         .route("/api/work/{work_id}/asset/{asset_id}", get(work_asset))
         .route("/ws", get(ws))
@@ -265,7 +266,7 @@ async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResul
     ctx.room.notify_teacher();
 
     let doc = ctx.journal.work_doc(&work.id)?;
-    let questions = attempt
+    let mut questions: Vec<PublicQuestion> = attempt
         .question_order
         .iter()
         .filter_map(|qid| doc.questions.iter().find(|q| &q.id == qid))
@@ -290,6 +291,15 @@ async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResul
         })
         .collect();
 
+    let mut answers = ctx.journal.answers(&attempt.id)?;
+    for public in &mut questions {
+        if public.kind == "matching" {
+            let q = doc.questions.iter().find(|q| q.id == public.id).unwrap();
+            let aliases = crate::matching_public::aliases(&ctx.journal, &attempt, q)?;
+            crate::matching_public::encode_data(&mut public.data, &aliases);
+            if let Some(answer) = answers.get_mut(&q.id) { crate::matching_public::encode_answer(answer, &aliases); }
+        }
+    }
     Ok(Json(WorkPayload {
         lock_answers: work.settings.lock_answers,
         work_id: work.id,
@@ -297,13 +307,14 @@ async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResul
         deadline_at: work.deadline_at,
         server_now: now_ms(),
         questions,
-        answers: ctx.journal.answers(&attempt.id)?,
+        answers,
     }))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AnswerRequest {
+    work_id: Option<String>,
     question_id: String,
     /// Ответ любого вида; `optionIds` — прежнее имя поля (страница, открытая до обновления).
     #[serde(alias = "optionIds")]
@@ -316,22 +327,54 @@ async fn work_answer(
     Json(req): Json<AnswerRequest>,
 ) -> ApiResult<()> {
     let (participant, work) = current_work(&ctx, &headers)?;
+    if req.work_id.as_ref().is_some_and(|id| id != &work.id) {
+        return Err(ApiError(StatusCode::CONFLICT, "Работа уже завершена — обновите страницу".into()));
+    }
     let attempt = ctx
         .journal
         .attempt(&work.id, &participant.id)?
         .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа не открыта".into()))?;
-    ctx.journal.save_answer(&work, &attempt, &req.question_id, &req.answer, now_ms())?;
+    let doc = ctx.journal.work_doc(&work.id)?;
+    let answer = if let Some(q) = doc.questions.iter().find(|q| q.id == req.question_id && q.kind == "matching") {
+        let aliases = crate::matching_public::aliases(&ctx.journal, &attempt, q)?;
+        crate::matching_public::decode_answer(&req.answer, &aliases)?
+    } else { req.answer };
+    ctx.journal.save_answer(&work, &attempt, &req.question_id, &answer, now_ms())?;
     ctx.room.notify_teacher();
     Ok(Json(()))
 }
 
-async fn work_submit(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubmitRequest { work_id: Option<String> }
+async fn work_submit(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<SubmitRequest>) -> ApiResult<()> {
     let (participant, work) = current_work(&ctx, &headers)?;
+    if req.work_id.as_ref().is_some_and(|id| id != &work.id) {
+        return Err(ApiError(StatusCode::CONFLICT, "Работа уже завершена — обновите страницу".into()));
+    }
     let attempt = ctx
         .journal
         .attempt(&work.id, &participant.id)?
         .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа не открыта".into()))?;
     ctx.journal.submit_attempt(&work, &attempt, now_ms())?;
+    ctx.room.notify_teacher();
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivityRequest {
+    work_id: String,
+    events: Vec<crate::activity::ActivityEvent>,
+}
+async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<ActivityRequest>) -> ApiResult<()> {
+    let participant = token(&headers).map(|t| ctx.journal.participant_for_activity(t)).transpose()?.flatten()
+        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+    let work = ctx.journal.work(&req.work_id)?.filter(|w| w.lesson_id == participant.lesson_id)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Работа не найдена".into()))?;
+    let attempt = ctx.journal.attempt(&work.id, &participant.id)?
+        .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Вы не участвовали в этой работе".into()))?;
+    ctx.journal.record_activity(&attempt, &work, &req.events, now_ms())?;
     ctx.room.notify_teacher();
     Ok(Json(()))
 }
@@ -359,13 +402,27 @@ async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
         };
         return Err(ApiError(StatusCode::FORBIDDEN, msg.into()));
     }
-    Ok(Json(crate::reports::attempt_report(
+    let mut report = crate::reports::attempt_report(
         &ctx.journal,
         &work,
         &attempt,
         &participant.name,
         work.settings.show_correct,
-    )?))
+    )?;
+    let doc = ctx.journal.work_doc(&work.id)?;
+    for item in &mut report.questions {
+        if item.kind != "matching" { continue; }
+        let q = doc.questions.iter().find(|q| q.id == item.id).unwrap();
+        let aliases = crate::matching_public::aliases(&ctx.journal, &attempt, q)?;
+        if let Some(parts) = &mut item.parts { crate::matching_public::encode_data(parts, &aliases); }
+        if let Some(given) = &mut item.given { crate::matching_public::encode_answer(given, &aliases); }
+        if let Some(key) = item.key.as_mut().and_then(|key| key.as_object_mut()) {
+            for value in key.values_mut() {
+                if let Some(alias) = value.as_str().and_then(|v| aliases.get(v)) { *value = serde_json::Value::String(alias.clone()); }
+            }
+        }
+    }
+    Ok(Json(report))
 }
 
 /// Картинки из копии теста. Неизменны — кэшируются телефоном навсегда.
@@ -880,13 +937,23 @@ mod tests {
         assert_eq!(m["type"], "matching");
         assert_eq!(m["data"]["left"].as_array().unwrap().len(), 2);
         assert_eq!(m["data"]["right"].as_array().unwrap().len(), 3);
+        for left in m["data"]["left"].as_array().unwrap() {
+            assert!(!m["data"]["right"].as_array().unwrap().iter().any(|right| right["id"] == left["id"]), "matching key leaks through IDs");
+        }
+
         assert!(!payload.to_string().contains("pairs"), "правильные пары утекли: {payload}");
         assert_eq!(payload["questions"][1]["data"]["items"].as_array().unwrap().len(), 3);
 
-        let (code, _) = s
-            .post("/api/work/answer", &token, serde_json::json!({ "questionId": "m", "answer": { "p1": "p1", "p2": "p2" } }))
-            .await;
+        let rights = m["data"]["right"].as_array().unwrap();
+        let paris = rights.iter().find(|r| r["text"] == "Париж").unwrap()["id"].clone();
+        let rome = rights.iter().find(|r| r["text"] == "Рим").unwrap()["id"].clone();
+        let (code, _) = s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "m", "answer": { "p1": "p1", "p2": "p2" } })).await;
+        assert_eq!(code, 409);
+        let (code, _) = s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "m", "answer": { "p1": paris, "p2": rome } })).await;
         assert_eq!(code, 200);
+        let (_, restored) = s.post("/api/work/open", &token, serde_json::json!({})).await;
+        assert_eq!(restored["answers"]["m"]["p1"], paris);
+        assert_eq!(restored["questions"][0]["data"], m["data"]);
         let (code, body) = s
             .post("/api/work/answer", &token, serde_json::json!({ "questionId": "o", "answer": ["i1", "i2"] }))
             .await;
@@ -899,6 +966,42 @@ mod tests {
         let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
         let report: serde_json::Value = res.json().await.unwrap();
         assert_eq!(report["score"], 3.0);
+        assert!(report["questions"][0]["key"].is_null());
+        assert_eq!(report["questions"][0]["given"]["p1"], paris);
+    }
+
+    #[tokio::test]
+    async fn activity_is_deduplicated_persistent_and_scoped_to_attempt() {
+        let s = start().await;
+        let now = now_ms();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, now - 30_000).unwrap();
+        let (_, joined) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Проверка Уходов" })).await;
+        let token = joined["token"].as_str().unwrap();
+        let w = s.journal.start_work(&lesson.id, &crate::works::tests::sample_doc(), None, &Default::default(), None, now - 20_000).unwrap();
+        let pid = body_participant(&s, token);
+        s.journal.open_attempt(&w, &pid, now - 15_000).unwrap();
+        let events = serde_json::json!({ "workId": w.id, "events": [
+            { "id": "hide-1", "at": now - 10_000, "hidden": true },
+            { "id": "show-1", "at": now - 5_000, "hidden": false }
+        ] });
+        assert_eq!(s.post("/api/work/activity", token, events.clone()).await.0, 200);
+        assert_eq!(s.post("/api/work/activity", token, events).await.0, 200);
+        let view = serde_json::to_value(room::lesson_view(&s.journal, &s.room).unwrap()).unwrap();
+        assert_eq!(view["entries"][0]["progress"]["activity"]["count"], 1);
+        assert_eq!(view["entries"][0]["progress"]["activity"]["hiddenMs"], 5000);
+        assert_eq!(view["entries"][0]["progress"]["activity"]["hidden"], false);
+        let forbidden = s.post("/api/work/activity", "invalid", serde_json::json!({ "workId": w.id, "events": [] })).await.0;
+        assert_eq!(forbidden, 401);
+        assert_ne!(s.post("/api/work/activity", token, serde_json::json!({ "workId": "other", "events": [] })).await.0, 200);
+        // An out-of-order retry must not reopen the interval or inflate the counter.
+        s.post("/api/work/activity", token, serde_json::json!({ "workId": w.id, "events": [{ "id": "hide-2", "at": now - 9000, "hidden": true }] })).await;
+        s.post("/api/work/submit", token, serde_json::json!({})).await;
+        let report = crate::history::work_results(&s.journal, &w.id).unwrap();
+        let row = serde_json::to_value(&report.rows[0]).unwrap();
+        assert_eq!(row["activity"]["count"], 1);
+        assert_eq!(row["activity"]["hiddenMs"], 5000);
+        s.journal.end_lesson(&lesson.id, now_ms()).unwrap();
+        assert_eq!(s.post("/api/work/activity", token, serde_json::json!({ "workId": w.id, "events": [{ "id": "late-show", "at": now - 4000, "hidden": false }] })).await.0, 200, "late visibility delivery must survive lesson completion");
     }
 
     #[tokio::test]
