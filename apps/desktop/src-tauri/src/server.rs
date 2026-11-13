@@ -927,15 +927,28 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(report["score"], 1.0);
         assert_eq!(report["grade"], 2);
-        assert_eq!(report["questions"][0]["isCorrect"], true);
-        // Правильные варианты без show_correct не раскрываются.
-        let options: Vec<&serde_json::Value> = report["questions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|q| q["options"].as_array().unwrap())
-            .collect();
-        assert!(options.iter().all(|o| o["correct"].is_null()));
+        // Разбор не включён: никаких деталей вопросов — только балл и счёт верных.
+        assert!(report["questions"].as_array().unwrap().is_empty());
+        assert_eq!(report["right"], 1);
+        // Разбор включён: полный разбор с правильными вариантами. Первую работу
+        // завершаем — ученик пишет одну работу за раз.
+        s.journal.end_work(&work.id, now_ms()).unwrap();
+        let pid = body_participant(&s, &token);
+        let work_with_review = {
+            let settings = WorkSettings { results: ResultsPolicy::Manual, show_correct: true, ..Default::default() };
+            s.journal.start_work(&lesson.id, &sample_doc(), None, &settings, Some(&[pid]), now_ms()).unwrap()
+        };
+        s.post("/api/work/open", &token, serde_json::json!({})).await;
+        s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "q1", "optionIds": ["a"] })).await;
+        s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        s.journal.release_results(&work_with_review.id, now_ms()).unwrap();
+        let (code, report) = get_result().await;
+        assert_eq!(code, 200);
+        assert_eq!(report["workId"], work_with_review.id);
+        let q1 = report["questions"][0].clone();
+        assert_eq!(q1["isCorrect"], true);
+        let options = q1["options"].as_array().unwrap();
+        assert_eq!(options.iter().filter(|o| o["correct"] == true).count(), 1);
     }
 
     #[tokio::test]
@@ -1023,8 +1036,9 @@ mod tests {
         let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
         let report: serde_json::Value = res.json().await.unwrap();
         assert_eq!(report["score"], 3.0);
-        assert!(report["questions"][0]["key"].is_null());
-        assert_eq!(report["questions"][0]["given"]["p1"], paris);
+        // Разбор не включён: детали не уходят на телефон вовсе — ключ и не может утечь.
+        assert!(report["questions"].as_array().unwrap().is_empty());
+        assert_eq!(report["right"], 2);
     }
 
     #[tokio::test]

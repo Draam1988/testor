@@ -1,6 +1,7 @@
 // Разбор работы картинкой (JPG): рисуется на canvas теми же шрифтами, что на экране.
 import { formatScore, hasReviewLines, mathToPlain, reviewLines, splitMathWithFractions, type AttemptReport } from "@testor/shared";
 import { assetUrl } from "./api";
+import { formatNextGrade } from "./resultNote";
 
 const W = 1080;
 const PAD = 72;
@@ -252,15 +253,18 @@ function draw(
   const gradeTop = y;
   y += 150;
   text(String(r.grade), PAD, `400 190px ${HEAD}`, gradeColor(r.grade));
-  const right = r.questions.filter((q) => q.isCorrect).length;
   const statsX = PAD + 190;
   const yy = y;
   y = gradeTop + 70;
   text(`${formatScore(r.score)} из ${formatScore(r.maxScore)} баллов`, statsX, `600 40px ${HEAD}`, C.text);
   y += 50;
-  text(`${Math.round(r.percent)}% · верно ${right} из ${r.questions.length}`, statsX, `28px ${BODY}`, C.muted);
+  text(`${Math.round(r.percent)}% · верно ${r.right} из ${r.total}`, statsX, `28px ${BODY}`, C.muted);
   // У цифр Cormorant старый стиль: «3», «4», «5» уходят ниже строки — запас под хвост.
   y = yy + 64;
+  if (r.nextGrade) {
+    text(formatNextGrade(r.nextGrade), PAD, `28px ${BODY}`, C.warn);
+    y += 40;
+  }
   rule();
   y += 20;
 

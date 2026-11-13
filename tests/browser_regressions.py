@@ -227,3 +227,36 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS printed room code waits before lesson and joins when it starts")
+
+# ── Результат: без разбора — только балл и счёт; с разбором — правильные ответы ──
+api("/dev/end")
+api("/dev/start?mode=open")
+api("/dev/work")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    token = join("Разбор Выключенный")
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ")")
+    page.goto(BASE)
+    expect(page.locator(".work")).to_be_visible()
+    page.get_by_role("button", name="Сдать работу", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    expect(page.locator(".grade")).to_be_visible()
+    # Разбор по умолчанию выключен: деталей нет, только балл, счёт и подсказка до оценки.
+    report = api("/api/work/result", token=token)
+    assert report["questions"] == [] and report["right"] >= 0
+    assert page.locator("button", has_text="Разбор по вопросам").count() == 0
+    expect(page.get_by_text("не хватило")).to_be_visible()
+    # С включённым разбором: кнопка появляется, в разборе подписаны правильные варианты.
+    api("/dev/work_end")
+    api("/dev/work?show")
+    eventually(page, lambda: page.locator(".grade").count() == 0)
+    page.get_by_role("button", name="Сдать работу", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    page.get_by_role("button", name="Разбор по вопросам").click()
+    expect(page.locator(".review")).to_be_visible()
+    expect(page.get_by_text("верный").first).to_be_visible()
+    browser.close()
+api("/dev/end")
+print("PASS result without review shows score only, with review shows correct answers")

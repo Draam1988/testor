@@ -3,6 +3,7 @@ import { formatScore, reviewLines, type AttemptReport, type StudentWork } from "
 import { assetUrl, workResult } from "./api";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
+import { formatNextGrade } from "./resultNote";
 
 /** S10–S12: работа сдана; результат и разбор — если учитель разрешил. */
 export function Finished({ work, name, token, revision }: { work: StudentWork; name: string; token: string; revision: number }) {
@@ -25,7 +26,7 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
       setSaving(false);
     }
   };
-  const saveButton = work.allowDownload && (
+  const saveButton = report !== null && report.questions.length > 0 && work.allowDownload && (
     <button class="btn btn-secondary btn-block" style={{ fontSize: 17 }} disabled={saving} onClick={saveReport}>
       <Icon name="download" size={18} /> {saving ? "Готовлю картинку…" : "Сохранить разбор"}
     </button>
@@ -73,7 +74,8 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
     );
   }
 
-  const right = report.questions.filter((q) => q.isCorrect).length;
+  const right = report.right;
+  const hasReview = report.questions.length > 0;
   return (
     <>
       <div class={showDetails ? "result-head compact" : "result-head"}>
@@ -92,14 +94,15 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
           </div>
           <div class="stat">
             <b>
-              {right} из {report.questions.length}
+              {right} из {report.total}
             </b>
             <span>верно</span>
           </div>
         </div>
       </div>
+      {report.nextGrade && <p class="note small center-text">{formatNextGrade(report.nextGrade)}</p>}
 
-      {!showDetails ? (
+      {hasReview && !showDetails ? (
         <div class="result-body">
           <button class="btn btn-primary btn-block" style={{ fontSize: 17 }} onClick={() => setShowDetails(true)}>
             Разбор по вопросам <Icon name="chev" size={18} />
@@ -108,7 +111,7 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
           {error && <p class="error-text center-text">{error}</p>}
           <p class="note small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
         </div>
-      ) : (
+      ) : hasReview ? (
         <div class="review">
           {report.questions.map((q) => (
             <div key={q.id} class="review-item">
@@ -137,7 +140,7 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
                 </div>
               ))}
               {q.options.map((o) => {
-                // correct === null — учитель скрыл правильные ответы: судим по итогу вопроса.
+                // В разборе правильные варианты всегда подписаны.
                 const cls =
                   o.correct === true ? "right" : !o.chosen ? "" : o.correct === false ? "wrong" : q.isCorrect ? "right" : "wrong";
                 const note =
@@ -163,7 +166,7 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
             Свернуть разбор
           </button>
         </div>
-      )}
+      ) : null}
     </>
   );
 }

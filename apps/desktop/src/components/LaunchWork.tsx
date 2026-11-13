@@ -33,7 +33,7 @@ function loadSettings(): WorkSettings {
 }
 
 const RESULTS: [ResultsPolicy, string, string][] = [
-  ["immediate", "Сразу после сдачи", "балл, оценка и разбор: где верно, где нет"],
+  ["immediate", "Сразу после сдачи", "балл, оценка и счёт верных ответов"],
   ["manual", "Когда я открою", "кнопкой на пульте — например, когда сдадут все"],
   ["never", "Не показывать", "ученик увидит только «работа сдана»"],
 ];
@@ -434,11 +434,13 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                     {settings.results !== "never" && (
                       <>
                         <Check checked={settings.showCorrect} onChange={(v) => setSettings({ ...settings, showCorrect: v })}>
-                          Показывать в разборе правильные ответы
+                          Разбор по вопросам — со своими ответами и правильными
                         </Check>
-                        <Check checked={settings.allowDownload} onChange={(v) => setSettings({ ...settings, allowDownload: v })}>
-                          Разрешить сохранить разбор картинкой
-                        </Check>
+                        {settings.showCorrect && (
+                          <Check checked={settings.allowDownload} onChange={(v) => setSettings({ ...settings, allowDownload: v })}>
+                            Разрешить сохранить разбор картинкой
+                          </Check>
+                        )}
                       </>
                     )}
                   </div>

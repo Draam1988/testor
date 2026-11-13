@@ -552,7 +552,24 @@ export interface AttemptReport {
   grade: number;
   /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
   pendingReview: boolean;
+  /** Сколько вопросов отвечено верно; заполняется даже без разбора. */
+  right: number;
+  /** Сколько вопросов в попытке; заполняется даже без разбора. */
+  total: number;
+  /** Сколько не хватило до следующей оценки; null — оценка уже максимальная. */
+  nextGrade: NextGrade | null;
+  /** Подробный разбор; пустой, если учитель его не включил. */
   questions: QuestionReport[];
+}
+
+/** Пометка «До «4» не хватило …» под результатом. */
+export interface NextGrade {
+  /** Оценка, до которой не хватило. */
+  grade: number;
+  /** Не хватило баллов до порога этой оценки. */
+  missingPoints: number;
+  /** Если все вопросы по 1 баллу — сколько правильных ответов не хватило. */
+  missingAnswers: number | null;
 }
 
 export interface QuestionReport {

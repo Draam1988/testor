@@ -50,6 +50,18 @@ pub struct QuestionReport {
     pub options: Vec<OptionReport>,
 }
 
+/// Пометка «До «4» не хватило …» — считается на сервере, текст собирает телефон.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NextGrade {
+    /// Оценка, до которой не хватило.
+    pub grade: u8,
+    /// Не хватило баллов до порога этой оценки.
+    pub missing_points: f64,
+    /// Если все вопросы работы по 1 баллу — сколько правильных ответов не хватило.
+    pub missing_answers: Option<u32>,
+}
+
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AttemptReport {
@@ -66,10 +78,19 @@ pub struct AttemptReport {
     pub grade: u8,
     /// Есть развёрнутые ответы, которые учитель ещё не оценил.
     pub pending_review: bool,
+    /// Сколько вопросов отвечено верно; заполняется даже без разбора.
+    pub right: u32,
+    /// Сколько вопросов в попытке; заполняется даже без разбора.
+    pub total: u32,
+    /// Сколько не хватило до следующей оценки; None — оценка максимальная.
+    pub next_grade: Option<NextGrade>,
+    /// Подробный разбор; пустой, если учитель его не включил: без него телефон
+    /// не получает ни текстов вопросов, ни своих ответов — только балл и счёт.
     pub questions: Vec<QuestionReport>,
 }
 
-/// Подробный разбор попытки. `reveal_correct` — показывать ли правильные варианты.
+/// Отчёт о попытке. `reveal_correct` — включён ли разбор по вопросам:
+/// true — полный разбор с правильными ответами, false — только балл и счёт верных.
 pub fn attempt_report(
     journal: &Journal,
     work: &Work,
@@ -150,6 +171,8 @@ pub fn attempt_report(
     let pending_review = questions.iter().any(|q| q.pending);
     let max_score = attempt_max(&doc, attempt.variant.as_deref());
     let pct = percent(score, max_score);
+    let grade = work.settings.grade_scale.grade(pct);
+    let right = questions.iter().filter(|q| q.is_correct).count() as u32;
     Ok(AttemptReport {
         activity: journal.activity_summary(attempt, work, crate::now_ms())?,
         work_id: work.id.clone(),
@@ -160,10 +183,36 @@ pub fn attempt_report(
         max_score,
         variant: attempt.variant.as_ref().and_then(|id| doc.variants.iter().find(|v| &v.id == id)).map(|v| v.name.clone()),
         percent: pct,
-        grade: work.settings.grade_scale.grade(pct),
+        grade,
         pending_review,
-        questions,
+        right,
+        total: questions.len() as u32,
+        next_grade: next_grade(work, grade, score, max_score, &questions),
+        // Без разбора телефон не получает ни текстов вопросов, ни своих ответов.
+        questions: if reveal_correct { questions } else { Vec::new() },
     })
+}
+
+/// Сколько не хватило до следующей оценки. Все вопросы по 1 баллу — считаем
+/// правильными ответами (как в примере «До „4“ не хватило 2 правильных ответа»),
+/// иначе — баллами. Оценка «5» — подсказки нет.
+fn next_grade(work: &Work, grade: u8, score: f64, max_score: f64, questions: &[QuestionReport]) -> Option<NextGrade> {
+    if max_score <= 0.0 {
+        return None;
+    }
+    let scale = work.settings.grade_scale;
+    let (next, threshold) = match grade {
+        2 => (3u8, scale.three),
+        3 => (4, scale.four),
+        4 => (5, scale.five),
+        _ => return None,
+    };
+    let missing = threshold / 100.0 * max_score - score;
+    if missing <= 0.0 {
+        return None;
+    }
+    let missing_answers = (questions.iter().all(|q| q.points == 1.0)).then(|| missing.ceil() as u32);
+    Some(NextGrade { grade: next, missing_points: missing, missing_answers })
 }
 
 /// Верный ответ вопроса без вариантов — для разбора.
@@ -431,7 +480,7 @@ mod tests {
     use crate::works::tests::pick;
 
     #[test]
-    fn report_marks_answers_and_hides_correct_when_asked() {
+    fn report_without_review_hides_questions_and_shows_hint() {
         let (j, w, pid) = setup(WorkSettings::default());
         let a = j.open_attempt(&w, &pid, 11_000).unwrap();
         j.save_answer(&w, &a, "q1", &pick(&["a"]), 12_000).unwrap();
@@ -439,17 +488,52 @@ mod tests {
         j.submit_attempt(&w, &a, 13_000).unwrap();
         let a = j.attempt(&w.id, &pid).unwrap().unwrap();
 
+        // Разбор выключен: никаких текстов вопросов и своих ответов — только балл и счёт.
         let r = attempt_report(&j, &w, &a, "Иванов Иван", false).unwrap();
         assert_eq!((r.score, r.max_score, r.grade), (1.0, 3.0, 2));
-        assert!(r.questions[0].is_correct);
-        assert!(!r.questions[1].is_correct);
-        assert!(r.questions[1].answered);
-        assert!(r.questions.iter().flat_map(|q| &q.options).all(|o| o.correct.is_none()));
-        assert!(r.questions[0].options.iter().find(|o| o.id == "a").unwrap().chosen);
+        assert_eq!(r.right, 1);
+        assert!(r.questions.is_empty());
+        // До «3» (порог 50% от 3 баллов = 1,5) не хватило 0,5 балла; вопросы по 1 и 2 балла — без счёта ответов.
+        let hint = r.next_grade.as_ref().unwrap();
+        assert_eq!((hint.grade, hint.missing_points), (3, 0.5));
+        assert_eq!(hint.missing_answers, None);
 
+        // Разбор включён: полный разбор с правильными вариантами.
         let full = attempt_report(&j, &w, &a, "Иванов Иван", true).unwrap();
+        assert_eq!(full.questions.len(), 2);
+        assert!(full.questions[0].is_correct);
+        assert!(!full.questions[1].is_correct);
+        assert!(full.questions[1].answered);
         let q2 = &full.questions[1];
         assert_eq!(q2.options.iter().filter(|o| o.correct == Some(true)).count(), 2);
+        assert!(full.questions[0].options.iter().find(|o| o.id == "a").unwrap().chosen);
+    }
+
+    #[test]
+    fn hint_counts_answers_when_every_question_is_one_point() {
+        use crate::lessons::{JoinRequest, LessonMode};
+        // Все вопросы работы — по 1 баллу, максимум 2 балла: «3» начинается с 50% = 1 балл.
+        let mut doc = crate::works::tests::sample_doc();
+        doc.questions.iter_mut().for_each(|q| q.points = 1.0);
+        doc.questions.truncate(2);
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
+        let p = j
+            .join_lesson(
+                &JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) },
+                1_000,
+            )
+            .unwrap()
+            .participant;
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 11_000).unwrap();
+        j.submit_attempt(&w, &a, 13_000).unwrap(); // 0 баллов
+        let a = j.attempt(&w.id, &p.id).unwrap().unwrap();
+
+        let r = attempt_report(&j, &w, &a, "Иванов Иван", false).unwrap();
+        let hint = r.next_grade.as_ref().unwrap();
+        assert_eq!((hint.grade, hint.missing_points), (3, 1.0));
+        assert_eq!(hint.missing_answers, Some(1), "не хватило 1 правильного ответа");
     }
 
     #[test]
@@ -493,13 +577,13 @@ mod tests {
         let a = j.attempt(&w.id, &pid).unwrap().unwrap();
 
         let hidden = attempt_report(&j, &w, &a, "Иванов", false).unwrap();
-        let q3 = hidden.questions.iter().find(|q| q.id == "q3").unwrap();
-        assert_eq!(q3.given, Some(Answer::Text("0,25".into())));
-        assert!(q3.answered && !q3.is_correct);
-        assert_eq!(q3.key, None, "правильный ответ скрыт");
+        assert!(hidden.questions.is_empty(), "без разбора — никаких деталей");
+        assert_eq!(hidden.right, 0);
 
         let full = attempt_report(&j, &w, &a, "Иванов", true).unwrap();
         let q3 = full.questions.iter().find(|q| q.id == "q3").unwrap();
+        assert_eq!(q3.given, Some(Answer::Text("0,25".into())));
+        assert!(q3.answered && !q3.is_correct);
         assert_eq!(q3.key, Some(serde_json::json!(["0,5", "половина"])));
 
         let stats = question_stats(&j, &w).unwrap();
@@ -534,7 +618,7 @@ mod tests {
         assert_eq!(m.key, Some(serde_json::json!({ "p1": "p1", "p2": "p2" })));
         assert_eq!(m.parts.as_ref().unwrap()["right"].as_array().unwrap().len(), 3);
         let hidden = attempt_report(&j, &w, &a, "Иванов", false).unwrap();
-        assert_eq!(hidden.questions.iter().find(|q| q.id == "m").unwrap().key, None);
+        assert!(hidden.questions.is_empty());
 
         let stats = question_stats(&j, &w).unwrap();
         assert_eq!(stats[0].wrong_answers, vec![WrongAnswer { text: "Италия → Лондон".into(), count: 1 }]);
