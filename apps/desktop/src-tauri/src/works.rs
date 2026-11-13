@@ -1415,7 +1415,7 @@ pub(crate) mod tests {
     /// Урок с одним подписавшимся учеником и запущенной работой.
     pub fn setup(settings: WorkSettings) -> (Journal, Work, String) {
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
         let p = j
             .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
             .unwrap()
@@ -1629,7 +1629,7 @@ pub(crate) mod tests {
         let j = Journal::in_memory().unwrap();
         let c = j.create_class("6Б", 1).unwrap();
         let s = j.add_students(&c.id, &["Аов А".into(), "Бов Б".into(), "Вов В".into()], 1).unwrap().added;
-        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1_000).unwrap();
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), None, 1_000).unwrap();
         let join = |sid: &str, t| {
             j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None, code: Some(l.join_code.clone()) }, t)
                 .unwrap()
@@ -1707,7 +1707,7 @@ pub(crate) mod tests {
     /// Урок + работа по `sample_doc_all_types`.
     pub fn setup_all_types(settings: WorkSettings) -> (Journal, Work, String) {
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
         let p = j
             .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
             .unwrap()
@@ -1857,7 +1857,7 @@ pub(crate) mod tests {
         doc.questions = vec![ordering_question(), matching_question()];
         for n in 0..20 {
             let j = Journal::in_memory().unwrap();
-            let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+            let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
             let p = j
                 .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
                 .unwrap()
@@ -1930,7 +1930,7 @@ pub(crate) mod tests {
         let mut doc = sample_doc();
         doc.questions = vec![cloze_question()];
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
         let p = j
             .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
             .unwrap()
@@ -1970,7 +1970,7 @@ pub(crate) mod tests {
         doc.questions.push(e);
         assert!(validate_test(&doc).is_ok());
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
         let mk = |name: &str| {
             j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) }, 1_000)
                 .unwrap()
@@ -2058,7 +2058,7 @@ pub(crate) mod tests {
         assert_eq!(attempt_max(&doc, Some("v2")), 2.0);
 
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
         let mk = |name: &str| {
             j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) }, 1_000)
                 .unwrap()
@@ -2094,7 +2094,7 @@ pub(crate) mod tests {
         // Без режима «разные варианты» все получают первый.
         let (j2, w2, pid2) = {
             let j = Journal::in_memory().unwrap();
-            let l = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+            let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
             let p = j
                 .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
                 .unwrap()

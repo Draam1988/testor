@@ -41,6 +41,20 @@ pub fn run() {
         let (j, r, class_id) = (journal.clone(), room.clone(), class.id.clone());
         let dev = Router::new()
             .route(
+                "/dev/room",
+                get({
+                    let j = j.clone();
+                    move |Query(q): Query<HashMap<String, String>>| async move {
+                        let label = q.get("label").cloned().unwrap_or_else(|| "Кабинет".into());
+                        let code = q.get("code").map(String::as_str);
+                        match j.room_code_create(&label, code, now_ms()) {
+                            Ok(rc) => format!("{} {}", rc.id, rc.code),
+                            Err(e) => format!("Err({e:?})"),
+                        }
+                    }
+                }),
+            )
+            .route(
                 "/dev/start",
                 get({
                     let (j, r) = (j.clone(), r.clone());
@@ -50,10 +64,16 @@ pub fn run() {
                         } else {
                             LessonMode::Named
                         };
-                        let res = j.start_lesson(mode, Some(&class_id), now_ms());
+                        // ?room=1 — начать урок с первым кодом кабинета (напечатанный QR).
+                        let room_code_id = if q.contains_key("room") {
+                            j.room_codes().ok().and_then(|list| list.first().map(|rc| rc.id.clone()))
+                        } else {
+                            None
+                        };
+                        let res = j.start_lesson(mode, Some(&class_id), room_code_id.as_deref(), now_ms());
                         // Для скриптов проверки — урок без кода; ?code=1 — с кодом, как в программе.
                         if let Ok(l) = &res {
-                            if !q.contains_key("code") {
+                            if !q.contains_key("code") && room_code_id.is_none() {
                                 let _ = j.set_join_code(&l.id, "");
                             }
                         }

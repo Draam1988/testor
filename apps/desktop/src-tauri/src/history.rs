@@ -467,7 +467,7 @@ mod tests {
             .add_students(&c.id, &["Петрова Анна".into(), "Иванов Иван".into(), "Сидоров; Олег".into()], 1)
             .unwrap()
             .added;
-        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), None, 1).unwrap();
         let join = |sid: &str| {
             j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None, code: Some(l.join_code.clone()) }, 2)
                 .unwrap()
@@ -524,7 +524,7 @@ mod tests {
     fn deleting_history() {
         let j = Journal::in_memory().unwrap();
         // Старый урок с работой и ответом.
-        let old = j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        let old = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
         let p = j
             .join_lesson(&JoinRequest { lesson_id: old.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(old.join_code.clone()) }, 1_000)
             .unwrap()
@@ -535,7 +535,7 @@ mod tests {
         j.end_work(&w.id, 1_400).unwrap();
         j.end_lesson(&old.id, 1_500).unwrap();
         // Новый, идущий урок с идущей работой.
-        let cur = j.start_lesson(LessonMode::Open, None, 50_000).unwrap();
+        let cur = j.start_lesson(LessonMode::Open, None, None, 50_000).unwrap();
         let running = j.start_work(&cur.id, &sample_doc(), None, &WorkSettings::default(), None, 50_100).unwrap();
 
         assert!(j.delete_work(&running.id).is_err(), "идущую работу удалить нельзя");
@@ -561,7 +561,7 @@ mod tests {
         use crate::works::tests::{pick, sample_doc};
         use crate::works::WorkSettings;
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let mut doc = sample_doc();
         for n in 0..2u64 {
             let p = j

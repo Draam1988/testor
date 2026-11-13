@@ -1,7 +1,16 @@
 import { ActivityIndicator } from "../components/ActivityIndicator";
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { formatScore, type LessonMode, type LessonView, type Presence, type RosterEntry, type SchoolClass, type Work } from "@testor/shared";
+import {
+  formatScore,
+  type LessonMode,
+  type LessonView,
+  type Presence,
+  type RoomCode,
+  type RosterEntry,
+  type SchoolClass,
+  type Work,
+} from "@testor/shared";
 import {
   classesList,
   lessonEnd,
@@ -9,6 +18,7 @@ import {
   lessonStart,
   lessonView,
   participantRemove,
+  roomCodesList,
   workEnd,
   workExtend,
   workNewCode,
@@ -24,7 +34,7 @@ import { ReviewDialog } from "../components/ReviewDialog";
 import { count, STUDENTS, STUDENTS_GEN } from "../text";
 
 /** Раздел «Урок»: начать урок, показать QR, видеть, кто подключился, вести работу. */
-export function Lesson({ onGoToClasses }: { onGoToClasses: () => void }) {
+export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => void; onGoToCodes: () => void }) {
   const [view, setView] = useState<LessonView | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   // Номер обновления: сводка по вопросам перечитывается при каждом изменении в комнате
@@ -59,7 +69,7 @@ export function Lesson({ onGoToClasses }: { onGoToClasses: () => void }) {
   return view ? (
     <ActiveLesson view={view} rev={rev} onChanged={load} onError={setError} errorBox={errorBox} />
   ) : (
-    <StartLesson onStarted={load} onError={setError} onGoToClasses={onGoToClasses} errorBox={errorBox} />
+    <StartLesson onStarted={load} onError={setError} onGoToClasses={onGoToClasses} onGoToCodes={onGoToCodes} errorBox={errorBox} />
   );
 }
 
@@ -68,16 +78,20 @@ function StartLesson({
   onStarted,
   onError,
   onGoToClasses,
+  onGoToCodes,
   errorBox,
 }: {
   onStarted: () => void;
   onError: (e: string) => void;
   onGoToClasses: () => void;
+  onGoToCodes: () => void;
   errorBox: React.ReactNode;
 }) {
   const [mode, setMode] = useState<LessonMode>("named");
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [classId, setClassId] = useState<string>("");
+  const [codes, setCodes] = useState<RoomCode[]>([]);
+  const [roomCodeId, setRoomCodeId] = useState<string>("");
 
   useEffect(() => {
     classesList()
@@ -87,11 +101,14 @@ function StartLesson({
         if (!list.some((c) => c.studentCount > 0)) setMode("open");
       })
       .catch((e) => onError(String(e)));
+    roomCodesList()
+      .then(setCodes)
+      .catch(() => {});
   }, []);
 
   const start = async () => {
     try {
-      await lessonStart(mode, mode === "named" ? classId : null);
+      await lessonStart(mode, mode === "named" ? classId : null, roomCodeId || null);
       onStarted();
     } catch (e) {
       onError(String(e));
@@ -147,6 +164,28 @@ function StartLesson({
             </select>
           </label>
         ))}
+      <div className="hr" />
+      {codes.length > 0 ? (
+        <label className="class-pick">
+          <span className="label">Код подключения</span>
+          <select className="select" value={roomCodeId} onChange={(e) => setRoomCodeId(e.target.value)}>
+            <option value="">Случайный — новый код для этого урока</option>
+            {codes.map((rc) => (
+              <option key={rc.id} value={rc.id}>
+                {rc.label} · {rc.code} — постоянный (напечатанный плакат)
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <p className="muted small">
+          Плакат с QR в кабинете?{" "}
+          <button className="link" onClick={onGoToCodes}>
+            Создайте код кабинета
+          </button>{" "}
+          — и ученики будут сканировать его, не подходя к компьютеру.
+        </p>
+      )}
       <div className="hr" />
       <button className="btn btn-primary btn-lg" style={{ alignSelf: "flex-start" }} disabled={!canStart} onClick={start}>
         Начать урок <Icon name="arrow" />
@@ -209,7 +248,7 @@ function ActiveLesson({
   const newCode = async () => {
     const ok = await ask({
       title: "Создать новый QR-код?",
-      text: "Уже подключённые ученики останутся в уроке. Старый QR — например, сфотографированный или отправленный в чат — перестанет пускать в урок.",
+      text: "Уже подключённые ученики останутся в уроке. Старый QR — например, сфотографированный или отправленный в чат — перестанет пускать в урок. Если урок начат с кода кабинета, напечатанный плакат снова заработает при следующем уроке с этим кодом.",
       buttons: [
         { id: "cancel", label: "Отмена" },
         { id: "new", label: "Новый QR", kind: "primary" },

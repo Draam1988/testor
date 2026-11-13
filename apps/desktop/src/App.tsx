@@ -11,6 +11,7 @@ import { Editor } from "./screens/Editor";
 import { History } from "./screens/History";
 import { Home } from "./screens/Home";
 import { Lesson } from "./screens/Lesson";
+import { RoomCodes } from "./screens/RoomCodes";
 
 interface EditorState {
   doc: TestDoc;
@@ -110,7 +111,7 @@ export function App() {
         </div>
       )}
       <div className="shell-body">
-        {section === "lesson" && <Lesson onGoToClasses={() => setSection("classes")} />}
+        {section === "lesson" && <Lesson onGoToClasses={() => setSection("classes")} onGoToCodes={() => setSection("codes")} />}
         {section === "tests" && (
           <Home
             onNew={() => setEditor({ doc: newTest(), path: null, key: Date.now() })}
@@ -120,6 +121,7 @@ export function App() {
           />
         )}
         {section === "classes" && <Classes />}
+        {section === "codes" && <RoomCodes />}
         {section === "history" && <History />}
         {section === "connect" && <Connect />}
       </div>

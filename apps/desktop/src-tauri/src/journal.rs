@@ -111,6 +111,14 @@ CREATE TABLE activity_events (
     PRIMARY KEY (attempt_id, event_id)
 );
 CREATE INDEX activity_order ON activity_events(attempt_id, at, event_id);
+", "
+CREATE TABLE room_codes (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+);
 "];
 
 pub struct Journal {
@@ -438,7 +446,7 @@ mod tests {
         let version: i64 = j.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(version as usize, MIGRATIONS.len());
         // Новые таблицы работают.
-        let lesson = j.start_lesson(crate::lessons::LessonMode::Named, Some("c1"), 2).unwrap();
+        let lesson = j.start_lesson(crate::lessons::LessonMode::Named, Some("c1"), None, 2).unwrap();
         assert_eq!(lesson.class_name.as_deref(), Some("5А"));
     }
 

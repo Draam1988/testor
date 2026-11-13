@@ -15,6 +15,7 @@ import type {
   LessonMode,
   LessonView,
   RecentTest,
+  RoomCode,
   SchoolClass,
   ServerInfo,
   Student,
@@ -56,12 +57,19 @@ export const studentRename = (id: string, name: string) => invoke<void>("student
 export const studentDelete = (id: string) => invoke<void>("student_delete", { id });
 
 // Урок
-export const lessonStart = (mode: LessonMode, classId: string | null) =>
-  invoke<Lesson>("lesson_start", { mode, classId });
+export const lessonStart = (mode: LessonMode, classId: string | null, roomCodeId: string | null = null) =>
+  invoke<Lesson>("lesson_start", { mode, classId, roomCodeId });
 export const lessonEnd = () => invoke<void>("lesson_end");
 export const lessonNewCode = () => invoke<string>("lesson_new_code");
 export const lessonView = () => invoke<LessonView | null>("lesson_view");
 export const participantRemove = (participantId: string) => invoke<void>("participant_remove", { participantId });
+
+// Коды кабинетов: постоянные QR-плакаты, которыми начинают уроки
+export const roomCodesList = () => invoke<RoomCode[]>("room_codes_list");
+export const roomCodeCreate = (label: string, code: string | null) =>
+  invoke<RoomCode>("room_code_create", { label, code });
+export const roomCodeRename = (id: string, label: string) => invoke<void>("room_code_rename", { id, label });
+export const roomCodeDelete = (id: string) => invoke<void>("room_code_delete", { id });
 
 // Работа
 export const workStart = (
@@ -69,7 +77,7 @@ export const workStart = (
   sourcePath: string | null,
   settings: WorkSettings,
   assignees: string[] | null,
-  newLesson: { mode: LessonMode; classId: string | null } | null,
+  newLesson: { mode: LessonMode; classId: string | null; roomCodeId: string | null } | null,
 ) => invoke<Work>("work_start", { doc, sourcePath, settings, assignees, newLesson });
 export const workEnd = (workId: string) => invoke<void>("work_end", { workId });
 export const workExtend = (workId: string, minutes: number) => invoke<void>("work_extend", { workId, minutes });

@@ -319,6 +319,16 @@ export interface Lesson {
 /** absent — не подключался; online — на связи; offline — подписан, но связь пропала. */
 export type Presence = "absent" | "online" | "offline";
 
+/** Постоянный код кабинета: напечатанный QR-плакат, которым начинают уроки. */
+export interface RoomCode {
+  id: string;
+  code: string;
+  /** Подпись плаката, например «Кабинет 302». */
+  label: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
 export interface RosterEntry {
   studentId: string | null;
   participantId: string | null;

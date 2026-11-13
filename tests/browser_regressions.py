@@ -203,3 +203,27 @@ for student in state["roster"][:2]:
 assert len(api("/api/state", code=code)["roster"]) == len(state["roster"])
 api("/dev/end")
 print("PASS free work QR stays available to multiple pupils")
+
+# ── Печатный код кабинета: плакат сканируют до урока, урок начинается с него ──
+room = api("/dev/room?label=" + urllib.parse.quote("Кабинет 302") + "&code=TEST2")
+assert not room.startswith("Err"), room
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    # Урока нет — телефон на плакате показывает ожидание, не ошибку.
+    page.goto(f"{BASE}/{room.split()[1]}")
+    expect(page.get_by_text("Урок ещё")).to_be_visible()
+    # Урок начинается с этого же кода — страница сама переходит к подписи.
+    api("/dev/end")
+    api("/dev/start?mode=open&room=1&code=1")
+    eventually(page, lambda: page.locator("#student-name").count() > 0)
+    page.fill("#student-name", "Плакат Кабинета")
+    page.click("form.enter button")
+    eventually(page, lambda: page.get_by_text("Ждём начала работы").count() > 0)
+    assert "Плакат Кабинета" in [e["name"] for e in api("/dev/view")["entries"]]
+    assert errors == [], errors
+    browser.close()
+api("/dev/end")
+print("PASS printed room code waits before lesson and joins when it starts")

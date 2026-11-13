@@ -688,3 +688,17 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 
 .activity-indicator { display: block; font-size: 12px; font-style: normal; line-height: 1.5; margin-top: 3px; }
 .panel-activity { padding: 0 24px 12px; }
+
+/* ── Коды кабинетов ───────────────────────────────────────────── */
+.roomcodes { display: flex; flex-direction: column; gap: 14px; padding: 30px 40px; overflow: auto; }
+.roomcode-addr { max-width: 720px; }
+.roomcode-new { display: flex; gap: 8px; flex-wrap: wrap; }
+.roomcode-new .input { max-width: 320px; }
+.roomcode-new .roomcode-custom { max-width: 240px; }
+.roomcode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; align-content: start; }
+.roomcode-card { display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; border: 1px solid var(--divider); border-radius: 6px; background: var(--surface); }
+.roomcode-card-head { display: flex; align-items: baseline; gap: 8px; }
+.roomcode-label { font-family: var(--font-heading); font-size: 19px; font-weight: 600; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.roomcode-tools { display: flex; gap: 2px; flex: none; }
+.roomcode-code { font-family: var(--font-heading); font-size: 30px; font-weight: 600; letter-spacing: 0.14em; color: var(--accent-700); }
+.roomcode-card-foot { display: flex; gap: 8px; margin-top: 6px; }

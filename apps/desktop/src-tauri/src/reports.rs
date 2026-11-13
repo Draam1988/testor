@@ -513,7 +513,7 @@ mod tests {
         let mut doc = sample_doc();
         doc.questions = vec![matching_question(), ordering_question()];
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, None, 1_000).unwrap();
         let p = j
             .join_lesson(
                 &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) },
@@ -547,7 +547,7 @@ mod tests {
         let mut doc = sample_doc();
         doc.questions = vec![cloze_question()];
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, None, 1_000).unwrap();
         let p = j
             .join_lesson(
                 &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) },
@@ -576,7 +576,7 @@ mod tests {
         let mut doc = sample_doc();
         doc.questions = vec![essay_question()];
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, 1_000).unwrap();
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, None, 1_000).unwrap();
         let mk = |name: &str| {
             j.join_lesson(
                 &crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) },

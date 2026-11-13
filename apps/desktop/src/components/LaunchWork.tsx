@@ -6,13 +6,14 @@ import {
   type LessonMode,
   type LessonView,
   type ResultsPolicy,
+  type RoomCode,
   type RosterEntry,
   type SchoolClass,
   type TestDoc,
   type VariantMode,
   type WorkSettings,
 } from "@testor/shared";
-import { classesList, lessonEnd, lessonView, testOpen, testsDir, workStart } from "../api";
+import { classesList, lessonEnd, lessonView, roomCodesList, testOpen, testsDir, workStart } from "../api";
 import { hasVariants, questionIssues, variantQuestions } from "../model";
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
@@ -62,6 +63,8 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   const [useCurrent, setUseCurrent] = useState(true);
   const [mode, setMode] = useState<LessonMode>("open");
   const [classId, setClassId] = useState("");
+  const [codes, setCodes] = useState<RoomCode[]>([]);
+  const [roomCodeId, setRoomCodeId] = useState("");
   // Кому выдать в текущем уроке: всем (остальным) или отмеченным ученикам.
   const [toAll, setToAll] = useState(true);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -76,6 +79,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
         setClassId(list.find((c) => c.studentCount > 0)?.id ?? "");
       })
       .catch(() => {});
+    roomCodesList().then(setCodes).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -137,7 +141,13 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
     setError(null);
     try {
       if (lesson && !useCurrent) await lessonEnd();
-      await workStart(doc, path, finalSettings, assignees, newLessonNeeded ? { mode, classId: mode === "named" ? classId : null } : null);
+      await workStart(
+        doc,
+        path,
+        finalSettings,
+        assignees,
+        newLessonNeeded ? { mode, classId: mode === "named" ? classId : null, roomCodeId: roomCodeId || null } : null,
+      );
       try {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(finalSettings));
       } catch {
@@ -244,6 +254,22 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                             {classes.map((c) => (
                               <option key={c.id} value={c.id} disabled={c.studentCount === 0}>
                                 {c.name} · {count(c.studentCount, STUDENTS)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {codes.length > 0 && (
+                          <select
+                            className="select"
+                            style={{ marginLeft: 26, marginTop: 8 }}
+                            value={roomCodeId}
+                            onChange={(e) => setRoomCodeId(e.target.value)}
+                            title="Постоянный код кабинета — напечатанный QR-плакат"
+                          >
+                            <option value="">Случайный код урока</option>
+                            {codes.map((rc) => (
+                              <option key={rc.id} value={rc.id}>
+                                {rc.label} · {rc.code} — плакат в кабинете
                               </option>
                             ))}
                           </select>

@@ -2,12 +2,13 @@ import { useState } from "react";
 import { applyTheme, loadTheme, type Theme } from "../theme";
 import { Icon } from "./Icon";
 
-export type Section = "lesson" | "tests" | "classes" | "history" | "connect";
+export type Section = "lesson" | "tests" | "classes" | "codes" | "history" | "connect";
 
 const SECTIONS: [Section, string][] = [
   ["lesson", "Урок"],
   ["tests", "Тесты"],
   ["classes", "Классы"],
+  ["codes", "Коды кабинетов"],
   ["history", "Журнал"],
   ["connect", "Проверка связи"],
 ];

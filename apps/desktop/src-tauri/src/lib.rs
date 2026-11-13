@@ -212,8 +212,9 @@ fn lesson_start(
     room: State<Arc<room::Room>>,
     mode: lessons::LessonMode,
     class_id: Option<String>,
+    room_code_id: Option<String>,
 ) -> AppResult<lessons::Lesson> {
-    let lesson = j.start_lesson(mode, class_id.as_deref(), now_ms())?;
+    let lesson = j.start_lesson(mode, class_id.as_deref(), room_code_id.as_deref(), now_ms())?;
     room.broadcast(room::RoomEvent::LessonStarted);
     Ok(lesson)
 }
@@ -237,6 +238,7 @@ fn lesson_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> 
 struct NewLesson {
     mode: lessons::LessonMode,
     class_id: Option<String>,
+    room_code_id: Option<String>,
 }
 
 /// Запуск работы: в идущем уроке или, для «Раздать», в новом уроке.
@@ -255,7 +257,7 @@ fn work_start(
     let lesson = match (j.active_lesson()?, new_lesson) {
         (Some(lesson), _) => lesson,
         (None, Some(n)) => {
-            let lesson = j.start_lesson(n.mode, n.class_id.as_deref(), now_ms())?;
+            let lesson = j.start_lesson(n.mode, n.class_id.as_deref(), n.room_code_id.as_deref(), now_ms())?;
             room.broadcast(room::RoomEvent::LessonStarted);
             lesson
         }
@@ -309,6 +311,28 @@ fn work_new_code(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>, 
     let code = j.new_work_code(&work_id)?;
     room.notify_teacher();
     Ok(code)
+}
+
+// ── Коды кабинетов ─────────────────────────────────────────────────────
+
+#[tauri::command]
+fn room_codes_list(j: State<Arc<journal::Journal>>) -> AppResult<Vec<lessons::RoomCode>> {
+    j.room_codes()
+}
+
+#[tauri::command]
+fn room_code_create(j: State<Arc<journal::Journal>>, label: String, code: Option<String>) -> AppResult<lessons::RoomCode> {
+    j.room_code_create(&label, code.as_deref(), now_ms())
+}
+
+#[tauri::command]
+fn room_code_rename(j: State<Arc<journal::Journal>>, id: String, label: String) -> AppResult<()> {
+    j.room_code_rename(&id, &label)
+}
+
+#[tauri::command]
+fn room_code_delete(j: State<Arc<journal::Journal>>, id: String) -> AppResult<()> {
+    j.room_code_delete(&id)
 }
 
 #[tauri::command]
@@ -522,6 +546,10 @@ pub fn run() {
             lesson_view,
             participant_remove,
             lesson_new_code,
+            room_codes_list,
+            room_code_create,
+            room_code_rename,
+            room_code_delete,
             work_start,
             work_end,
             work_extend,

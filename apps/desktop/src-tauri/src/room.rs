@@ -390,7 +390,7 @@ mod tests {
             .add_students(&c.id, &["Петрова Анна".into(), "Иванов Иван".into(), "Сидоров Олег".into()], 1)
             .unwrap()
             .added;
-        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), None, 1).unwrap();
         let join = |sid: &str| {
             j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None, code: Some(l.join_code.clone()) }, 2)
                 .unwrap()
@@ -439,7 +439,7 @@ mod tests {
 
         let c = j.create_class("5А", 1).unwrap();
         let s = j.add_students(&c.id, &["Иванов Иван".into(), "Петрова Анна".into()], 1).unwrap().added;
-        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), None, 1).unwrap();
 
         let before = student_state(&j, None, Some(&l.join_code), 0).unwrap();
         assert_eq!(before.lesson.unwrap().class_name.as_deref(), Some("5А"));
@@ -474,7 +474,7 @@ mod tests {
             .add_students(&c.id, &["Аов А".into(), "Бов Б".into(), "Вов В".into(), "Гов Г".into()], 1)
             .unwrap()
             .added;
-        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), None, 1).unwrap();
         let set = WorkSettings::default();
         let start = |list: Option<&[String]>, t| j.start_work(&l.id, &sample_doc(), None, &set, list, t).unwrap();
         let w1 = start(Some(&[s[0].id.clone(), s[1].id.clone()]), 10);

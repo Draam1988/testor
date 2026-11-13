@@ -107,6 +107,43 @@ pub fn code_matches(lesson: &Lesson, code: Option<&str>) -> bool {
     lesson.join_code.is_empty() || code.is_some_and(|c| c.trim().eq_ignore_ascii_case(&lesson.join_code))
 }
 
+/// Постоянный код кабинета: напечатанный заранее QR-плакат, которым уроки начинаются.
+/// Урок при старте берёт код себе; между уроками телефон по этому коду видит «Ждём начала урока».
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomCode {
+    pub id: String,
+    pub code: String,
+    pub label: String,
+    pub created_at: u64,
+    pub last_used_at: Option<u64>,
+}
+
+/// Свой код: буквы и цифры без пробелов. Алфавит шире `CODE_ALPHABET`, потому что
+/// плакат сканируют, а не набирают с бумаги.
+const ROOM_CODE_MIN: usize = 3;
+const ROOM_CODE_MAX: usize = 10;
+
+/// Нормализует введённый учителем код; None — если в нём недопустимые символы или длина.
+pub fn clean_room_code(code: &str) -> Option<String> {
+    let code = code.trim().to_uppercase();
+    let ok = (ROOM_CODE_MIN..=ROOM_CODE_MAX).contains(&code.chars().count())
+        && code.chars().all(|c| c.is_ascii_alphanumeric());
+    ok.then_some(code)
+}
+
+const ROOM_CODE_COLUMNS: &str = "id, code, label, created_at, last_used_at";
+
+fn room_code_from_row(r: &Row) -> rusqlite::Result<RoomCode> {
+    Ok(RoomCode {
+        id: r.get(0)?,
+        code: r.get(1)?,
+        label: r.get(2)?,
+        created_at: r.get::<_, i64>(3)? as u64,
+        last_used_at: r.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+    })
+}
+
 fn participant_from_row(r: &Row) -> rusqlite::Result<Participant> {
     Ok(Participant {
         id: r.get(0)?,
@@ -120,7 +157,15 @@ fn participant_from_row(r: &Row) -> rusqlite::Result<Participant> {
 const PARTICIPANT_COLUMNS: &str = "id, lesson_id, student_id, name, joined_at";
 
 impl Journal {
-    pub fn start_lesson(&self, mode: LessonMode, class_id: Option<&str>, now: u64) -> AppResult<Lesson> {
+    /// Начать урок. `room_code_id` — постоянный код кабинета (см. «Коды кабинетов»):
+    /// урок занимает его себе, иначе код генерируется случайный.
+    pub fn start_lesson(
+        &self,
+        mode: LessonMode,
+        class_id: Option<&str>,
+        room_code_id: Option<&str>,
+        now: u64,
+    ) -> AppResult<Lesson> {
         if self.active_lesson()?.is_some() {
             return Err(AppError::new("Урок уже идёт — сначала завершите его"));
         }
@@ -134,9 +179,20 @@ impl Journal {
                 Some(id)
             }
         };
+        let join_code = match room_code_id {
+            Some(id) => {
+                let code = self.room_code(id)?.ok_or_else(|| AppError::new("Этот код кабинета уже удалён — выберите другой"))?;
+                self.conn().execute(
+                    "UPDATE room_codes SET last_used_at = ?2 WHERE id = ?1",
+                    params![id, now as i64],
+                )?;
+                code.code
+            }
+            None => new_join_code(),
+        };
         self.conn().execute(
             "INSERT INTO lessons (id, mode, class_id, started_at, join_code) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![new_id(), mode.as_str(), class_id, now as i64, new_join_code()],
+            params![new_id(), mode.as_str(), class_id, now as i64, join_code],
         )?;
         self.active_lesson()?
             .ok_or_else(|| AppError::new("Не удалось начать урок"))
@@ -175,6 +231,86 @@ impl Journal {
     pub fn set_join_code(&self, lesson_id: &str, code: &str) -> AppResult<()> {
         self.conn()
             .execute("UPDATE lessons SET join_code = ?2 WHERE id = ?1", params![lesson_id, code])?;
+        Ok(())
+    }
+
+    // ── Коды кабинетов: постоянные QR-плакаты, которыми начинают уроки ────────
+
+    pub fn room_codes(&self) -> AppResult<Vec<RoomCode>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!("SELECT {ROOM_CODE_COLUMNS} FROM room_codes ORDER BY label"))?;
+        let list = stmt.query_map([], room_code_from_row)?.collect::<Result<Vec<_>, _>>()?;
+        Ok(list)
+    }
+
+    fn room_code(&self, id: &str) -> AppResult<Option<RoomCode>> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                &format!("SELECT {ROOM_CODE_COLUMNS} FROM room_codes WHERE id = ?1"),
+                params![id],
+                room_code_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Создать код кабинета. Без `code` — случайный; свой код проходит нормализацию
+    /// (верхний регистр) и не должен совпадать с уже созданными или активным уроком.
+    pub fn room_code_create(&self, label: &str, code: Option<&str>, now: u64) -> AppResult<RoomCode> {
+        let label = label.trim();
+        if label.is_empty() {
+            return Err(AppError::new("Напишите подпись, например «Кабинет 302»"));
+        }
+        let code = match code.map(str::trim).filter(|c| !c.is_empty()) {
+            Some(custom) => {
+                let code = clean_room_code(custom).ok_or_else(|| {
+                    AppError::new("Код — из букв и цифр, от 3 до 10 знаков, без пробелов")
+                })?;
+                if self.room_code_taken(&code)? {
+                    return Err(AppError::new("Такой код уже есть"));
+                }
+                code
+            }
+            None => {
+                // Столкновение маловероятно, но проверяем — код уникален среди кабинетов и урока.
+                loop {
+                    let code = new_join_code();
+                    if !self.room_code_taken(&code)? {
+                        break code;
+                    }
+                }
+            }
+        };
+        let id = new_id();
+        self.conn().execute(
+            "INSERT INTO room_codes (id, code, label, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![id, code, label, now as i64],
+        )?;
+        Ok(RoomCode { id, code, label: label.to_string(), created_at: now, last_used_at: None })
+    }
+
+    /// Код занят: уже создан как код кабинета или это код идущего урока.
+    fn room_code_taken(&self, code: &str) -> AppResult<bool> {
+        if self.active_lesson()?.is_some_and(|l| l.join_code.eq_ignore_ascii_case(code)) {
+            return Ok(true);
+        }
+        Ok(self.room_codes()?.iter().any(|rc| rc.code.eq_ignore_ascii_case(code)))
+    }
+
+    pub fn room_code_rename(&self, id: &str, label: &str) -> AppResult<()> {
+        let label = label.trim();
+        if label.is_empty() {
+            return Err(AppError::new("Напишите подпись, например «Кабинет 302»"));
+        }
+        self.conn()
+            .execute("UPDATE room_codes SET label = ?2 WHERE id = ?1", params![id, label])?;
+        Ok(())
+    }
+
+    /// Удалить код кабинета. Идущий урок, который занял этот код, продолжается:
+    /// он хранит копию кода у себя.
+    pub fn room_code_delete(&self, id: &str) -> AppResult<()> {
+        self.conn().execute("DELETE FROM room_codes WHERE id = ?1", params![id])?;
         Ok(())
     }
 
@@ -341,7 +477,7 @@ mod tests {
             .add_students(&c.id, &["Иванов Иван".into(), "Петрова Анна".into()], 1)
             .unwrap()
             .added;
-        let l = j.start_lesson(LessonMode::Named, Some(&c.id), 10).unwrap();
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), None, 10).unwrap();
         (j, l, students)
     }
 
@@ -359,19 +495,19 @@ mod tests {
     #[test]
     fn only_one_active_lesson() {
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
-        assert!(j.start_lesson(LessonMode::Open, None, 2).is_err());
+        let l = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        assert!(j.start_lesson(LessonMode::Open, None, None, 2).is_err());
         j.end_lesson(&l.id, 3).unwrap();
         assert!(j.active_lesson().unwrap().is_none());
-        assert!(j.start_lesson(LessonMode::Open, None, 4).is_ok());
+        assert!(j.start_lesson(LessonMode::Open, None, None, 4).is_ok());
     }
 
     #[test]
     fn named_lesson_requires_class_with_students() {
         let j = Journal::in_memory().unwrap();
-        assert!(j.start_lesson(LessonMode::Named, None, 1).is_err());
+        assert!(j.start_lesson(LessonMode::Named, None, None, 1).is_err());
         let c = j.create_class("5А", 1).unwrap();
-        assert!(j.start_lesson(LessonMode::Named, Some(&c.id), 1).is_err());
+        assert!(j.start_lesson(LessonMode::Named, Some(&c.id), None, 1).is_err());
     }
 
     #[test]
@@ -401,7 +537,7 @@ mod tests {
     #[test]
     fn open_join_validates_and_dedupes_names() {
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         assert!(join_open(&j, &l, " я ").is_err());
         join_open(&j, &l, "Сидоров  Олег").unwrap();
         assert!(join_open(&j, &l, "сидоров олег").is_err());
@@ -412,7 +548,7 @@ mod tests {
     #[test]
     fn token_invalid_after_lesson_ends_and_join_rejected() {
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let joined = join_open(&j, &l, "Сидоров Олег").unwrap();
         j.end_lesson(&l.id, 2).unwrap();
         assert!(j.participant_by_token(&joined.token).unwrap().is_none());
@@ -422,7 +558,7 @@ mod tests {
     #[test]
     fn join_needs_current_code() {
         let j = Journal::in_memory().unwrap();
-        let l = j.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         assert_eq!(l.join_code.len(), CODE_LEN);
         let req = |code: Option<&str>, name: &str| JoinRequest {
             lesson_id: l.id.clone(),
@@ -446,10 +582,96 @@ mod tests {
     #[test]
     fn stale_lessons_are_ended() {
         let j = Journal::in_memory().unwrap();
-        j.start_lesson(LessonMode::Open, None, 1_000).unwrap();
+        j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
         j.end_stale_lessons(2_000, 5_000).unwrap();
         assert!(j.active_lesson().unwrap().is_some());
         j.end_stale_lessons(10_000, 5_000).unwrap();
         assert!(j.active_lesson().unwrap().is_none());
+    }
+
+    // ── Коды кабинетов ────────────────────────────────────────────────────
+
+    #[test]
+    fn room_code_validates_custom_value() {
+        let j = Journal::in_memory().unwrap();
+        // Свой код нормализуется (регистр) и проверяется на алфавит и длину.
+        assert!(j.room_code_create("Кабинет 302", Some(" 12 "), 1).is_err(), "короче 3 знаков");
+        assert!(j.room_code_create("Кабинет 302", Some("этот код"), 1).is_err(), "русские буквы не подходят");
+        assert!(j.room_code_create("Кабинет 302", Some("очень длинный код"), 1).is_err(), "длиннее 10");
+        let rc = j.room_code_create("Кабинет 302", Some("ab12"), 1).unwrap();
+        assert_eq!(rc.code, "AB12");
+        assert_eq!(rc.label, "Кабинет 302");
+        // Дубликат не пускается — даже в другом регистре.
+        assert!(j.room_code_create("Другой кабинет", Some("ab12"), 2).is_err());
+        // Без своего кода — генерируется случайный из 5 знаков.
+        let generated = j.room_code_create("Кабинет 404", None, 2).unwrap();
+        assert_eq!(generated.code.len(), CODE_LEN);
+        assert_ne!(generated.code, rc.code);
+        assert_eq!(j.room_codes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn room_code_rejects_code_of_running_lesson() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        assert!(j.room_code_create("Кабинет", Some(&l.join_code), 2).is_err());
+    }
+
+    #[test]
+    fn lesson_occupies_room_code_and_updates_last_used() {
+        let j = Journal::in_memory().unwrap();
+        let c = j.create_class("5А", 1).unwrap();
+        let s = j
+            .add_students(&c.id, &["Иванов Иван".into(), "Петрова Анна".into()], 1)
+            .unwrap()
+            .added;
+        let rc = j.room_code_create("Кабинет 302", Some("ABC23"), 1).unwrap();
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), Some(&rc.id), 20).unwrap();
+        // Урок носит код кабинета, и по нему можно подписаться (регистр не важен).
+        assert_eq!(l.join_code, "ABC23");
+        let joined = j
+            .join_lesson(
+                &JoinRequest { lesson_id: l.id.clone(), student_id: Some(s[0].id.clone()), name: None, code: Some("abc23".into()) },
+                30,
+            )
+            .unwrap();
+        assert_eq!(joined.participant.name, "Иванов Иван");
+        let rc = j.room_codes().unwrap().into_iter().next().unwrap();
+        assert_eq!(rc.last_used_at, Some(20));
+        // «Новый QR» перекрывает печатный код до следующего урока с ним.
+        j.set_join_code(&l.id, "NEW22").unwrap();
+        assert!(j
+            .join_lesson(
+                &JoinRequest { lesson_id: l.id.clone(), student_id: Some(s[1].id.clone()), name: None, code: Some("ABC23".into()) },
+                40,
+            )
+            .is_err());
+        j.end_lesson(&l.id, 50).unwrap();
+        let l2 = j.start_lesson(LessonMode::Open, None, Some(&rc.id), 60).unwrap();
+        assert_eq!(l2.join_code, "ABC23", "плакат снова работает");
+    }
+
+    #[test]
+    fn room_code_delete_does_not_break_running_lesson() {
+        let j = Journal::in_memory().unwrap();
+        let rc = j.room_code_create("Кабинет 302", None, 1).unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, Some(&rc.id), 2).unwrap();
+        let joined = join_open(&j, &l, "Сидоров Олег").unwrap();
+        j.room_code_delete(&rc.id).unwrap();
+        assert!(j.room_codes().unwrap().is_empty());
+        // Идущий урок хранит копию кода: подключение и подпись работают.
+        assert!(j.participant_by_token(&joined.token).unwrap().is_some());
+        assert!(join_open(&j, &l, "Новиков Илья").is_ok());
+        // Начать урок по удалённому коду нельзя.
+        assert!(j.start_lesson(LessonMode::Open, None, Some(&rc.id), 3).is_err());
+    }
+
+    #[test]
+    fn room_code_rename_requires_label() {
+        let j = Journal::in_memory().unwrap();
+        let rc = j.room_code_create("Кабинет 302", None, 1).unwrap();
+        j.room_code_rename(&rc.id, "  Левое крыло ").unwrap();
+        assert_eq!(j.room_codes().unwrap()[0].label, "Левое крыло");
+        assert!(j.room_code_rename(&rc.id, "   ").is_err());
     }
 }

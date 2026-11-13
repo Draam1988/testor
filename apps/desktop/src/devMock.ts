@@ -12,6 +12,7 @@ let lesson: any = null;
 let work: any = null;
 let works: any[] = [];
 const participants: { id: string; studentId: string | null; name: string; presence: string }[] = [];
+const roomCodes: { id: string; code: string; label: string; createdAt: number; lastUsedAt: number | null }[] = [];
 const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
 
@@ -231,9 +232,11 @@ const handlers: Record<string, (args: any) => unknown> = {
     const w = works.find((w) => w.id === workId);
     if (w?.deadlineAt) w.deadlineAt += minutes * 60_000;
   },
-  lesson_start: ({ mode, classId }) => {
+  lesson_start: ({ mode, classId, roomCodeId }) => {
     const c = classes.find((c) => c.id === classId);
-    lesson = { joinCode: "K7QX2", id: crypto.randomUUID(), mode, classId: mode === "named" ? classId : null, className: mode === "named" ? c?.name : null, startedAt: Date.now() };
+    const rc = roomCodes.find((rc) => rc.id === roomCodeId);
+    if (rc) rc.lastUsedAt = Date.now();
+    lesson = { joinCode: rc ? rc.code : "K7QX2", id: crypto.randomUUID(), mode, classId: mode === "named" ? classId : null, className: mode === "named" ? c?.name : null, startedAt: Date.now() };
     participants.length = 0;
     // имитация: часть класса подключилась
     if (mode === "named") {
@@ -249,6 +252,36 @@ const handlers: Record<string, (args: any) => unknown> = {
   lesson_new_code: () => {
     lesson.joinCode = Math.random().toString(36).slice(2, 7).toUpperCase();
     return lesson.joinCode;
+  },
+  room_codes_list: () => [...roomCodes].sort((a, b) => a.label.localeCompare(b.label)),
+  room_code_create: ({ label, code }) => {
+    const cleanLabel = clean(label ?? "");
+    if (!cleanLabel) throw "Напишите подпись, например «Кабинет 302»";
+    const normalized = code?.trim().toUpperCase();
+    if (normalized) {
+      if (!/^[A-Z0-9]{3,10}$/.test(normalized)) throw "Код — из букв и цифр, от 3 до 10 знаков, без пробелов";
+      if (roomCodes.some((rc) => rc.code === normalized)) throw "Такой код уже есть";
+    }
+    const rc = {
+      id: crypto.randomUUID(),
+      code: normalized ?? Math.random().toString(36).slice(2, 7).toUpperCase().replace(/[01IL]/g, "X"),
+      label: cleanLabel,
+      createdAt: Date.now(),
+      lastUsedAt: null,
+    };
+    roomCodes.push(rc);
+    return rc;
+  },
+  room_code_rename: ({ id, label }) => {
+    const rc = roomCodes.find((rc) => rc.id === id);
+    if (!rc) throw "Код не найден";
+    const cleanLabel = clean(label ?? "");
+    if (!cleanLabel) throw "Напишите подпись, например «Кабинет 302»";
+    rc.label = cleanLabel;
+  },
+  room_code_delete: ({ id }) => {
+    const i = roomCodes.findIndex((rc) => rc.id === id);
+    if (i >= 0) roomCodes.splice(i, 1);
   },
   lesson_end: () => {
     lesson = null;

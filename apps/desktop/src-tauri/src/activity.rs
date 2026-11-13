@@ -71,7 +71,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal.db");
         let j = Journal::open(&path).unwrap();
-        let lesson = j.start_lesson(LessonMode::Open, None, 1000).unwrap();
+        let lesson = j.start_lesson(LessonMode::Open, None, None, 1000).unwrap();
         let participant = j.join_lesson(&JoinRequest {
             lesson_id: lesson.id.clone(), student_id: None,
             name: Some("Тест Событий".into()), code: Some(lesson.join_code),
