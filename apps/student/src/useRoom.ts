@@ -23,6 +23,11 @@ export function useRoom() {
   const refreshId = useRef(0);
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  // Свежее состояние для обработчика WebSocket без перезапуска соединения.
+  const stateRef = useRef<StudentState | null>(null);
+  stateRef.current = state;
+  // Момент последнего «Проснись!» от учителя: смена значения показывает оверлей.
+  const [wakeAt, setWakeAt] = useState(0);
 
   const setToken = useCallback((t: string | null) => {
     saveToken(t);
@@ -82,7 +87,19 @@ export function useRoom() {
           refresh();
         }, 150 + Math.random() * 300);
       };
-      ws.onmessage = scheduleRefresh;
+      ws.onmessage = (msg) => {
+        try {
+          const ev = JSON.parse(String(msg.data));
+          if (ev?.type === "wake_up") {
+            // «Проснись!» адресный: показывает только тот, чей participantId совпал.
+            if (!ev.participantId || ev.participantId === stateRef.current?.me?.participantId) setWakeAt(Date.now());
+            return;
+          }
+        } catch {
+          /* не событие — просто перечитаем */
+        }
+        scheduleRefresh();
+      };
       ws.onclose = () => {
         setWsOpen(false);
         if (stopped) return;
@@ -129,5 +146,5 @@ export function useRoom() {
   }, [wsOpen, refresh]);
 
   const online = wsOpen || (state !== null && loadError === null);
-  return { state, online, loadError, refresh, setToken, token, clockOffset, revision };
+  return { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt };
 }

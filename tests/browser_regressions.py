@@ -260,3 +260,24 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS result without review shows score only, with review shows correct answers")
+
+# ── «Проснись!»: звонок учителя показывает «НЕ СПИ!» на пару секунд ──
+api("/dev/end")
+api("/dev/start?mode=open")
+api("/dev/work")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    token = join("Разбуженный Ученик")
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ")")
+    page.goto(BASE)
+    expect(page.locator(".work")).to_be_visible()
+    api("/dev/wake?name=" + urllib.parse.quote("Разбуженный"))
+    expect(page.get_by_text("НЕ СПИ!", exact=True)).to_be_visible()
+    # Оверлей исчезает сам.
+    eventually(page, lambda: page.get_by_text("НЕ СПИ!", exact=True).count() == 0)
+    assert page.locator(".work").is_visible(), "после оверлея работа на месте"
+    browser.close()
+api("/dev/end")
+print("PASS wake up shows NE SPI overlay and hides it by itself")

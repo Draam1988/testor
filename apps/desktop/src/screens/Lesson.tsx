@@ -18,6 +18,7 @@ import {
   lessonStart,
   lessonView,
   participantRemove,
+  participantWakeUp,
   roomCodesList,
   workEnd,
   workExtend,
@@ -282,6 +283,16 @@ function ActiveLesson({
     }
   };
 
+  /** «Проснись!» — телефон ученика показывает «НЕ СПИ!» пару секунд. */
+  const wake = async (e: RosterEntry) => {
+    if (!e.participantId) return;
+    try {
+      await participantWakeUp(e.participantId);
+    } catch (err) {
+      onError(String(err));
+    }
+  };
+
   const students = (
     <div className="students">
       <div className="section-head">
@@ -324,6 +335,18 @@ function ActiveLesson({
                 </span>
                 <span className="roster-status">
                   {work && e.progress ? <Progress work={work} entry={e} /> : PRESENCE_LABEL[e.presence]}
+                  {e.participantId && (
+                    <button
+                      className="btn btn-icon roster-reset"
+                      title="Проснись! — на телефоне ученика «НЕ СПИ!» на пару секунд"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        wake(e);
+                      }}
+                    >
+                      <Icon name="bell" size={14} />
+                    </button>
+                  )}
                   {e.participantId && (
                     <button
                       className="btn btn-icon roster-reset"

@@ -346,6 +346,19 @@ fn participant_remove(
     Ok(())
 }
 
+/// «Проснись!»: ученику показывается «НЕ СПИ!» пару секунд.
+#[tauri::command]
+fn participant_wake_up(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+    participant_id: String,
+) -> AppResult<()> {
+    j.participant(&participant_id)?
+        .ok_or_else(|| AppError::new("Ученик уже отключился — кнопка не нужна"))?;
+    room.broadcast(room::RoomEvent::WakeUp { participant_id });
+    Ok(())
+}
+
 #[tauri::command]
 fn work_release_results(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>, work_id: String) -> AppResult<()> {
     j.release_results(&work_id, now_ms())?;
@@ -551,6 +564,7 @@ pub fn run() {
             lesson_end,
             lesson_view,
             participant_remove,
+            participant_wake_up,
             lesson_new_code,
             room_codes_list,
             room_code_create,

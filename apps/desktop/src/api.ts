@@ -64,6 +64,7 @@ export const lessonEnd = () => invoke<void>("lesson_end");
 export const lessonNewCode = () => invoke<string>("lesson_new_code");
 export const lessonView = () => invoke<LessonView | null>("lesson_view");
 export const participantRemove = (participantId: string) => invoke<void>("participant_remove", { participantId });
+export const participantWakeUp = (participantId: string) => invoke<void>("participant_wake_up", { participantId });
 
 // Коды кабинетов: постоянные QR-плакаты, которыми начинают уроки
 export const roomCodesList = () => invoke<RoomCode[]>("room_codes_list");

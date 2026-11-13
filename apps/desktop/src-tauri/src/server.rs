@@ -772,6 +772,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wake_up_reaches_the_phone_of_that_participant() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        let participant_id = body_participant(&s, &token);
+        let mut ws = s.ws(Some(&token)).await;
+        eventually(|| s.presence()[0].1 == Presence::Online).await;
+
+        s.room.broadcast(crate::room::RoomEvent::WakeUp { participant_id: participant_id.clone() });
+        let ev = next_event(&mut ws).await;
+        assert_eq!(ev["type"], "wake_up");
+        assert_eq!(ev["participantId"], participant_id);
+    }
+
+    #[tokio::test]
     async fn leave_frees_the_name() {
         let s = start().await;
         let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();

@@ -381,6 +381,7 @@ export type RoomEvent =
   | { type: "lesson_started" }
   | { type: "lesson_ended" }
   | { type: "kicked"; participantId: string }
+  | { type: "wake_up"; participantId: string }
   | { type: "work_started" }
   | { type: "work_ended" }
   | { type: "time_changed" }

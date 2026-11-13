@@ -265,3 +265,37 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .activity-notice { margin: 0 0 12px; }
 .qmap button.answer-error { color: #a43737; border-color: #a43737; }
+
+/* ── «Проснись!»: оверлей после звонка учителя ────────────────── */
+.wake-up {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  background: var(--bg);
+  animation: wake-pop 0.25s ease-out;
+}
+.wake-up h1 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 64px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--bad);
+}
+.wake-up-bell { color: var(--bad); animation: wake-swing 0.6s ease-in-out 2; }
+.wake-up-hint { margin: 4px 24px; font-size: 15px; color: var(--n700); }
+@keyframes wake-pop {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes wake-swing {
+  0%, 100% { transform: rotate(0); }
+  25% { transform: rotate(12deg); }
+  75% { transform: rotate(-12deg); }
+}

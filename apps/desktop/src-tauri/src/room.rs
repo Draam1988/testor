@@ -31,6 +31,12 @@ pub enum RoomEvent {
         #[serde(rename = "participantId")]
         participant_id: String,
     },
+    /// Учитель нажал «Проснись!»: телефон показывает «НЕ СПИ!» пару секунд.
+    /// Рассылается всем, откликается только тот, чей participantId.
+    WakeUp {
+        #[serde(rename = "participantId")]
+        participant_id: String,
+    },
 }
 
 /// Событие Tauri для окна учителя: состав или статусы комнаты изменились.
@@ -514,5 +520,7 @@ mod tests {
         let json = serde_json::to_string(&RoomEvent::Kicked { participant_id: "p1".into() }).unwrap();
         assert_eq!(json, r#"{"type":"kicked","participantId":"p1"}"#);
         assert_eq!(serde_json::to_string(&RoomEvent::LessonStarted).unwrap(), r#"{"type":"lesson_started"}"#);
+        let json = serde_json::to_string(&RoomEvent::WakeUp { participant_id: "p2".into() }).unwrap();
+        assert_eq!(json, r#"{"type":"wake_up","participantId":"p2"}"#);
     }
 }

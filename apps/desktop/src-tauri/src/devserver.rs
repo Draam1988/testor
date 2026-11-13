@@ -6,6 +6,7 @@
 //!   /dev/start?mode=named|open   начать урок (без кода в адресе; &code=1 — с кодом)
 //!   /dev/end                      завершить урок
 //!   /dev/kick?name=Иванов         сбросить ученика
+//!   /dev/wake?name=Иванов         «Проснись!» — на телефоне «НЕ СПИ!» на пару секунд
 //!   /dev/view                     что видит учитель
 //!   /dev/newcode                  «Новый QR» — новый код урока
 //!   /dev/work?timer=2&shuffle=1   запустить демо-тест (таймер в минутах, перемешивание)
@@ -108,6 +109,24 @@ pub fn run() {
                                 let _ = j.remove_participant(&p.id);
                                 r.broadcast(RoomEvent::Kicked { participant_id: p.id });
                                 format!("сброшен {}", p.name)
+                            }
+                            None => "не найден".into(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/dev/wake",
+                get({
+                    let (j, r) = (j.clone(), r.clone());
+                    move |Query(q): Query<HashMap<String, String>>| async move {
+                        let name = q.get("name").cloned().unwrap_or_default();
+                        let Ok(Some(l)) = j.active_lesson() else { return "нет урока".to_string() };
+                        let found = j.participants(&l.id).unwrap_or_default().into_iter().find(|p| p.name.contains(&name));
+                        match found {
+                            Some(p) => {
+                                r.broadcast(RoomEvent::WakeUp { participant_id: p.id });
+                                format!("разбужен {}", p.name)
                             }
                             None => "не найден".into(),
                         }

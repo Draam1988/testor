@@ -7,6 +7,7 @@ import { lessonCode, useRoom } from "./useRoom";
 import { useActivity } from "./useActivity";
 import { Finished } from "./Finished";
 import { WorkScreen } from "./WorkScreen";
+import { WakeUp } from "./WakeUp";
 
 type Roster = NonNullable<StudentState["roster"]>;
 
@@ -17,7 +18,7 @@ export const splitName = (name: string): [string, string] => {
 };
 
 export function App() {
-  const { state, online, loadError, refresh, setToken, token, clockOffset, revision } = useRoom();
+  const { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt } = useRoom();
   useActivity(token, state?.work?.id ?? null, !!state?.work?.active && state.work.myStatus === "in_progress", clockOffset);
   // Был ли ученик в уроке — чтобы после завершения показать «урок завершён», а не «ещё не начался».
   const [wasInLesson, setWasInLesson] = useState(loadWasInLesson);
@@ -140,6 +141,7 @@ export function App() {
         {(state || loadError) && <span class={offline ? "net off" : "net"}>{offline ? "нет связи" : "на связи"}</span>}
       </header>
       {body()}
+      {wakeAt > 0 && <WakeUp key={wakeAt} />}
     </main>
   );
 }

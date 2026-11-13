@@ -292,6 +292,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     const i = participants.findIndex((p) => p.id === participantId);
     if (i >= 0) participants.splice(i, 1);
   },
+  participant_wake_up: () => undefined,
   history_overview: () =>
     lesson && work
       ? [{ lesson: { ...lesson, endedAt: null }, works: [{ work, participants: 3, finished: 2, avgPercent: 72.5 }] }]
