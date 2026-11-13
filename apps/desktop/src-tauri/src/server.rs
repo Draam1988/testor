@@ -14,8 +14,9 @@ use futures_util::{SinkExt, StreamExt};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;
@@ -23,7 +24,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::answer::Answer;
 use crate::error::AppError;
 use crate::journal::Journal;
-use crate::lessons::{JoinRequest, Participant};
+use crate::lessons::{JoinRequest, LessonMode, Participant};
 use crate::works::{AttemptStatus, Work};
 use crate::now_ms;
 use crate::room::{self, Room, RoomEvent};
@@ -190,8 +191,16 @@ struct JoinResponse {
 
 async fn join(State(ctx): State<ServerCtx>, Json(req): Json<JoinRequest>) -> ApiResult<JoinResponse> {
     let joined = ctx.journal.join_lesson(&req, now_ms())?;
-    // Остальные телефоны на экране выбора должны увидеть, что имя занято.
-    ctx.room.broadcast(RoomEvent::Refresh);
+    // Остальные телефоны на экране выбора должны увидеть, что имя занято (только именной режим:
+    // в открытом чужая подпись ничего не меняет, а класс входит по одному — без лишней волны
+    // перечитываний на всю комнату). Окно учителя обновляется в обоих режимах.
+    if let Ok(Some(lesson)) = ctx.journal.active_lesson() {
+        if lesson.mode == LessonMode::Named {
+            ctx.room.broadcast(RoomEvent::Refresh);
+        } else {
+            ctx.room.notify_teacher();
+        }
+    }
     Ok(Json(JoinResponse { token: joined.token, participant_id: joined.participant.id }))
 }
 
@@ -510,7 +519,7 @@ async fn handle_socket(socket: WebSocket, ctx: ServerCtx, token: Option<String>)
 }
 
 /// Файлы сайта ученика. Неизвестные пути отдают index.html (одностраничное приложение).
-async fn static_file(uri: Uri) -> Response {
+async fn static_file(uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     if path.starts_with("api/") {
         return StatusCode::NOT_FOUND.into_response();
@@ -530,6 +539,23 @@ async fn static_file(uri: Uri) -> Response {
     } else {
         "no-cache"
     };
+
+    // Класс приходит по Wi-Fi: 30–40 телефонов одновременно забирают сайт,
+    // поэтому крупные текстовые файлы отдаём сжатыми (MathJax: 1,6 МБ → ~0,6 МБ).
+    if let Some(gzipped) = gzip_accepted(&headers, path, mime.as_ref(), &file.data) {
+        // Bytes::from_owner держит Arc<Vec<u8>> без копирования содержимого.
+        let body = axum::body::Bytes::from_owner(gzipped);
+        return (
+            [
+                (header::CONTENT_TYPE, mime.as_ref().to_string()),
+                (header::CACHE_CONTROL, cache.to_string()),
+                (header::CONTENT_ENCODING, "gzip".to_string()),
+            ],
+            body,
+        )
+            .into_response();
+    }
+
     (
         [
             (header::CONTENT_TYPE, mime.as_ref().to_string()),
@@ -538,6 +564,37 @@ async fn static_file(uri: Uri) -> Response {
         file.data,
     )
         .into_response()
+}
+
+/// Сжатые копии сайта: файлы вшиты и неизменны, сжимаются по одному разу.
+fn gzip_accepted(headers: &HeaderMap, path: &str, mime: &str, data: &[u8]) -> Option<Arc<[u8]>> {
+    fn compressible(mime: &str) -> bool {
+        mime.starts_with("text/") || matches!(mime, "application/javascript" | "image/svg+xml" | "application/json")
+    }
+    fn accepts_gzip(headers: &HeaderMap) -> bool {
+        headers
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(',')
+                    .any(|part| part.trim().split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("gzip"))
+            })
+    }
+    if !compressible(mime) || data.len() < 1024 || !accepts_gzip(headers) {
+        return None;
+    }
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, Arc<[u8]>>>> = std::sync::OnceLock::new();
+    // Ключ только для функции сжатия: путь уже проверен выше, в карту попадают сжимаемые файлы.
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = guard.get(path) {
+        return Some(cached.clone());
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 4), flate2::Compression::default());
+    encoder.write_all(data).ok()?;
+    let compressed: Arc<[u8]> = encoder.finish().ok()?.into();
+    guard.insert(path.to_string(), compressed.clone());
+    Some(compressed)
 }
 
 #[cfg(test)]
@@ -644,7 +701,7 @@ mod tests {
             .add_students(&c.id, &["Иванов Иван".into(), "Петрова Анна".into()], 1)
             .unwrap()
             .added;
-        let lesson = s.journal.start_lesson(LessonMode::Named, Some(&c.id), 1).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Named, Some(&c.id), None, 1).unwrap();
         s.room.broadcast(RoomEvent::LessonStarted);
         assert_eq!(next_event(&mut anon).await["type"], "lesson_started");
 
@@ -704,7 +761,7 @@ mod tests {
     #[tokio::test]
     async fn presence_drops_when_phone_disconnects() {
         let s = start().await;
-        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
 
@@ -717,7 +774,7 @@ mod tests {
     #[tokio::test]
     async fn leave_frees_the_name() {
         let s = start().await;
-        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap();
         let res = s
@@ -752,7 +809,7 @@ mod tests {
     async fn work_flow_hides_correct_answers_and_grades_on_server() {
         use crate::works::{tests::sample_doc, WorkSettings};
         let s = start().await;
-        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
 
@@ -837,7 +894,7 @@ mod tests {
     async fn results_follow_policy_and_hide_correct_answers() {
         use crate::works::{tests::sample_doc, ResultsPolicy, WorkSettings};
         let s = start().await;
-        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
         let settings = WorkSettings { results: ResultsPolicy::Manual, ..Default::default() };
@@ -885,7 +942,7 @@ mod tests {
     async fn short_answer_over_http() {
         use crate::works::{tests::sample_doc_all_types, WorkSettings};
         let s = start().await;
-        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
         s.journal
@@ -924,7 +981,7 @@ mod tests {
             WorkSettings,
         };
         let s = start().await;
-        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
         let mut doc = sample_doc();
@@ -974,7 +1031,7 @@ mod tests {
     async fn activity_is_deduplicated_persistent_and_scoped_to_attempt() {
         let s = start().await;
         let now = now_ms();
-        let lesson = s.journal.start_lesson(LessonMode::Open, None, now - 30_000).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, now - 30_000).unwrap();
         let (_, joined) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Проверка Уходов" })).await;
         let token = joined["token"].as_str().unwrap();
         let w = s.journal.start_work(&lesson.id, &crate::works::tests::sample_doc(), None, &Default::default(), None, now - 20_000).unwrap();
@@ -1015,7 +1072,7 @@ mod tests {
     #[tokio::test]
     async fn open_join_errors_are_readable() {
         let s = start().await;
-        let lesson = s.journal.start_lesson(LessonMode::Open, None, 1).unwrap();
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let (code, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": " " })).await;
         assert_eq!(code, 409);
         assert_eq!(body["error"], "Введите фамилию и имя");

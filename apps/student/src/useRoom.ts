@@ -57,6 +57,8 @@ export function useRoom() {
     let retryTimer = 0;
     let retryDelay = RETRY_MIN_MS;
     let stopped = false;
+    // Отложенное перечитывание после событий WebSocket (один на пачку событий).
+    let refreshTimer = 0;
 
     const connect = () => {
       if (stopped) return;
@@ -70,7 +72,17 @@ export function useRoom() {
       };
       // Любое событие (урок начат/завершён, ученика сбросили…) — перечитываем состояние:
       // сервер сам скажет, что теперь показывать. Если нас сбросили, me станет null.
-      ws.onmessage = () => refresh();
+      // События приходят пачками (вход класса, сброс учеников, результаты всем) —
+      // перечитываем один раз на пачку, с небольшой случайной задержкой,
+      // чтобы 30–40 телефонов не поднимали волну запросов в одну и ту же миллисекунду.
+      const scheduleRefresh = () => {
+        if (refreshTimer) return;
+        refreshTimer = window.setTimeout(() => {
+          refreshTimer = 0;
+          refresh();
+        }, 150 + Math.random() * 300);
+      };
+      ws.onmessage = scheduleRefresh;
       ws.onclose = () => {
         setWsOpen(false);
         if (stopped) return;
@@ -96,6 +108,7 @@ export function useRoom() {
     return () => {
       stopped = true;
       clearTimeout(retryTimer);
+      clearTimeout(refreshTimer);
       document.removeEventListener("visibilitychange", onVisible);
       ws?.close();
     };

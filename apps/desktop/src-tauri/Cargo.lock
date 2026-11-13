@@ -4296,6 +4296,7 @@ dependencies = [
  "base64 0.23.1",
  "calamine",
  "fastrand",
+ "flate2",
  "futures-util",
  "local-ip-address",
  "mime_guess",
