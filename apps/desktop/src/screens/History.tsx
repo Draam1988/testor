@@ -2,12 +2,13 @@ import { ActivityIndicator } from "../components/ActivityIndicator";
 import { useEffect, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { formatScore, type LessonSummary, type WorkResults } from "@testor/shared";
-import { historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, testsDir } from "../api";
+import { classesList, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, testsDir } from "../api";
 import { Radio } from "../components/Controls";
 import { useDialog } from "../components/Dialog";
 import { AttemptDetail } from "../components/AttemptDetail";
 import { ReviewDialog } from "../components/ReviewDialog";
 import { QuestionStats } from "../components/QuestionStats";
+import { ClassMatrix } from "../components/ClassMatrix";
 import { Icon } from "../components/Icon";
 import { count, plural, POINTS, QUESTIONS } from "../text";
 
@@ -17,8 +18,11 @@ const dateTime = (ms: number) => {
   return `${d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })}, ${d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
 };
 
-/** Журнал: проведённые уроки и работы, результаты, выгрузка в Excel. */
+/** Журнал: «ученики × работы» по классам и лента всех работ. */
 export function History() {
+  const [classes, setClasses] = useState<{ id: string; name: string }[]>([]);
+  const [classId, setClassId] = useState<string | null>(null);
+  const [mode, setMode] = useState<"class" | "works">("class");
   const [lessons, setLessons] = useState<LessonSummary[] | null>(null);
   const [workId, setWorkId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +35,12 @@ export function History() {
       .catch((e) => setError(String(e)));
 
   useEffect(() => {
+    classesList()
+      .then((list) => {
+        setClasses(list.map((c) => ({ id: c.id, name: c.name })));
+        if (list.length > 0) setClassId((cur) => cur ?? list[0].id);
+      })
+      .catch((e) => setError(String(e)));
     load();
   }, [workId]);
 
@@ -54,24 +64,115 @@ export function History() {
 
   if (workId) return <WorkResultsView workId={workId} onBack={() => setWorkId(null)} />;
 
+  const selectedClass = classes.find((c) => c.id === classId);
   return (
-    <div className="page">
+    <div className="page journal">
       <div className="page-head">
         <div className="title-block">
           <div className="kicker">История работ</div>
           <h1 className="page-title">Журнал</h1>
         </div>
-        {lessons && lessons.length > 0 && (
-          <button className="btn btn-secondary btn-tall" onClick={() => setClearOpen(true)}>
-            <Icon name="trash" /> Очистить журнал…
-          </button>
-        )}
+        <div className="page-actions">
+          <div className="seg" role="radiogroup" aria-label="Вид журнала">
+            <button className={mode === "class" ? "on" : ""} onClick={() => setMode("class")} role="radio" aria-checked={mode === "class"}>
+              По классам
+            </button>
+            <button className={mode === "works" ? "on" : ""} onClick={() => setMode("works")} role="radio" aria-checked={mode === "works"}>
+              Все работы
+            </button>
+          </div>
+          {mode === "works" && lessons && lessons.length > 0 && (
+            <button className="btn btn-secondary btn-tall" onClick={() => setClearOpen(true)}>
+              <Icon name="trash" /> Очистить журнал…
+            </button>
+          )}
+        </div>
       </div>
       {error && <div className="alert">{error}</div>}
+
+      {mode === "class" ? (
+        <>
+          <div className="journal-tabs">
+            {classes.map((c) => (
+              <button key={c.id} className={`journal-tab${c.id === classId ? " on" : ""}`} onClick={() => setClassId(c.id)}>
+                {c.name}
+              </button>
+            ))}
+            <button className={`journal-tab${classId === null ? " on" : ""}`} onClick={() => setClassId(null)}>
+              Без класса
+            </button>
+          </div>
+          {classes.length === 0 && (
+            <p className="empty-note">Классов пока нет — создайте их в разделе «Классы». Открытые уроки без класса попадут на вкладку «Без класса».</p>
+          )}
+          <ClassMatrix classId={classId} classLabel={selectedClass?.name ?? "Без класса"} onOpenWork={setWorkId} />
+        </>
+      ) : (
+        <WorksFeed lessons={lessons} onDeleteLesson={deleteLesson} onOpenWork={setWorkId} />
+      )}
+
+      {clearOpen && lessons && (
+        <ClearHistory
+          lessons={lessons}
+          onClose={() => setClearOpen(false)}
+          onCleared={() => {
+            setClearOpen(false);
+            load();
+          }}
+          onError={setError}
+        />
+      )}
+      {dialog}
+    </div>
+  );
+}
+
+/** Лента всех работ: поиск по названию и фильтр по классу. */
+function WorksFeed({
+  lessons,
+  onDeleteLesson,
+  onOpenWork,
+}: {
+  lessons: LessonSummary[] | null;
+  onDeleteLesson: (l: LessonSummary) => void;
+  onOpenWork: (workId: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [classFilter, setClassFilter] = useState("все");
+
+  const classNames = [...new Set((lessons ?? []).map(({ lesson }) => lesson.className ?? "Без класса"))];
+  const filtered = (lessons ?? []).filter(({ lesson, works }) => {
+    if (classFilter !== "все" && (lesson.className ?? "Без класса") !== classFilter) return false;
+    if (query.trim()) {
+      const q = query.trim().toLowerCase();
+      if (!works.some((w) => w.work.title.toLowerCase().includes(q))) return false;
+    }
+    return true;
+  });
+
+  return (
+    <>
+      <div className="journal-filters">
+        <input
+          className="input journal-search"
+          placeholder="Поиск по названию работы…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <select className="select" value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
+          <option value="все">Все классы</option>
+          {classNames.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </div>
       {lessons && lessons.length === 0 && (
         <p className="empty-note">Здесь появятся проведённые работы: кто писал, баллы, оценки и разбор по вопросам.</p>
       )}
-      {lessons?.map(({ lesson, works }) => (
+      {lessons && lessons.length > 0 && filtered.length === 0 && <p className="empty-note">Под фильтр ничего не попало.</p>}
+      {filtered.map(({ lesson, works }) => (
         <div key={lesson.id} className="jr-lesson">
           <div className="jr-head">
             <span className="jr-date">{dateTime(lesson.startedAt)}</span>
@@ -83,14 +184,14 @@ export function History() {
               <button
                 className="btn btn-icon jr-delete"
                 title="Удалить урок из журнала"
-                onClick={() => deleteLesson({ lesson, works })}
+                onClick={() => onDeleteLesson({ lesson, works })}
               >
                 <Icon name="trash" />
               </button>
             )}
           </div>
           {works.map((w) => (
-            <button key={w.work.id} className="jr-row" onClick={() => setWorkId(w.work.id)}>
+            <button key={w.work.id} className="jr-row" onClick={() => onOpenWork(w.work.id)}>
               <span className="lib-title">{w.work.title}</span>
               <span className="num muted">
                 {new Date(w.work.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
@@ -115,19 +216,7 @@ export function History() {
           ))}
         </div>
       ))}
-      {clearOpen && lessons && (
-        <ClearHistory
-          lessons={lessons}
-          onClose={() => setClearOpen(false)}
-          onCleared={() => {
-            setClearOpen(false);
-            load();
-          }}
-          onError={setError}
-        />
-      )}
-      {dialog}
-    </div>
+    </>
   );
 }
 

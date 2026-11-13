@@ -439,6 +439,12 @@ fn history_overview(j: State<Arc<journal::Journal>>) -> AppResult<Vec<history::L
     history::overview(&j)
 }
 
+/// Журнал класса «ученики × работы»; без класса — открытые уроки.
+#[tauri::command]
+fn history_class(j: State<Arc<journal::Journal>>, class_id: Option<String>) -> AppResult<history::ClassJournal> {
+    history::class_journal(&j, class_id.as_deref())
+}
+
 #[tauri::command]
 fn history_work(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<history::WorkResults> {
     history::work_results(&j, &work_id)
@@ -568,6 +574,7 @@ pub fn run() {
             review_answer,
             attempt_detail,
             history_overview,
+            history_class,
             history_work,
             history_export_xlsx,
             history_delete_work,

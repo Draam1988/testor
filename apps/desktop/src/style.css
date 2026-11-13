@@ -702,3 +702,36 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .roomcode-tools { display: flex; gap: 2px; flex: none; }
 .roomcode-code { font-family: var(--font-heading); font-size: 30px; font-weight: 600; letter-spacing: 0.14em; color: var(--accent-700); }
 .roomcode-card-foot { display: flex; gap: 8px; margin-top: 6px; }
+
+/* ── Журнал класса: ученики × работы ──────────────────────────── */
+.journal-tabs { display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
+.journal-tab { flex: none; height: 40px; padding: 0 18px; border: 1px solid var(--divider); border-radius: 6px; background: transparent; color: var(--text); font-family: var(--font-heading); font-size: 17px; font-weight: 600; cursor: pointer; }
+.journal-tab.on { border-color: var(--accent); background: var(--accent-a07); color: var(--accent-700); }
+.journal-filters { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+.journal-search { max-width: 320px; }
+
+.jmatrix-wrap { overflow-x: auto; padding-bottom: 8px; }
+.jmatrix { border-collapse: separate; border-spacing: 0; min-width: 100%; }
+.jmatrix th, .jmatrix td { border-bottom: 1px solid var(--divider); padding: 0; }
+.jmatrix thead th { position: sticky; top: 0; background: var(--bg); z-index: 2; }
+.jm-day { padding: 8px 6px 4px; font-family: var(--font-heading); font-size: 15px; font-weight: 600; text-align: center; border-left: 1px solid var(--divider) !important; }
+.jm-work { border-left: 1px solid var(--divider); padding: 2px 4px 8px; }
+.jm-work-btn { display: flex; flex-direction: column; align-items: center; gap: 1px; width: 100%; min-width: 92px; padding: 4px 6px; border: none; background: transparent; color: var(--text); cursor: pointer; }
+.jm-work-btn:hover .jm-work-title { color: var(--accent-700); }
+.jm-work-time { font-size: 11px; color: var(--n600); }
+.jm-work-title { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.3; }
+.jm-name { position: sticky; left: 0; z-index: 1; background: var(--bg); text-align: left; padding: 6px 14px 6px 8px !important; min-width: 190px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.jmatrix thead .jm-name { z-index: 3; }
+.jm-n { display: inline-block; width: 22px; font-size: 12px; }
+.jm-cell { text-align: center; padding: 5px 6px !important; border-left: 1px solid var(--divider); min-width: 74px; }
+.jm-cell.empty { color: var(--n600); }
+.jm-grade { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 32px; border-radius: 6px; border: 1px solid var(--divider); background: var(--surface); color: var(--text); font-family: var(--font-heading); font-size: 18px; font-weight: 600; cursor: pointer; position: relative; }
+.jm-grade.g5 { background: var(--ok-a12, rgba(63, 122, 77, 0.12)); color: var(--ok); border-color: transparent; }
+.jm-grade.g4 { background: rgba(63, 122, 77, 0.08); color: var(--ok); border-color: transparent; }
+.jm-grade.g3 { background: rgba(182, 130, 53, 0.12); color: var(--accent-700); border-color: transparent; }
+.jm-grade.g2 { background: rgba(158, 58, 44, 0.12); color: var(--bad); border-color: transparent; }
+.jm-grade.pending::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.jm-grade:hover { border-color: var(--accent); }
+.jm-avg td { font-weight: 600; font-size: 13px; color: var(--n700); background: var(--surface); }
+.jm-avg .jm-name { font-weight: 400; }
+.jmatrix-hint { margin-top: 10px; }

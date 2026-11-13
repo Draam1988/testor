@@ -5,6 +5,7 @@ import type {
   Draft,
   DraftInfo,
   AttemptReport,
+  ClassJournal,
   LessonSummary,
   LibraryItem,
   QuestionHistory,
@@ -92,6 +93,7 @@ export const attemptDetail = (workId: string, participantId: string) =>
 
 // Журнал работ
 export const historyOverview = () => invoke<LessonSummary[]>("history_overview");
+export const historyClass = (classId: string | null) => invoke<ClassJournal>("history_class", { classId });
 export const historyWork = (workId: string) => invoke<WorkResults>("history_work", { workId });
 export const historyExportXlsx = (workId: string, started: string, path: string) =>
   invoke<void>("history_export_xlsx", { workId, started, path });

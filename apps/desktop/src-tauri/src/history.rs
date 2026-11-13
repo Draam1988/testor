@@ -6,6 +6,7 @@ use crate::lessons::{Lesson, LessonMode};
 use crate::reports::attempt_report;
 use crate::test_file::TestDoc;
 use crate::works::{percent, AttemptStatus, Work};
+use rusqlite::params;
 use serde::Serialize;
 use std::path::Path;
 
@@ -61,6 +62,8 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
 pub struct ResultRow {
     pub activity: crate::activity::ActivitySummary,
     pub participant_id: String,
+    /// Ученик из списка класса; None — имя введено вручную (открытый урок).
+    pub student_id: Option<String>,
     pub name: String,
     pub status: AttemptStatus,
     pub answered: u32,
@@ -104,6 +107,7 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
         rows.push(ResultRow {
             activity: report.activity.clone(),
             participant_id: p.id.clone(),
+            student_id: p.student_id.clone(),
             name: p.name.clone(),
             status: attempt.status,
             answered: prog.map_or(0, |x| x.answered),
@@ -149,6 +153,130 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
         rows,
         absent,
     })
+}
+
+// ── Журнал класса: ученики × работы, как в бумажном журнале ────────────────
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalStudent {
+    /// Ученик из списка класса; для открытых уроков — имя-идентификатор.
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalColumn {
+    pub work_id: String,
+    pub started_at: u64,
+    pub title: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalCell {
+    pub row_id: String,
+    pub work_id: String,
+    /// Попытка ученика в этой работе — для открытия разбора из клетки.
+    pub participant_id: String,
+    pub grade: Option<u8>,
+    pub score: Option<f64>,
+    pub percent: Option<f64>,
+    pub status: AttemptStatus,
+    pub pending_review: bool,
+    pub variant: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassJournal {
+    /// «5А»; None — работы уроков без класса (открытые уроки).
+    pub class_name: Option<String>,
+    pub rows: Vec<JournalStudent>,
+    /// Работы класса по порядку проведения.
+    pub columns: Vec<JournalColumn>,
+    pub cells: Vec<JournalCell>,
+}
+
+/// Строки журнала: список класса по алфавиту или уникальные имена открытых уроков.
+fn journal_rows(journal: &Journal, class_id: Option<&str>, names: &[String]) -> AppResult<Vec<JournalStudent>> {
+    match class_id {
+        Some(id) => {
+            let mut rows: Vec<JournalStudent> = journal
+                .students(id)?
+                .into_iter()
+                .map(|s| JournalStudent { id: s.id, name: s.name })
+                .collect();
+            rows.sort_by_key(|s| sort_key(&s.name));
+            Ok(rows)
+        }
+        None => {
+            let mut seen: Vec<JournalStudent> = Vec::new();
+            for name in names {
+                let key = sort_key(name);
+                if !seen.iter().any(|s| sort_key(&s.name) == key) {
+                    seen.push(JournalStudent { id: format!("имя:{key}"), name: name.clone() });
+                }
+            }
+            seen.sort_by_key(|s| sort_key(&s.name));
+            Ok(seen)
+        }
+    }
+}
+
+/// Журнал класса: строки — ученики, колонки — все работы уроков этого класса
+/// по порядку проведения, в клетках — итог попытки. Работы идутущих уроков тоже
+/// видны (статус «в процессе»). `class_id` без значения — открытые уроки без класса.
+pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<ClassJournal> {
+    // Блокировка соединения — только на время запроса колонок: дальше
+    // вызывается work_results, которая берёт её же.
+    let works: Vec<JournalColumn> = {
+        let conn = journal.conn();
+        let mut stmt = conn.prepare(
+            "SELECT w.id, w.started_at, w.title FROM works w
+             JOIN lessons l ON l.id = w.lesson_id
+             WHERE (?1 IS NULL AND l.class_id IS NULL) OR l.class_id = ?1
+             ORDER BY w.started_at, w.id",
+        )?;
+        let rows = stmt
+            .query_map(params![class_id], |r| {
+                Ok(JournalColumn { work_id: r.get(0)?, started_at: r.get::<_, i64>(1)? as u64, title: r.get(2)? })
+            })?
+            .collect::<Result<_, _>>()?;
+        rows
+    };
+
+    let class_name = match class_id {
+        Some(id) => journal.classes()?.into_iter().find(|c| c.id == id).map(|c| c.name),
+        None => None,
+    };
+
+    let mut cells = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for column in &works {
+        let results = work_results(journal, &column.work_id)?;
+        for row in &results.rows {
+            names.push(row.name.clone());
+            let row_id = match (&row.student_id, class_id) {
+                (Some(sid), Some(_)) => sid.clone(),
+                _ => format!("имя:{}", sort_key(&row.name)),
+            };
+            cells.push(JournalCell {
+                row_id,
+                work_id: column.work_id.clone(),
+                participant_id: row.participant_id.clone(),
+                grade: row.grade,
+                score: row.score,
+                percent: row.percent,
+                status: row.status,
+                pending_review: row.pending_review,
+                variant: row.variant.clone(),
+            });
+        }
+    }
+    let rows = journal_rows(journal, class_id, &names)?;
+    Ok(ClassJournal { class_name, rows, columns: works, cells })
 }
 
 // ── Очистка журнала ─────────────────────────────────────────────────────────
@@ -593,5 +721,80 @@ mod tests {
         doc.questions[0].text = "Другой текст".into();
         let h = question_history(&j, "/tests/a.test", &doc).unwrap();
         assert!(h.iter().find(|x| x.question_id == "q1").unwrap().changed);
+    }
+
+    #[test]
+    fn class_journal_matrix() {
+        let j = Journal::in_memory().unwrap();
+        let c = j.create_class("5А", 1).unwrap();
+        let st = j
+            .add_students(&c.id, &["Петрова Анна".into(), "Иванов Иван".into(), "Сидоров Олег".into()], 1)
+            .unwrap()
+            .added;
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), None, 10).unwrap();
+        let join = |sid: &str| {
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: Some(sid.into()), name: None, code: Some(l.join_code.clone()) }, 11)
+                .unwrap()
+                .participant
+                .id
+        };
+        let petrova = join(&st[0].id);
+        // Первая работа: написана и завершена.
+        let w1 = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 100).unwrap();
+        let a1 = j.open_attempt(&w1, &petrova, 120).unwrap();
+        j.save_answer(&w1, &a1, "q1", &crate::works::tests::pick(&["a"]), 121).unwrap();
+        j.save_answer(&w1, &a1, "q2", &crate::works::tests::pick(&["d", "f"]), 122).unwrap();
+        j.submit_attempt(&w1, &a1, 123).unwrap();
+        j.end_work(&w1.id, 125).unwrap();
+        // Вторая работа: начата и не сдана.
+        let w2 = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 130).unwrap();
+        j.open_attempt(&w2, &petrova, 140).unwrap();
+
+        let m = class_journal(&j, Some(&c.id)).unwrap();
+        assert_eq!(m.class_name.as_deref(), Some("5А"));
+        // Строки — весь класс по алфавиту, включая не писавших.
+        let row_names: Vec<_> = m.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(row_names, ["Иванов Иван", "Петрова Анна", "Сидоров Олег"]);
+        // Колонки — работы по порядку проведения.
+        assert_eq!(m.columns.iter().map(|c| c.work_id.as_str()).collect::<Vec<_>>(), [w1.id.as_str(), w2.id.as_str()]);
+        let cell = |row: &str, work: &str| m.cells.iter().find(|c| c.row_id == row && c.work_id == work);
+        let petrova_id = &st[0].id;
+        let first = cell(petrova_id, &w1.id).unwrap();
+        assert_eq!((first.grade, first.status), (Some(5), AttemptStatus::Submitted));
+        // Вторую работу Петрова открыла и не сдала — клетка «в процессе».
+        assert_eq!(cell(petrova_id, &w2.id).unwrap().status, AttemptStatus::InProgress);
+        // Иванов и Сидоров в работы не попали — клеток у них нет.
+        assert!(m.cells.iter().all(|c| c.row_id != st[1].id && c.row_id != st[2].id));
+        // Чужой класс — пусто.
+        let other = j.create_class("6Б", 2).unwrap();
+        assert!(class_journal(&j, Some(&other.id)).unwrap().columns.is_empty());
+    }
+
+    #[test]
+    fn class_journal_without_class_groups_open_lessons() {
+        let j = Journal::in_memory().unwrap();
+        let l1 = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
+        let join = |l: &crate::lessons::Lesson, name: &str| {
+            j.join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) }, 10)
+                .unwrap()
+                .participant
+        };
+        let p1 = join(&l1, "Федоров Гриша");
+        let w1 = j.start_work(&l1.id, &sample_doc(), None, &WorkSettings::default(), None, 100).unwrap();
+        let a = j.open_attempt(&w1, &p1.id, 110).unwrap();
+        j.submit_attempt(&w1, &a, 120).unwrap();
+        // Первый урок завершаем, чтобы можно было начать второй.
+        j.end_lesson(&l1.id, 1_500).unwrap();
+        let l2 = j.start_lesson(LessonMode::Open, None, None, 2_000).unwrap();
+        let p2 = join(&l2, "федоров гриша"); // то же имя в другом регистре — одна строка
+        let w2 = j.start_work(&l2.id, &sample_doc(), None, &WorkSettings::default(), None, 200).unwrap();
+        j.open_attempt(&w2, &p2.id, 210).unwrap();
+
+        let m = class_journal(&j, None).unwrap();
+        assert!(m.class_name.is_none());
+        assert_eq!(m.rows.len(), 1, "одно имя — одна строка");
+        assert_eq!(m.columns.len(), 2);
+        let row_id = &m.rows[0].id;
+        assert_eq!(m.cells.iter().filter(|c| c.row_id == *row_id).count(), 2, "обе работы в строке");
     }
 }

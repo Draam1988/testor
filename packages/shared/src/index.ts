@@ -640,9 +640,47 @@ export interface LessonSummary {
   works: WorkSummary[];
 }
 
+/** Журнал класса «ученики × работы» — как в бумажном журнале. */
+export interface ClassJournal {
+  /** «5А»; null — работы уроков без класса (открытые уроки). */
+  className: string | null;
+  rows: JournalStudent[];
+  /** Работы класса по порядку проведения; группировка по дню — на интерфейсе. */
+  columns: JournalColumn[];
+  cells: JournalCell[];
+}
+
+export interface JournalStudent {
+  /** Ученик из списка класса; для открытых уроков — имя-идентификатор. */
+  id: string;
+  name: string;
+}
+
+export interface JournalColumn {
+  workId: string;
+  startedAt: number;
+  title: string;
+}
+
+/** Итог попытки ученика по работе; у не писавших клетки нет. */
+export interface JournalCell {
+  rowId: string;
+  workId: string;
+  /** Попытка ученика в этой работе — для открытия разбора из клетки. */
+  participantId: string;
+  grade: number | null;
+  score: number | null;
+  percent: number | null;
+  status: AttemptStatus;
+  pendingReview: boolean;
+  variant: string | null;
+}
+
 export interface ResultRow {
   activity?: ActivitySummary;
   participantId: string;
+  /** Ученик из списка класса; null — имя введено вручную (открытый урок). */
+  studentId: string | null;
   name: string;
   status: AttemptStatus;
   answered: number;
