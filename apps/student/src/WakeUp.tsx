@@ -1,13 +1,11 @@
 import { useEffect, useState } from "preact/hooks";
-import { playWakeSound } from "./wakeSound";
 
-/** Показ «ВНИМАНИЕ» после звонка учителя: красный треугольник, бип и вибрация; оверлей висит 2,5 секунды и исчезает сам. */
+/** Показ «ВНИМАНИЕ» после звонка учителя: красный треугольник и вибрация; оверлей висит 2,5 секунды и исчезает сам. */
 export function WakeUp() {
   const [visible, setVisible] = useState(true);
 
   useEffect(() => {
     navigator.vibrate?.([200, 100, 200]);
-    playWakeSound();
     const timer = setTimeout(() => setVisible(false), 2500);
     return () => clearTimeout(timer);
   }, []);

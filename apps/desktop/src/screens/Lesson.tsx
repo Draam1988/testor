@@ -283,7 +283,7 @@ function ActiveLesson({
     }
   };
 
-  /** «Проснись!» — телефон ученика показывает «ВНИМАНИЕ» с сигналом пару секунд. */
+  /** «Проснись!» — телефон ученика показывает «ВНИМАНИЕ» пару секунд. */
   const wake = async (e: RosterEntry) => {
     if (!e.participantId) return;
     try {
@@ -338,7 +338,7 @@ function ActiveLesson({
                   {e.participantId && (
                     <button
                       className="btn btn-icon roster-reset"
-                      title="Проснись! — на телефоне ученика «ВНИМАНИЕ» с сигналом на пару секунд"
+                      title="Проснись! — на телефоне ученика «ВНИМАНИЕ» на пару секунд"
                       onClick={(ev) => {
                         ev.stopPropagation();
                         wake(e);
