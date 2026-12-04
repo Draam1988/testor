@@ -261,7 +261,7 @@ with sync_playwright() as playwright:
 api("/dev/end")
 print("PASS result without review shows score only, with review shows correct answers")
 
-# ── «Проснись!»: звонок учителя показывает «НЕ СПИ!» на пару секунд ──
+# ── «Проснись!»: звонок учителя показывает «ВНИМАНИЕ» на пару секунд ──
 api("/dev/end")
 api("/dev/start?mode=open")
 api("/dev/work")
@@ -274,10 +274,12 @@ with sync_playwright() as playwright:
     page.goto(BASE)
     expect(page.locator(".work")).to_be_visible()
     api("/dev/wake?name=" + urllib.parse.quote("Разбуженный"))
-    expect(page.get_by_text("НЕ СПИ!", exact=True)).to_be_visible()
+    expect(page.get_by_text("ВНИМАНИЕ", exact=True)).to_be_visible()
+    # Красный треугольник на оверлее.
+    expect(page.locator(".wake-up-icon svg")).to_be_visible()
     # Оверлей исчезает сам.
-    eventually(page, lambda: page.get_by_text("НЕ СПИ!", exact=True).count() == 0)
+    eventually(page, lambda: page.get_by_text("ВНИМАНИЕ", exact=True).count() == 0)
     assert page.locator(".work").is_visible(), "после оверлея работа на месте"
     browser.close()
 api("/dev/end")
-print("PASS wake up shows NE SPI overlay and hides it by itself")
+print("PASS wake up shows VNIMANIE overlay with triangle and hides it by itself")
