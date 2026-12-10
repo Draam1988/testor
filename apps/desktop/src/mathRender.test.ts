@@ -26,4 +26,21 @@ describe("показ формул", () => {
     expect(html).toContain('data-mml-node="mfrac"');
     expect(html).not.toContain("2/3");
   });
+
+  it("степень без $…$ рисуется формулой, слова вокруг — текст", () => {
+    const html = mathTextToHtml("Чему равно 2^3?");
+    expect(html).toContain("Чему равно <span class=\"math\">");
+    expect(html).not.toContain("2^3");
+    expect(mathTextToHtml("a^2-2ab+b^2")).not.toContain("a^2");
+  });
+
+  it("команды редактора формул (MathLive) показываются, а не сырым текстом", () => {
+    for (const latex of ["\\tg x", "\\ctg\\alpha", "45\\degree", "\\placeholder{}^{2}", "\\dfrac{1}{\\placeholder{}}", "\\class{ML__box-placeholder}{\\blacksquare}"]) {
+      expect(latexToSvg(latex)).not.toContain('fill="red"');
+    }
+    expect(latexToSvg("\\tg x")).toBe(latexToSvg("\\operatorname{tg} x"));
+    expect(latexToSvg("45\\degree")).toBe(latexToSvg("45{}^{\\circ}"));
+    // Незнакомая команда по-прежнему видна — красным текстом.
+    expect(latexToSvg("\\nope")).toContain('fill="red"');
+  });
 });

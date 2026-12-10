@@ -66,7 +66,15 @@ export function AttemptDetail({
                 {formatScore(report.score)} / {count(report.maxScore, POINTS)} · {Math.round(report.percent)}%
               </span>
             </div>
-            <div className="panel-activity"><ActivityIndicator activity={report.activity} /><p className="small muted">Скрытие страницы не доказывает списывание. При потере связи события могут поступить с задержкой.</p></div>
+            <div className="panel-activity">
+              <ActivityIndicator activity={report.activity} />
+              {report.warnings > 0 && (
+                <span className="activity-indicator warn-text" title="Сколько раз учитель напоминал ученику («Проснись!») за этот урок">
+                  Напоминаний учителя: {report.warnings}
+                </span>
+              )}
+              <p className="small muted">Скрытие страницы не доказывает списывание. При потере связи события могут поступить с задержкой.</p>
+            </div>
             {report.questions.map((q) => (
               <div key={q.id} className="panel-q">
                 <div className="panel-q-head">

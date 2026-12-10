@@ -785,6 +785,12 @@ mod tests {
         let ev = next_event(&mut ws).await;
         assert_eq!(ev["type"], "wake_up");
         assert_eq!(ev["participantId"], participant_id);
+
+        // Счётчик предупреждений: каждый звонок учителя — плюс один, виден на пульте.
+        s.journal.warn_participant(&participant_id).unwrap();
+        s.journal.warn_participant(&participant_id).unwrap();
+        let view = serde_json::to_value(lesson_view(&s.journal, &s.room).unwrap()).unwrap();
+        assert_eq!(view["entries"][0]["warnings"], 2);
     }
 
     #[tokio::test]

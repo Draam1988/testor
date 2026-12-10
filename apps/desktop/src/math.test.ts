@@ -39,4 +39,51 @@ describe("формулы в тексте", () => {
       { kind: "math", value: "\\frac{1}{4}" },
     ]);
   });
+
+  it("степень без $…$ показывает формулой — всю запись вокруг неё", () => {
+    expect(splitMathWithFractions("a^2-2ab+b^2")).toEqual([{ kind: "math", value: "a^2-2ab+b^2" }]);
+    expect(hasMath("a^2")).toBe(true);
+  });
+
+  it("слова и знаки препинания вокруг степени остаются текстом", () => {
+    expect(splitMathWithFractions("Чему равно 2^3?")).toEqual([
+      { kind: "text", value: "Чему равно " },
+      { kind: "math", value: "2^3" },
+      { kind: "text", value: "?" },
+    ]);
+    expect(splitMathWithFractions("равно (a+b)^2)")).toEqual([
+      { kind: "text", value: "равно " },
+      { kind: "math", value: "(a+b)^2" },
+      { kind: "text", value: ")" },
+    ]);
+    expect(splitMathWithFractions("Дроби 1/2 и 2^3, а также")).toEqual([
+      { kind: "text", value: "Дроби " },
+      { kind: "math", value: "\\frac{1}{2}" },
+      { kind: "text", value: " и " },
+      { kind: "math", value: "2^3" },
+      { kind: "text", value: ", а также" },
+    ]);
+    // Дробь сразу за степенью не теряет числитель.
+    expect(splitMathWithFractions("2^3 + 1/2")).toEqual([
+      { kind: "math", value: "2^3" },
+      { kind: "text", value: " + " },
+      { kind: "math", value: "\\frac{1}{2}" },
+    ]);
+  });
+
+  it("не степень — остаётся текстом", () => {
+    for (const s of ["x ^ 2", "a^", "^2", "строка ^^", "Число 34", "м^3"]) {
+      expect(splitMathWithFractions(s)).toEqual([{ kind: "text", value: s }]);
+      expect(hasMath(s)).toBe(false);
+    }
+  });
+
+  it("текстовая замена: степень — верхним индексом", () => {
+    expect(mathToPlain("Найдите $x^{10}$ и $x^2$")).toBe("Найдите x¹⁰ и x²");
+    expect(mathToPlain("a^2-2ab+b^2")).toBe("a²-2ab+b²");
+    expect(mathToPlain("$a_{12}+b_n$")).toBe("a₁₂+bₙ");
+    // Показателя нет в Юникоде — как было; в обычном тексте индекс не трогаем.
+    expect(mathToPlain("$x^{\\alpha}$")).toBe("x^\\alpha");
+    expect(mathToPlain("file_name.txt")).toBe("file_name.txt");
+  });
 });

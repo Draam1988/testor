@@ -298,6 +298,8 @@ textarea.input { resize: none; }
 .lesson-page { padding: 30px 56px 40px; gap: 22px; }
 .lesson-cols { display: grid; grid-template-columns: 420px 1fr; gap: 40px; align-items: start; }
 .lesson-cols.even { grid-template-columns: 1fr 1fr; }
+/* Список учеников во всю ширину — когда справа ничего нет. */
+.lesson-cols.wide { grid-template-columns: 1fr; }
 .connect-block { display: flex; flex-direction: column; gap: 16px; padding: 26px; border: 1px solid var(--divider); border-radius: 4px; }
 .connect-main { display: flex; gap: 22px; align-items: flex-start; }
 .connect-info { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -315,6 +317,12 @@ textarea.input { resize: none; }
 .counts { display: flex; gap: 22px; font-family: var(--font-body); font-size: 13px; font-weight: 400; color: var(--n700); flex-wrap: wrap; }
 .counts > span { display: inline-flex; align-items: center; gap: 6px; }
 .counts b { font-weight: 600; }
+/* Список учеников: сдавших и не на связи можно скрыть — остаются те, кто ещё работает. */
+.roster-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 2px; }
+.roster-filters button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--divider); border-radius: 4px; background: transparent; color: var(--n700); font-size: 13px; white-space: nowrap; cursor: pointer; }
+.roster-filters button:hover { background: var(--text-a07); }
+.roster-filters button.on { border-color: var(--accent); color: var(--accent-700); box-shadow: inset 0 0 0 1px var(--accent); }
+.roster-filters .num { font-weight: 600; }
 .roster { display: grid; grid-template-columns: 1fr 1fr; column-gap: 36px; }
 .roster.compact { grid-template-columns: 1fr; }
 .roster-row { display: flex; align-items: center; gap: 12px; min-height: 54px; border-bottom: 1px solid var(--divider); }
@@ -328,6 +336,8 @@ textarea.input { resize: none; }
 .roster-row.offline .roster-status { color: var(--warn); }
 .roster-reset { width: 26px; min-height: 26px; opacity: 0; }
 .roster-row:hover .roster-reset { opacity: 1; }
+/* Колокольчик со счётчиком предупреждений виден всегда, пока счётчик не нулевой. */
+.roster-row .roster-reset.warned { width: auto; padding: 0 6px; gap: 4px; opacity: 1; color: var(--warn); font-size: 12px; }
 .progress { display: inline-flex; align-items: center; gap: 10px; }
 
 .workbar { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 40px; padding: 20px 28px; border: 1px solid var(--divider); border-radius: 4px; }
@@ -352,7 +362,20 @@ textarea.input { resize: none; }
 .workbar-actions { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
 .workbar-row { display: flex; gap: 6px; }
 .workbar-row .btn { flex: 1; }
+/* Одна работа на пульте: её панель стоит в правой колонке — таймер, «сдали» и кнопки просторнее, чем в полосе. */
+.workbar-stats { display: contents; }
+.workbar.card { grid-template-columns: 1fr; grid-template-areas: "title" "stats" "actions"; align-items: start; gap: 18px; padding: 22px 24px; }
+.workbar.card.with-qr { grid-template-columns: auto 1fr; grid-template-areas: "qr title" "stats stats" "actions actions"; column-gap: 22px; }
+.workbar.card .qr-frame.small { grid-area: qr; width: 96px; height: 96px; }
+.workbar.card .workbar-title { grid-area: title; }
+.workbar.card .workbar-stats { display: flex; grid-area: stats; justify-content: space-around; gap: 20px; padding-top: 18px; border-top: 1px solid var(--divider); }
+.workbar.card .workbar-stats > span:empty { display: none; }
+.workbar.card .workbar-stat + .workbar-stat { padding-left: 0; border-left: 0; }
+.workbar.card .workbar-actions { grid-area: actions; }
+.stats-col .workbar + .section-head { margin-top: 22px; }
 .stats-col { display: flex; flex-direction: column; min-width: 0; }
+/* Кнопка «По вопросам» включена — сводка развёрнута. */
+.page-actions .btn[aria-pressed="true"] { color: var(--accent-700); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 
 .qr-overlay { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; background: #fbfaf8; color: #201f1d; cursor: zoom-out; }
 .qr-overlay-kicker { font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; color: #7d5411; }

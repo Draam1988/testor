@@ -11,7 +11,7 @@ const students: (Student & { archived?: boolean })[] = [];
 let lesson: any = null;
 let work: any = null;
 let works: any[] = [];
-const participants: { id: string; studentId: string | null; name: string; presence: string }[] = [];
+const participants: { id: string; studentId: string | null; name: string; presence: string; warnings: number }[] = [];
 const roomCodes: { id: string; code: string; label: string; createdAt: number; lastUsedAt: number | null }[] = [];
 const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
@@ -114,10 +114,10 @@ const handlers: Record<string, (args: any) => unknown> = {
         .sort((a, b) => key(a.name).localeCompare(key(b.name)))
         .map((s) => {
           const p = participants.find((p) => p.studentId === s.id);
-          return { studentId: s.id, participantId: p?.id ?? null, name: s.name, presence: p?.presence ?? "absent" };
+          return { studentId: s.id, participantId: p?.id ?? null, name: s.name, presence: p?.presence ?? "absent", warnings: p?.warnings ?? 0 };
         });
     } else {
-      entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence }));
+      entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence, warnings: p.warnings }));
     }
     // имитация прогресса: первый сдал, второй отвечает
     const workOf = (e: any) =>
@@ -129,7 +129,7 @@ const handlers: Record<string, (args: any) => unknown> = {
         workOf(e) && e.participantId
           ? i % 2 === 0
             ? { participantId: e.participantId, status: "submitted", answered: workOf(e).questionCount, score: workOf(e).maxScore - 1, grade: 4 }
-            : { participantId: e.participantId, status: "in_progress", answered: 1, score: null, grade: null }
+            : { participantId: e.participantId, status: "in_progress", answered: 1, correct: i % 4 === 1 ? 0 : 1, checkable: 1, score: null, grade: null }
           : null,
     }));
     return { lesson, works, entries };
@@ -200,6 +200,7 @@ const handlers: Record<string, (args: any) => unknown> = {
       maxScore: work.maxScore,
       percent: (100 * (work.maxScore - 1)) / work.maxScore,
       grade: 4,
+      warnings: p?.warnings ?? 0,
       questions: work.doc.questions.map((q: any, i: number) => ({
         number: i + 1,
         id: q.id,
@@ -241,11 +242,11 @@ const handlers: Record<string, (args: any) => unknown> = {
     // имитация: часть класса подключилась
     if (mode === "named") {
       students.filter((s) => s.classId === classId).slice(0, 5).forEach((s, i) =>
-        participants.push({ id: crypto.randomUUID(), studentId: s.id, name: s.name, presence: i === 1 ? "offline" : "online" }),
+        participants.push({ id: crypto.randomUUID(), studentId: s.id, name: s.name, presence: i === 1 ? "offline" : "online", warnings: 0 }),
       );
     } else {
       for (const name of ["Абрамов Илья", "Белова Дарья", "Сидоров Олег", "Фомина Ксения"])
-        participants.push({ id: crypto.randomUUID(), studentId: null, name, presence: "online" });
+        participants.push({ id: crypto.randomUUID(), studentId: null, name, presence: "online", warnings: 0 });
     }
     return lesson;
   },
@@ -292,7 +293,10 @@ const handlers: Record<string, (args: any) => unknown> = {
     const i = participants.findIndex((p) => p.id === participantId);
     if (i >= 0) participants.splice(i, 1);
   },
-  participant_wake_up: () => undefined,
+  participant_wake_up: ({ participantId }) => {
+    const p = participants.find((p) => p.id === participantId);
+    if (p) p.warnings += 1;
+  },
   history_overview: () =>
     lesson && work
       ? [{ lesson: { ...lesson, endedAt: null }, works: [{ work, participants: 3, finished: 2, avgPercent: 72.5 }] }]

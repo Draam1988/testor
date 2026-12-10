@@ -67,7 +67,8 @@ export function FormulaEditor({ latex, anchor, onDone, onCancel }: Props) {
     return () => mf.remove();
   }, []);
 
-  const done = () => onDone((fieldRef.current?.getValue("latex") ?? "").trim());
+  // withoutPlaceholders: пустые места редактора (не заполненные «кубики») в формулу не попадают.
+  const done = () => onDone((fieldRef.current?.getValue("latex-without-placeholders") ?? "").trim());
 
   // Щелчок вне окна = «Готово».
   useEffect(() => {

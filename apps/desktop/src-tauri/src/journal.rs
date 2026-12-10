@@ -119,6 +119,8 @@ CREATE TABLE room_codes (
     created_at INTEGER NOT NULL,
     last_used_at INTEGER
 );
+", "
+ALTER TABLE participants ADD COLUMN warnings INTEGER NOT NULL DEFAULT 0;
 "];
 
 pub struct Journal {

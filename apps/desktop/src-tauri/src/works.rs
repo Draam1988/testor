@@ -222,6 +222,10 @@ pub struct AttemptProgress {
     pub participant_id: String,
     pub status: AttemptStatus,
     pub answered: u32,
+    /// Сколько данных ответов верны на сейчас — автопроверкой, без развёрнутых.
+    pub correct: u32,
+    /// Сколько данных ответов проверяются автоматически — знаменатель процента верных.
+    pub checkable: u32,
     pub score: Option<f64>,
     /// Оценка по шкале работы — когда работа проверена.
     pub grade: Option<u8>,
@@ -1221,6 +1225,8 @@ impl Journal {
                             grade: None,
                             score: r.get(2)?,
                             answered: r.get(3)?,
+                            correct: 0,
+                            checkable: 0,
                             pending_review: false,
                             max_score: 0.0,
                             variant: None,
@@ -1232,9 +1238,14 @@ impl Journal {
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
+        let checked = self.auto_checked(&work.id, &doc)?;
         for (p, attempt_id, variant) in &mut list {
             if let Some(attempt) = self.attempt(&work.id, &p.participant_id)? {
                 p.activity = self.activity_summary(&attempt, work, crate::now_ms())?;
+            }
+            if let Some((correct, checkable)) = checked.get(attempt_id) {
+                p.correct = *correct;
+                p.checkable = *checkable;
             }
             // Максимум и оценка — по варианту самого ученика.
             p.max_score = attempt_max(&doc, variant.as_deref());
@@ -1245,6 +1256,33 @@ impl Journal {
             }
         }
         Ok(list.into_iter().map(|(p, _, _)| p).collect())
+    }
+
+    /// По каждой попытке работы — сколько данных ответов верны и сколько из них проверяются автоматически.
+    /// Развёрнутые ответы проверяет учитель, поэтому в процент верных они не входят.
+    fn auto_checked(&self, work_id: &str, doc: &TestDoc) -> AppResult<HashMap<String, (u32, u32)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT a.attempt_id, a.question_id, a.option_ids
+             FROM answers a JOIN attempts t ON t.id = a.attempt_id WHERE t.work_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![work_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+        let mut out: HashMap<String, (u32, u32)> = HashMap::new();
+        for row in rows {
+            let (attempt_id, question_id, json) = row?;
+            let Some(q) = doc.questions.iter().find(|q| q.id == question_id) else { continue };
+            if q.kind == "essay" {
+                continue;
+            }
+            let answer: Answer = serde_json::from_str(&json).unwrap_or(Answer::Choice(Vec::new()));
+            if answer.is_empty() {
+                continue;
+            }
+            let counts = out.entry(attempt_id).or_insert((0, 0));
+            counts.1 += 1;
+            counts.0 += u32::from(grade_question(q, &answer) > 0.0);
+        }
+        Ok(out)
     }
 
     /// Есть ли у попытки непроверенные развёрнутые ответы (пустой ответ проверки не требует).
@@ -1539,6 +1577,13 @@ pub(crate) mod tests {
         let progress = j.work_progress(&w).unwrap();
         assert_eq!(progress[0].answered, 2);
         assert_eq!(progress[0].status, AttemptStatus::InProgress);
+        // Учитель видит процент верных, пока работа идёт: оба ответа верны.
+        assert_eq!((progress[0].correct, progress[0].checkable), (2, 2));
+
+        j.save_answer(&w, &a, "q1", &pick(&["b"]), 15_500).unwrap(); // ошибся
+        let progress = j.work_progress(&w).unwrap();
+        assert_eq!((progress[0].correct, progress[0].checkable), (1, 2), "неверный ответ виден сразу");
+        j.save_answer(&w, &a, "q1", &pick(&["a"]), 15_600).unwrap();
 
         assert_eq!(j.submit_attempt(&w, &a, 16_000).unwrap(), 3.0);
         let a = j.attempt(&w.id, &pid).unwrap().unwrap();
@@ -1546,6 +1591,30 @@ pub(crate) mod tests {
         assert_eq!(a.score, Some(3.0));
         // После сдачи ответы не принимаются.
         assert!(j.save_answer(&w, &a, "q1", &pick(&["b"]), 17_000).is_err());
+    }
+
+    #[test]
+    fn live_percent_leaves_essays_to_the_teacher() {
+        let mut doc = sample_doc();
+        doc.questions.push(essay_question());
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
+        let joined = j
+            .join_lesson(&JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) }, 1_000)
+            .unwrap();
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10_000).unwrap();
+        let a = j.open_attempt(&w, &joined.participant.id, 11_000).unwrap();
+
+        let live = || {
+            let p = j.work_progress(&w).unwrap().remove(0);
+            (p.answered, p.correct, p.checkable)
+        };
+        assert_eq!(live(), (0, 0, 0), "нет ответов — нет и процента");
+        j.save_answer(&w, &a, "q1", &pick(&["a"]), 12_000).unwrap(); // верно
+        assert_eq!(live(), (1, 1, 1));
+        // Развёрнутый ответ ждёт учителя: в процент верных не входит, в «отвечено» — входит.
+        j.save_answer(&w, &a, "e", &Answer::Text("Ходил в школу".into()), 12_500).unwrap();
+        assert_eq!(live(), (2, 1, 1));
     }
 
     #[test]

@@ -8,12 +8,33 @@ import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
 import "mathjax-full/js/input/tex/base/BaseConfiguration.js";
 import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
 import "mathjax-full/js/input/tex/noundefined/NoUndefinedConfiguration.js";
+import "mathjax-full/js/input/tex/configmacros/ConfigMacrosConfiguration.js";
 import { splitMathWithFractions } from "@testor/shared";
 
 const adaptor = liteAdaptor();
 RegisterHTMLHandler(adaptor);
 const doc = mathjax.document("", {
-  InputJax: new TeX({ packages: ["base", "ams", "noundefined"] }),
+  InputJax: new TeX({
+    packages: ["base", "ams", "noundefined", "configmacros"],
+    // Команды, которые пишет редактор формул (MathLive), а MathJax не знает: без них показал бы
+    // формулу сырым текстом. Пустые места и оформление не рисуются, школьные tg/ctg — функции.
+    macros: {
+      placeholder: ["{}", 1],
+      degree: ["{}^{\\circ}"],
+      tg: ["\\operatorname{tg}"],
+      ctg: ["\\operatorname{ctg}"],
+      sh: ["\\operatorname{sh}"],
+      ch: ["\\operatorname{ch}"],
+      th: ["\\operatorname{th}"],
+      cth: ["\\operatorname{cth}"],
+      cosec: ["\\operatorname{cosec}"],
+      cotg: ["\\operatorname{cotg}"],
+      class: ["#2", 2],
+      cssId: ["#2", 2],
+      htmlId: ["#2", 2],
+      htmlData: ["#3", 3],
+    },
+  }),
   // fontCache: "none" — каждый SVG самодостаточен (нужно для canvas и копирования в печать).
   OutputJax: new SVG({ fontCache: "none" }),
 });

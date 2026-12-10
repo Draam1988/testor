@@ -125,6 +125,10 @@ pub fn run() {
                         let found = j.participants(&l.id).unwrap_or_default().into_iter().find(|p| p.name.contains(&name));
                         match found {
                             Some(p) => {
+                                // Как кнопка учителя: предупреждение записывается в счётчик, затем телефон получает «ВНИМАНИЕ».
+                                if j.warn_participant(&p.id).is_err() {
+                                    return "ученик уже отключился".to_string();
+                                }
                                 r.broadcast(RoomEvent::WakeUp { participant_id: p.id });
                                 format!("разбужен {}", p.name)
                             }

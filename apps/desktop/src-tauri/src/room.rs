@@ -151,6 +151,8 @@ pub struct RosterEntry {
     pub work_id: Option<String>,
     /// Прогресс по этой работе.
     pub progress: Option<AttemptProgress>,
+    /// Сколько раз учитель напоминал ученику («Проснись!») за урок.
+    pub warnings: u32,
 }
 
 #[derive(Serialize, Debug)]
@@ -199,6 +201,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         presence: presence(p),
         work_id: work_of.get(&p.id).cloned(),
         progress: progress_of(&p.id),
+        warnings: p.warnings,
     };
 
     let entries = match (lesson.mode, lesson.class_id.as_deref()) {
@@ -220,6 +223,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
                         name: s.name,
                         presence: Presence::Absent,
                         progress: None,
+                        warnings: 0,
                     },
                 })
                 .collect();

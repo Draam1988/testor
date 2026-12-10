@@ -19,6 +19,8 @@ export const POINTS: [string, string, string] = ["балл", "балла", "ба
 export const STUDENTS: [string, string, string] = ["ученик", "ученика", "учеников"];
 /** После «для»: «для 1 ученика», «для 3 учеников». */
 export const STUDENTS_GEN: [string, string, string] = ["ученика", "учеников", "учеников"];
+/** Напоминания учителя («Проснись!»): «1 предупреждение», «2 предупреждения», «5 предупреждений». */
+export const WARNINGS: [string, string, string] = ["предупреждение", "предупреждения", "предупреждений"];
 
 /** Строка подсказки из журнала: «решили 23 % (7 из 30) · 3 работы · последний раз 5Б, 10.10». */
 export function historyHint(h: { works: number; answered: number; correct: number; lastAt: number; lastClass: string | null }): string {

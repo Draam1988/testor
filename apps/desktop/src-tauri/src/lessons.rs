@@ -55,6 +55,8 @@ pub struct Participant {
     pub student_id: Option<String>,
     pub name: String,
     pub joined_at: u64,
+    /// Сколько раз учитель напоминал ученику («Проснись!») за урок.
+    pub warnings: u32,
 }
 
 /// Как ученик подписывается: выбирает себя из списка или вводит имя.
@@ -151,10 +153,11 @@ fn participant_from_row(r: &Row) -> rusqlite::Result<Participant> {
         student_id: r.get(2)?,
         name: r.get(3)?,
         joined_at: r.get::<_, i64>(4)? as u64,
+        warnings: r.get::<_, i64>(5)? as u32,
     })
 }
 
-const PARTICIPANT_COLUMNS: &str = "id, lesson_id, student_id, name, joined_at";
+const PARTICIPANT_COLUMNS: &str = "id, lesson_id, student_id, name, joined_at, warnings";
 
 impl Journal {
     /// Начать урок. `room_code_id` — постоянный код кабинета (см. «Коды кабинетов»):
@@ -407,6 +410,7 @@ impl Journal {
             student_id,
             name,
             joined_at: now,
+            warnings: 0,
         };
         let token = new_id();
         self.conn().execute(
@@ -438,7 +442,7 @@ impl Journal {
         Ok(self
             .conn()
             .query_row(
-                "SELECT p.id, p.lesson_id, p.student_id, p.name, p.joined_at
+                "SELECT p.id, p.lesson_id, p.student_id, p.name, p.joined_at, p.warnings
                  FROM participants p JOIN lessons l ON l.id = p.lesson_id
                  WHERE p.token = ?1 AND p.removed = 0 AND l.ended_at IS NULL",
                 params![token],
@@ -462,6 +466,17 @@ impl Journal {
     pub fn remove_participant(&self, id: &str) -> AppResult<()> {
         self.conn()
             .execute("UPDATE participants SET removed = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// «Проснись!»: счётчик предупреждений ученика за урок растёт на единицу.
+    pub fn warn_participant(&self, id: &str) -> AppResult<()> {
+        let changed = self
+            .conn()
+            .execute("UPDATE participants SET warnings = warnings + 1 WHERE id = ?1 AND removed = 0", params![id])?;
+        if changed == 0 {
+            return Err(AppError::new("Ученик уже отключился — кнопка не нужна"));
+        }
         Ok(())
     }
 }
@@ -673,5 +688,19 @@ mod tests {
         j.room_code_rename(&rc.id, "  Левое крыло ").unwrap();
         assert_eq!(j.room_codes().unwrap()[0].label, "Левое крыло");
         assert!(j.room_code_rename(&rc.id, "   ").is_err());
+    }
+
+    #[test]
+    fn warnings_count_per_participant_and_stop_after_reset() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 10).unwrap();
+        let a = join_open(&j, &l, "Сидоров Олег").unwrap().participant;
+        let b = join_open(&j, &l, "Иванов Иван").unwrap().participant;
+        j.warn_participant(&a.id).unwrap();
+        j.warn_participant(&a.id).unwrap();
+        assert_eq!(j.participant(&a.id).unwrap().unwrap().warnings, 2);
+        assert_eq!(j.participant(&b.id).unwrap().unwrap().warnings, 0, "чужие напоминания не считаются");
+        j.remove_participant(&a.id).unwrap();
+        assert!(j.warn_participant(&a.id).is_err(), "сброшенному ученику не напоминают");
     }
 }

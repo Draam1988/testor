@@ -338,6 +338,8 @@ export interface RosterEntry {
   workId: string | null;
   /** Прогресс по этой работе. */
   progress: AttemptProgress | null;
+  /** Сколько раз учитель напоминал («Проснись!») за урок. */
+  warnings: number;
 }
 
 /** Состояние урока для окна учителя (команда `lesson_view`). */
@@ -484,6 +486,10 @@ export interface AttemptProgress {
   participantId: string;
   status: AttemptStatus;
   answered: number;
+  /** Сколько данных ответов верны на сейчас — автопроверкой, без развёрнутых. */
+  correct: number;
+  /** Сколько данных ответов проверяются автоматически — знаменатель процента верных. */
+  checkable: number;
   score: number | null;
   /** Оценка — когда работа проверена. */
   grade: number | null;
@@ -541,6 +547,8 @@ export interface WorkPayload {
 /** Разбор попытки: для ученика (GET /api/work/result) и учителя (команда `attempt_detail`). */
 export interface AttemptReport {
   activity?: ActivitySummary;
+  /** Сколько раз учитель напоминал ученику («Проснись!») за урок. */
+  warnings: number;
   workId: string;
   title: string;
   name: string;

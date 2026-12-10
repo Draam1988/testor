@@ -32,7 +32,7 @@ import { LaunchWork } from "../components/LaunchWork";
 import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../components/QrPanel";
 import { QuestionStats } from "../components/QuestionStats";
 import { ReviewDialog } from "../components/ReviewDialog";
-import { count, STUDENTS, STUDENTS_GEN } from "../text";
+import { count, STUDENTS, STUDENTS_GEN, WARNINGS } from "../text";
 
 /** Раздел «Урок»: начать урок, показать QR, видеть, кто подключился, вести работу. */
 export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => void; onGoToCodes: () => void }) {
@@ -201,6 +201,14 @@ const PRESENCE_LABEL: Record<Presence, string> = {
   absent: "не подключился",
 };
 
+/** Уже закончил работу: сдал сам или закрыта по времени. */
+const isDone = (e: RosterEntry) => !!e.progress && e.progress.status !== "in_progress";
+/** Не на связи: потерял связь или не подключался. */
+const isAway = (e: RosterEntry) => e.presence !== "online";
+
+/** Кого скрывать из списка учеников. */
+type Hide = { done: boolean; away: boolean };
+
 /** T09, T12–T14: идущий урок. */
 function ActiveLesson({
   view,
@@ -219,8 +227,17 @@ function ActiveLesson({
   const [launchOpen, setLaunchOpen] = useState(false);
   const [detailOf, setDetailOf] = useState<{ workId: string; participantId: string } | null>(null);
   const [statsId, setStatsId] = useState<string | null>(null);
-  const { lesson, entries, works } = view;
+  // «По вопросам» разворачивается по кнопке: половину экрана сводка занимает, только когда она нужна.
+  const [statsOpen, setStatsOpen] = useState(false);
+  // Учителю видны те, кто ещё работает: сдавших и потерявших связь можно убрать из списка.
+  // Порядок — серверный (по алфавиту), список только фильтруется.
+  const [hide, setHide] = useState<Hide>({ done: false, away: false });
+  const { lesson, works, entries } = view;
+  const shown = entries.filter((e) => !(hide.done && isDone(e)) && !(hide.away && isAway(e)));
   const running = works.filter((w) => w.endedAt === null);
+  // Одна работа на пульте — её панель (таймер, «сдали», кнопки) стоит в правой колонке; несколько — полосами выше.
+  const single = works.length === 1;
+  const sideCol = single || statsOpen;
   const workOf = (e: RosterEntry) => works.find((w) => w.id === e.workId);
   // Сводка по вопросам — по одной работе; если их несколько, учитель выбирает.
   const statsWork = works.find((w) => w.id === statsId) ?? running[0] ?? works[works.length - 1];
@@ -283,11 +300,12 @@ function ActiveLesson({
     }
   };
 
-  /** «Проснись!» — телефон ученика показывает «ВНИМАНИЕ» пару секунд. */
+  /** «Проснись!» — телефон ученика показывает «ВНИМАНИЕ» пару секунд; счётчик предупреждений обновляется сразу. */
   const wake = async (e: RosterEntry) => {
     if (!e.participantId) return;
     try {
       await participantWakeUp(e.participantId);
+      onChanged();
     } catch (err) {
       onError(String(err));
     }
@@ -313,11 +331,32 @@ function ActiveLesson({
           )}
         </span>
       </div>
+      {entries.length > 0 && (
+        <div className="roster-filters" role="group" aria-label="Скрыть из списка">
+          {(
+            [
+              ["done", "сдавших", entries.filter(isDone).length],
+              ["away", "не на связи", entries.filter(isAway).length],
+            ] as [keyof Hide, string, number][]
+          ).map(([k, label, n]) => (
+            <button key={k} className={hide[k] ? "on" : ""} aria-pressed={hide[k]} onClick={() => setHide((h) => ({ ...h, [k]: !h[k] }))}>
+              Скрыть {label} <b className="num">{n}</b>
+            </button>
+          ))}
+        </div>
+      )}
       {entries.length === 0 ? (
         <p className="empty-note">Пока никто не подключился. Покажите классу QR-код.</p>
+      ) : shown.length === 0 ? (
+        <p className="empty-note">
+          Все ученики скрыты.{" "}
+          <button className="link" onClick={() => setHide({ done: false, away: false })}>
+            Показать всех
+          </button>
+        </p>
       ) : (
         <div className={works.length ? "roster compact" : "roster"}>
-          {entries.map((e) => {
+          {shown.map((e) => {
             const work = workOf(e);
             const clickable = !!work && !!e.progress;
             return (
@@ -337,14 +376,20 @@ function ActiveLesson({
                   {work && e.progress ? <Progress work={work} entry={e} /> : PRESENCE_LABEL[e.presence]}
                   {e.participantId && (
                     <button
-                      className="btn btn-icon roster-reset"
-                      title="Проснись! — на телефоне ученика «ВНИМАНИЕ» на пару секунд"
+                      className={`btn btn-icon roster-reset${e.warnings > 0 ? " warned" : ""}`}
+                      title={
+                        e.warnings
+                          ? `Проснись! — напоминаний за урок: ${count(e.warnings, WARNINGS)} · на телефоне ученика «ВНИМАНИЕ» на пару секунд`
+                          : "Проснись! — на телефоне ученика «ВНИМАНИЕ» на пару секунд"
+                      }
                       onClick={(ev) => {
                         ev.stopPropagation();
                         wake(e);
                       }}
                     >
                       <Icon name="bell" size={14} />
+                      {/* Счётчик предупреждений: виден всегда, а не только при наведении на строку. */}
+                      {e.warnings > 0 && <span className="num">{e.warnings}</span>}
                     </button>
                   )}
                   {e.participantId && (
@@ -378,6 +423,16 @@ function ActiveLesson({
           <h1 className="page-title">{lesson.className ?? "Открытый урок"}</h1>
         </div>
         <div className="page-actions">
+          {statsWork && (
+            <button
+              className="btn btn-secondary btn-tall"
+              aria-pressed={statsOpen}
+              title="Сводка по вопросам работы: сколько решили каждый вопрос и какие варианты выбирали"
+              onClick={() => setStatsOpen((v) => !v)}
+            >
+              <Icon name="list" size={14} /> По вопросам
+            </button>
+          )}
           <button className={running.length ? "btn btn-secondary btn-tall" : "btn btn-primary btn-tall"} onClick={() => setLaunchOpen(true)}>
             <Icon name="play" size={14} />{" "}
             {running.length ? "Ещё работу…" : works.length ? "Запустить следующую работу…" : "Запустить работу…"}
@@ -389,45 +444,64 @@ function ActiveLesson({
       </div>
       {errorBox}
 
-      {works.map((w) => (
-        <WorkBar
-          key={w.id}
-          work={w}
-          entries={entries.filter((e) => e.workId === w.id)}
-          several={works.length > 1}
-          className={lesson.className}
-          onChanged={onChanged}
-          onError={onError}
-          ask={ask}
-        />
-      ))}
+      {!single &&
+        works.map((w) => (
+          <WorkBar
+            key={w.id}
+            work={w}
+            entries={entries.filter((e) => e.workId === w.id)}
+            several={works.length > 1}
+            className={lesson.className}
+            onChanged={onChanged}
+            onError={onError}
+            ask={ask}
+          />
+        ))}
 
       {statsWork ? (
-        <div className="lesson-cols even">
+        <div className={sideCol ? "lesson-cols even" : "lesson-cols wide"}>
           {students}
-          <div className="stats-col">
-            <div className="section-head">
-              По вопросам
-              {works.length > 1 ? (
-                <select className="select stats-pick" value={statsWork.id} onChange={(e) => setStatsId(e.target.value)} title="Работа">
-                  {works.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.title}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="aside">нажмите — варианты</span>
+          {sideCol && (
+            <div className="stats-col">
+              {single && (
+                <WorkBar
+                  card
+                  work={works[0]}
+                  entries={entries.filter((e) => e.workId === works[0].id)}
+                  several={false}
+                  className={lesson.className}
+                  onChanged={onChanged}
+                  onError={onError}
+                  ask={ask}
+                />
+              )}
+              {/* Пока идут работы, подключаются по QR своей работы — на её панели. */}
+              {running.length === 0 && <ConnectLine kicker={qrKicker} joinCode={lesson.joinCode} onNewCode={newCode} />}
+              {statsOpen && (
+                <>
+                  <div className="section-head">
+                    По вопросам
+                    {works.length > 1 ? (
+                      <select className="select stats-pick" value={statsWork.id} onChange={(e) => setStatsId(e.target.value)} title="Работа">
+                        {works.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.title}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="aside">нажмите — варианты</span>
+                    )}
+                  </div>
+                  {entries.some((e) => e.progress && e.workId === statsWork.id) ? (
+                    <QuestionStats key={statsWork.id} workId={statsWork.id} version={String(rev)} />
+                  ) : (
+                    <p className="empty-note">Появится, когда ученики начнут отвечать.</p>
+                  )}
+                </>
               )}
             </div>
-            {entries.some((e) => e.progress && e.workId === statsWork.id) ? (
-              <QuestionStats key={statsWork.id} workId={statsWork.id} version={String(rev)} />
-            ) : (
-              <p className="empty-note">Появится, когда ученики начнут отвечать.</p>
-            )}
-            {/* Пока идут работы, подключаются по QR своей работы — на её панели. */}
-            {running.length === 0 && <ConnectLine kicker={qrKicker} joinCode={lesson.joinCode} onNewCode={newCode} />}
-          </div>
+          )}
         </div>
       ) : (
         <div className="lesson-cols">
@@ -451,7 +525,7 @@ function ActiveLesson({
   );
 }
 
-/** Прогресс ученика по работе: полоска «1 / 3» или «сдано · 3/4 б.» с оценкой. */
+/** Прогресс ученика по работе: полоска «1 / 3 · 67% верных» или «сдано · 3/4 б.» с оценкой. */
 function Progress({ work, entry }: { work: Work; entry: RosterEntry }) {
   const p = entry.progress!;
   if (p.status === "in_progress") {
@@ -460,8 +534,10 @@ function Progress({ work, entry }: { work: Work; entry: RosterEntry }) {
         <span className="bar" style={{ width: 80 }}>
           <span style={{ width: `${(100 * p.answered) / Math.max(1, work.questionCount)}%` }} />
         </span>
-        <span className="num">
+        {/* Процент верных — по ответам, которые проверяются автоматически; развёрнутые ждут учителя. */}
+        <span className="num" title="Отвечено вопросов и процент верных из данных на сейчас">
           {p.answered} / {work.questionCount}
+          {p.checkable > 0 && ` · ${Math.round((100 * p.correct) / p.checkable)}% верных`}
         </span>
       </span>
     );
@@ -480,11 +556,12 @@ function Progress({ work, entry }: { work: Work; entry: RosterEntry }) {
   );
 }
 
-/** Панель работы: название, таймер, сколько сдали, управление. */
+/** Панель работы: название, таймер, сколько сдали, управление. card — вертикально, в колонке пульта. */
 function WorkBar({
   work,
   entries,
   several,
+  card = false,
   className,
   onChanged,
   onError,
@@ -495,6 +572,8 @@ function WorkBar({
   entries: RosterEntry[];
   /** На пульте несколько работ — подписать, кому эта. */
   several: boolean;
+  /** Одна работа на пульте: панель в правой колонке — статистика и кнопки просторнее, чем в полосе. */
+  card?: boolean;
   className: string | null;
   onChanged: () => void;
   onError: (e: string) => void;
@@ -583,7 +662,7 @@ function WorkBar({
   };
 
   return (
-    <div className={`workbar${running ? " running" : ""}${several ? " compact" : ""}${showQr ? " with-qr" : ""}`}>
+    <div className={`workbar${running ? " running" : ""}${several ? " compact" : ""}${showQr ? " with-qr" : ""}${card ? " card" : ""}`}>
       {showQr && (
         <button
           className="qr-frame small"
@@ -635,13 +714,15 @@ function WorkBar({
           </span>
         )}
       </div>
-      {running && work.deadlineAt !== null ? <Countdown deadlineAt={work.deadlineAt} /> : <span />}
-      <div className="workbar-stat">
-        <span className="big-num num">
-          {finished}
-          <span className="of"> / {total}</span>
-        </span>
-        <span className="label">сдали</span>
+      <div className="workbar-stats">
+        {running && work.deadlineAt !== null ? <Countdown deadlineAt={work.deadlineAt} /> : <span />}
+        <div className="workbar-stat">
+          <span className="big-num num">
+            {finished}
+            <span className="of"> / {total}</span>
+          </span>
+          <span className="label">сдали</span>
+        </div>
       </div>
       <div className="workbar-actions">
         {pendingReview > 0 && (

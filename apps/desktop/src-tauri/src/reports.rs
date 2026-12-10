@@ -66,6 +66,8 @@ pub struct NextGrade {
 #[serde(rename_all = "camelCase")]
 pub struct AttemptReport {
     pub activity: crate::activity::ActivitySummary,
+    /// Сколько раз учитель напоминал ученику («Проснись!») за урок.
+    pub warnings: u32,
     pub work_id: String,
     pub title: String,
     pub name: String,
@@ -175,6 +177,7 @@ pub fn attempt_report(
     let right = questions.iter().filter(|q| q.is_correct).count() as u32;
     Ok(AttemptReport {
         activity: journal.activity_summary(attempt, work, crate::now_ms())?,
+        warnings: journal.participant(&attempt.participant_id)?.map_or(0, |p| p.warnings),
         work_id: work.id.clone(),
         title: work.title.clone(),
         name: name.to_string(),

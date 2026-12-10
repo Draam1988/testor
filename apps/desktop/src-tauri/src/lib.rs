@@ -346,15 +346,14 @@ fn participant_remove(
     Ok(())
 }
 
-/// «Проснись!»: ученику показывается «НЕ СПИ!» пару секунд.
+/// «Проснись!»: ученику показывается «ВНИМАНИЕ» пару секунд, счётчик предупреждений ученика растёт.
 #[tauri::command]
 fn participant_wake_up(
     j: State<Arc<journal::Journal>>,
     room: State<Arc<room::Room>>,
     participant_id: String,
 ) -> AppResult<()> {
-    j.participant(&participant_id)?
-        .ok_or_else(|| AppError::new("Ученик уже отключился — кнопка не нужна"))?;
+    j.warn_participant(&participant_id)?;
     room.broadcast(room::RoomEvent::WakeUp { participant_id });
     Ok(())
 }
