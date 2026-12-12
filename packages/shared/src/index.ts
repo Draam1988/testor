@@ -635,6 +635,7 @@ export const formatScore = (n: number) => (Number.isInteger(n) ? String(n) : n.t
 
 export interface WorkSummary {
   work: Work;
+  subject: string;
   /** Сколько учеников открыли работу. */
   participants: number;
   /** Сколько сдали или были закрыты по времени. */
@@ -669,6 +670,7 @@ export interface JournalColumn {
   workId: string;
   startedAt: number;
   title: string;
+  subject: string;
 }
 
 /** Итог попытки ученика по работе; у не писавших клетки нет. */
@@ -706,6 +708,7 @@ export interface ResultRow {
 
 export interface WorkResults {
   work: Work;
+  subject: string;
   lesson: Lesson;
   rows: ResultRow[];
   /** Именной урок: ученики класса, которые не писали работу. */

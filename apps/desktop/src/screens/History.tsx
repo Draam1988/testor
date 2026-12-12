@@ -1,15 +1,16 @@
 import { ActivityIndicator } from "../components/ActivityIndicator";
 import { useEffect, useState } from "react";
-import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { formatScore, type LessonSummary, type WorkResults } from "@testor/shared";
-import { classesList, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, testsDir } from "../api";
+import { classesList, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork } from "../api";
 import { Radio } from "../components/Controls";
 import { useDialog } from "../components/Dialog";
 import { AttemptDetail } from "../components/AttemptDetail";
 import { ReviewDialog } from "../components/ReviewDialog";
 import { QuestionStats } from "../components/QuestionStats";
 import { ClassMatrix } from "../components/ClassMatrix";
+import { JournalSubjectFilter, subjectKey, subjectLabel } from "../components/JournalSubjectFilter";
 import { Icon } from "../components/Icon";
+import { chooseResultsPath } from "../journalExport";
 import { count, plural, POINTS, QUESTIONS } from "../text";
 
 /** «12 октября, 14:05». */
@@ -21,7 +22,8 @@ const dateTime = (ms: number) => {
 /** Журнал: «ученики × работы» по классам и лента всех работ. */
 export function History() {
   const [classes, setClasses] = useState<{ id: string; name: string }[]>([]);
-  const [classId, setClassId] = useState<string | null>(null);
+  const [classId, setClassId] = useState<string | null | undefined>(undefined);
+  const [subject, setSubject] = useState("");
   const [mode, setMode] = useState<"class" | "works">("class");
   const [lessons, setLessons] = useState<LessonSummary[] | null>(null);
   const [workId, setWorkId] = useState<string | null>(null);
@@ -38,7 +40,7 @@ export function History() {
     classesList()
       .then((list) => {
         setClasses(list.map((c) => ({ id: c.id, name: c.name })));
-        if (list.length > 0) setClassId((cur) => cur ?? list[0].id);
+        setClassId((cur) => cur === undefined ? list[0]?.id ?? null : cur);
       })
       .catch((e) => setError(String(e)));
     load();
@@ -65,6 +67,11 @@ export function History() {
   if (workId) return <WorkResultsView workId={workId} onBack={() => setWorkId(null)} />;
 
   const selectedClass = classes.find((c) => c.id === classId);
+  const selectClass = (id: string | null) => {
+    if (id === classId) return;
+    setClassId(id);
+    setSubject("");
+  };
   return (
     <div className="page journal">
       <div className="page-head">
@@ -94,18 +101,27 @@ export function History() {
         <>
           <div className="journal-tabs">
             {classes.map((c) => (
-              <button key={c.id} className={`journal-tab${c.id === classId ? " on" : ""}`} onClick={() => setClassId(c.id)}>
+              <button key={c.id} className={`journal-tab${c.id === classId ? " on" : ""}`} onClick={() => selectClass(c.id)}>
                 {c.name}
               </button>
             ))}
-            <button className={`journal-tab${classId === null ? " on" : ""}`} onClick={() => setClassId(null)}>
+            <button className={`journal-tab${classId === null ? " on" : ""}`} onClick={() => selectClass(null)}>
               Без класса
             </button>
           </div>
-          {classes.length === 0 && (
+          {classId !== undefined && classes.length === 0 && (
             <p className="empty-note">Классов пока нет — создайте их в разделе «Классы». Открытые уроки без класса попадут на вкладку «Без класса».</p>
           )}
-          <ClassMatrix classId={classId} classLabel={selectedClass?.name ?? "Без класса"} onOpenWork={setWorkId} />
+          {classId !== undefined && (
+            <ClassMatrix
+              key={classId ?? "open"}
+              classId={classId}
+              classLabel={selectedClass?.name ?? "Без класса"}
+              subject={subject}
+              onSubjectChange={setSubject}
+              onOpenWork={setWorkId}
+            />
+          )}
         </>
       ) : (
         <WorksFeed lessons={lessons} onDeleteLesson={deleteLesson} onOpenWork={setWorkId} />
@@ -127,7 +143,7 @@ export function History() {
   );
 }
 
-/** Лента всех работ: поиск по названию и фильтр по классу. */
+/** Лента всех работ: поиск по названию, фильтры по классу и предмету. */
 function WorksFeed({
   lessons,
   onDeleteLesson,
@@ -139,15 +155,17 @@ function WorksFeed({
 }) {
   const [query, setQuery] = useState("");
   const [classFilter, setClassFilter] = useState("все");
+  const [subject, setSubject] = useState("");
 
   const classNames = [...new Set((lessons ?? []).map(({ lesson }) => lesson.className ?? "Без класса"))];
-  const filtered = (lessons ?? []).filter(({ lesson, works }) => {
-    if (classFilter !== "все" && (lesson.className ?? "Без класса") !== classFilter) return false;
-    if (query.trim()) {
-      const q = query.trim().toLowerCase();
-      if (!works.some((w) => w.work.title.toLowerCase().includes(q))) return false;
-    }
-    return true;
+  const allWorks = (lessons ?? []).flatMap(({ works }) => works);
+  const selectedSubject = allWorks.some((w) => subjectKey(w.subject) === subject) ? subject : "";
+  const q = query.trim().toLowerCase();
+  const filtered = (lessons ?? []).flatMap((summary) => {
+    if (classFilter !== "все" && (summary.lesson.className ?? "Без класса") !== classFilter) return [];
+    const visibleWorks = summary.works.filter((w) => !selectedSubject || subjectKey(w.subject) === selectedSubject);
+    if (!visibleWorks.length || (q && !visibleWorks.some((w) => w.work.title.toLowerCase().includes(q)))) return [];
+    return [{ summary, visibleWorks }];
   });
 
   return (
@@ -167,55 +185,62 @@ function WorksFeed({
             </option>
           ))}
         </select>
+        <JournalSubjectFilter works={allWorks} value={selectedSubject} onChange={setSubject} />
       </div>
       {lessons && lessons.length === 0 && (
         <p className="empty-note">Здесь появятся проведённые работы: кто писал, баллы, оценки и разбор по вопросам.</p>
       )}
       {lessons && lessons.length > 0 && filtered.length === 0 && <p className="empty-note">Под фильтр ничего не попало.</p>}
-      {filtered.map(({ lesson, works }) => (
-        <div key={lesson.id} className="jr-lesson">
-          <div className="jr-head">
-            <span className="jr-date">{dateTime(lesson.startedAt)}</span>
-            <span className="muted">{lesson.className ?? "открытый урок"}</span>
-            <span className={lesson.endedAt ? "italic small muted" : "italic small ok-text"}>
-              {lesson.endedAt ? "завершён" : "идёт сейчас"}
-            </span>
-            {lesson.endedAt && (
-              <button
-                className="btn btn-icon jr-delete"
-                title="Удалить урок из журнала"
-                onClick={() => onDeleteLesson({ lesson, works })}
-              >
-                <Icon name="trash" />
+      {filtered.map(({ summary, visibleWorks }) => {
+        const { lesson } = summary;
+        return (
+          <div key={lesson.id} className="jr-lesson">
+            <div className="jr-head">
+              <span className="jr-date">{dateTime(lesson.startedAt)}</span>
+              <span className="muted">{lesson.className ?? "открытый урок"}</span>
+              <span className={lesson.endedAt ? "italic small muted" : "italic small ok-text"}>
+                {lesson.endedAt ? "завершён" : "идёт сейчас"}
+              </span>
+              {lesson.endedAt && (
+                <button
+                  className="btn btn-icon jr-delete"
+                  title="Удалить урок из журнала"
+                  onClick={() => onDeleteLesson(summary)}
+                >
+                  <Icon name="trash" />
+                </button>
+              )}
+            </div>
+            {visibleWorks.map((w) => (
+              <button key={w.work.id} className="jr-row" onClick={() => onOpenWork(w.work.id)}>
+                <span className="jr-work-label">
+                  <span className="lib-title">{w.work.title}</span>
+                  <span className="small muted">{subjectLabel(w.subject)}</span>
+                </span>
+                <span className="num muted">
+                  {new Date(w.work.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                  {w.work.endedAt === null && " · идёт"}
+                </span>
+                <span className="muted">
+                  писали {w.participants} · сдали {w.finished}
+                </span>
+                <span className="jr-avg">
+                  {w.avgPercent === null ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <>
+                      <b className="num">{Math.round(w.avgPercent)}%</b> <span className="small muted">в среднем</span>
+                    </>
+                  )}
+                </span>
+                <span className="muted">
+                  <Icon name="chev" />
+                </span>
               </button>
-            )}
+            ))}
           </div>
-          {works.map((w) => (
-            <button key={w.work.id} className="jr-row" onClick={() => onOpenWork(w.work.id)}>
-              <span className="lib-title">{w.work.title}</span>
-              <span className="num muted">
-                {new Date(w.work.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                {w.work.endedAt === null && " · идёт"}
-              </span>
-              <span className="muted">
-                писали {w.participants} · сдали {w.finished}
-              </span>
-              <span className="jr-avg">
-                {w.avgPercent === null ? (
-                  <span className="muted">—</span>
-                ) : (
-                  <>
-                    <b className="num">{Math.round(w.avgPercent)}%</b> <span className="small muted">в среднем</span>
-                  </>
-                )}
-              </span>
-              <span className="muted">
-                <Icon name="chev" />
-              </span>
-            </button>
-          ))}
-        </div>
-      ))}
+        );
+      })}
     </>
   );
 }
@@ -310,15 +335,9 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
     if (!r) return;
     const d = new Date(r.work.startedAt);
     const date = d.toLocaleDateString("ru-RU");
-    const name = `${r.work.title} ${r.lesson.className ?? ""} ${date}`.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
-    const path = await saveDialog({
-      title: "Сохранить результаты",
-      defaultPath: `${await testsDir()}/${name}.xlsx`,
-      filters: [{ name: "Таблица Excel", extensions: ["xlsx"] }],
-    });
-    if (!path) return;
-    const target = path.toLowerCase().endsWith(".xlsx") ? path : `${path}.xlsx`;
     try {
+      const target = await chooseResultsPath(`${r.work.title} ${r.lesson.className ?? ""} ${date}`);
+      if (!target) return;
       await historyExportXlsx(workId, `${date} ${d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`, target);
       setNotice(`Сохранено: ${target}`);
     } catch (e) {
@@ -360,7 +379,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                 <Icon name="back" size={14} /> Журнал
               </button>
               <div className="kicker">
-                {dateTime(r.work.startedAt)} · {r.lesson.className ?? "открытый урок"} · {count(r.work.questionCount, QUESTIONS)},{" "}
+                {dateTime(r.work.startedAt)} · {r.lesson.className ?? "открытый урок"} · {subjectLabel(r.subject)} · {count(r.work.questionCount, QUESTIONS)},{" "}
                 {count(r.work.maxScore, POINTS)}
               </div>
               <h1 className="page-title">{r.work.title}</h1>

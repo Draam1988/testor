@@ -299,7 +299,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   history_overview: () =>
     lesson && work
-      ? [{ lesson: { ...lesson, endedAt: null }, works: [{ work, participants: 3, finished: 2, avgPercent: 72.5 }] }]
+      ? [{ lesson: { ...lesson, endedAt: null }, works: [{ work, subject: work.doc.subject.trim(), participants: 3, finished: 2, avgPercent: 72.5 }] }]
       : [],
   history_class: ({ classId }) => {
     const row = (id: string, name: string) => ({ id, name });
@@ -309,7 +309,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     return {
       className: classId ? classes.find((c) => c.id === classId)?.name ?? "5А" : null,
       rows: [row("s1", "Иванов Иван"), row("s2", "Петрова Анна"), row("s3", "Сидоров Олег")],
-      columns: work ? [{ workId: work.id, startedAt: work.startedAt, title: work.title }] : [],
+      columns: work ? [{ workId: work.id, startedAt: work.startedAt, title: work.title, subject: work.doc.subject.trim() }] : [],
       cells: work
         ? [cell("s1", work.id, { grade: 5, score: 3, percent: 100 }), cell("s2", work.id, { grade: 2, score: 1, percent: 33 }), cell("s3", work.id, { grade: null, score: null, percent: null, status: "in_progress" })]
         : [],
@@ -317,6 +317,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   history_work: () => ({
     work,
+    subject: work.doc.subject.trim(),
     lesson,
     questionPoints: work.doc.questions.map((q: any) => q.points),
     rows: [
@@ -327,6 +328,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     absent: ["Абрамов Пётр"],
   }),
   history_export_xlsx: () => undefined,
+  history_export_class_xlsx: () => undefined,
   history_delete_work: () => undefined,
   history_delete_lesson: () => undefined,
   history_clear: () => 0,

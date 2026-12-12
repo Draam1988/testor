@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ClassJournal, JournalColumn } from "@testor/shared";
-import { historyClass } from "../api";
+import { historyClass, historyExportClassXlsx } from "../api";
+import { chooseResultsPath } from "../journalExport";
 import { AttemptDetail } from "./AttemptDetail";
+import { Icon } from "./Icon";
+import { JournalSubjectFilter, subjectKey, subjectLabel } from "./JournalSubjectFilter";
 
 /** «12 октября» — группировка колонок по дню. */
 const dayOf = (ms: number) => new Date(ms).toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
@@ -20,15 +23,22 @@ interface Detail {
 export function ClassMatrix({
   classId,
   classLabel,
+  subject,
+  onSubjectChange,
   onOpenWork,
 }: {
   classId: string | null;
   classLabel: string;
+  subject: string;
+  onSubjectChange: (subject: string) => void;
   onOpenWork: (workId: string) => void;
 }) {
   const [data, setData] = useState<ClassJournal | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -46,17 +56,40 @@ export function ClassMatrix({
     };
   }, [classId]);
 
-  // Колонки сгруппированы по дню: у дня одна шапка на все его работы.
-  const groups = useMemo(() => {
+  const selectedSubject = data?.columns.some((c) => subjectKey(c.subject) === subject) ? subject : "";
+  const { columns, groups } = useMemo(() => {
+    const columns = (data?.columns ?? []).filter((c) => !selectedSubject || subjectKey(c.subject) === selectedSubject);
+    // У дня одна шапка на все видимые работы.
     const out: { day: string; columns: JournalColumn[] }[] = [];
-    for (const column of data?.columns ?? []) {
+    for (const column of columns) {
       const day = dayOf(column.startedAt);
       const last = out[out.length - 1];
       if (last && last.day === day) last.columns.push(column);
       else out.push({ day, columns: [column] });
     }
-    return out;
-  }, [data]);
+    return { columns, groups: out };
+  }, [data, selectedSubject]);
+
+  const exportXlsx = async () => {
+    const label = selectedSubject ? subjectLabel(columns[0].subject) : "Все предметы";
+    setExporting(true);
+    setExportError(null);
+    setNotice(null);
+    try {
+      const path = await chooseResultsPath(`Журнал — ${classLabel} — ${label}`);
+      if (!path) return;
+      const works = columns.map(({ workId, startedAt }) => ({
+        workId,
+        timezoneOffsetMinutes: new Date(startedAt).getTimezoneOffset(),
+      }));
+      await historyExportClassXlsx(classId, works, path);
+      setNotice(`Файл сохранён — ${path}`);
+    } catch (e) {
+      setExportError(String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const cellFor = (rowId: string, workId: string) => data?.cells.find((c) => c.rowId === rowId && c.workId === workId);
   const avgOf = (workId: string) => {
@@ -76,95 +109,106 @@ export function ClassMatrix({
     );
 
   return (
-    <div className="jmatrix-wrap">
-      <table className="jmatrix">
-        <thead>
-          <tr>
-            <th className="jm-name" rowSpan={2}>
-              Ученик
-            </th>
-            {groups.map((g) => (
-              <th key={g.day} colSpan={g.columns.length} className="jm-day">
-                {g.day}
+    <>
+      <div className="journal-filters">
+        <JournalSubjectFilter works={data.columns} value={selectedSubject} onChange={onSubjectChange} />
+        <button className="btn btn-primary" onClick={exportXlsx} disabled={exporting || !columns.length}>
+          <Icon name="download" /> Выгрузить в Excel
+        </button>
+      </div>
+      {exportError && <div className="alert" role="alert">{exportError}</div>}
+      {notice && <div className="notice" role="status">{notice}</div>}
+      <div className="jmatrix-wrap">
+        <table className="jmatrix">
+          <thead>
+            <tr>
+              <th className="jm-name" rowSpan={2}>
+                Ученик
               </th>
-            ))}
-          </tr>
-          <tr>
-            {data.columns.map((c) => (
-              <th key={c.workId} className="jm-work">
-                <button className="jm-work-btn" title={`«${c.title}» — открыть результаты работы`} onClick={() => onOpenWork(c.workId)}>
-                  <span className="jm-work-time num">{timeOf(c.startedAt)}</span>
-                  <span className="jm-work-title">{c.title}</span>
-                </button>
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {data.rows.map((row, i) => (
-            <tr key={row.id}>
-              <td className="jm-name">
-                <span className="muted num jm-n">{i + 1}</span> {row.name}
-              </td>
-              {data.columns.map((c) => {
-                const cell = cellFor(row.id, c.workId);
-                if (!cell)
+              {groups.map((g) => (
+                <th key={g.day} colSpan={g.columns.length} className="jm-day">
+                  {g.day}
+                </th>
+              ))}
+            </tr>
+            <tr>
+              {columns.map((c) => (
+                <th key={c.workId} className="jm-work">
+                  <button className="jm-work-btn" title={`«${c.title}» · ${subjectLabel(c.subject)} — открыть результаты работы`} onClick={() => onOpenWork(c.workId)}>
+                    <span className="jm-work-time num">{timeOf(c.startedAt)}</span>
+                    <span className="jm-work-title">{c.title}</span>
+                    <span className="jm-work-subject">{subjectLabel(c.subject)}</span>
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row, i) => (
+              <tr key={row.id}>
+                <td className="jm-name">
+                  <span className="muted num jm-n">{i + 1}</span> {row.name}
+                </td>
+                {columns.map((c) => {
+                  const cell = cellFor(row.id, c.workId);
+                  if (!cell)
+                    return (
+                      <td key={c.workId} className="jm-cell empty" title="Не писал эту работу">
+                        —
+                      </td>
+                    );
+                  if (cell.status === "in_progress")
+                    return (
+                      <td key={c.workId} className="jm-cell empty" title="Работа ещё идёт">
+                        …
+                      </td>
+                    );
+                  const title = [
+                    `«${c.title}»`,
+                    cell.percent !== null ? `${Math.round(cell.percent)}%` : null,
+                    cell.variant ?? null,
+                    cell.pendingReview ? "есть непроверенные ответы" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
                   return (
-                    <td key={c.workId} className="jm-cell empty" title="Не писал эту работу">
-                      —
+                    <td key={c.workId} className="jm-cell">
+                      <button
+                        className={`jm-grade g${cell.grade ?? 0}${cell.pendingReview ? " pending" : ""}`}
+                        title={title}
+                        onClick={() => setDetail({ workId: c.workId, participantId: cell.participantId })}
+                      >
+                        {cell.grade ?? "·"}
+                      </button>
                     </td>
                   );
-                if (cell.status === "in_progress")
-                  return (
-                    <td key={c.workId} className="jm-cell empty" title="Работа ещё идёт">
-                      …
-                    </td>
-                  );
-                const title = [
-                  `«${c.title}»`,
-                  cell.percent !== null ? `${Math.round(cell.percent)}%` : null,
-                  cell.variant ?? null,
-                  cell.pendingReview ? "есть непроверенные ответы" : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
+                })}
+              </tr>
+            ))}
+            <tr className="jm-avg">
+              <td className="jm-name muted small">Средний результат</td>
+              {columns.map((c) => {
+                const avg = avgOf(c.workId);
                 return (
-                  <td key={c.workId} className="jm-cell">
-                    <button
-                      className={`jm-grade g${cell.grade ?? 0}${cell.pendingReview ? " pending" : ""}`}
-                      title={title}
-                      onClick={() => setDetail({ workId: c.workId, participantId: cell.participantId })}
-                    >
-                      {cell.grade ?? "·"}
-                    </button>
+                  <td key={c.workId} className="jm-cell num">
+                    {avg === null ? <span className="muted">—</span> : `${avg}%`}
                   </td>
                 );
               })}
             </tr>
-          ))}
-          <tr className="jm-avg">
-            <td className="jm-name muted small">Средний результат</td>
-            {data.columns.map((c) => {
-              const avg = avgOf(c.workId);
-              return (
-                <td key={c.workId} className="jm-cell num">
-                  {avg === null ? <span className="muted">—</span> : `${avg}%`}
-                </td>
-              );
-            })}
-          </tr>
-        </tbody>
-      </table>
-      <p className="muted small jmatrix-hint">Клик по оценке — разбор попытки ученика, клик по колонке — результаты работы.</p>
-      {detail && (
-        <AttemptDetail
-          workId={detail.workId}
-          participantId={detail.participantId}
-          onClose={() => {
-            setDetail(null);
-          }}
-        />
-      )}
-    </div>
+          </tbody>
+        </table>
+        <p className="muted small jmatrix-hint">Клик по оценке — разбор попытки ученика, клик по колонке — результаты работы.</p>
+        {detail && (
+          <AttemptDetail
+            workId={detail.workId}
+            participantId={detail.participantId}
+            onClose={() => {
+              setDetail(null);
+            }}
+          />
+        )}
+      </div>
+    </>
   );
 }

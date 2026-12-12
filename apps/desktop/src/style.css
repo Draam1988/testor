@@ -469,6 +469,7 @@ textarea.input { resize: none; }
 .jr-date { font-family: var(--font-heading); font-size: 24px; font-weight: 600; }
 .jr-row { display: grid; grid-template-columns: minmax(200px, 1fr) 120px 220px 170px 24px; align-items: center; min-height: 58px; padding: 0; border: 0; border-bottom: 1px solid var(--divider); background: transparent; text-align: left; cursor: pointer; }
 .jr-row:hover { background: var(--text-a04); }
+.jr-work-label { display: flex; flex-direction: column; min-width: 0; padding-right: 12px; }
 .jr-avg { display: flex; align-items: baseline; gap: 6px; }
 .jr-avg b { font-family: var(--font-heading); font-size: 22px; font-weight: 600; }
 .back-link { margin-bottom: 8px; align-self: flex-start; }
@@ -730,7 +731,7 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .journal-tabs { display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
 .journal-tab { flex: none; height: 40px; padding: 0 18px; border: 1px solid var(--divider); border-radius: 6px; background: transparent; color: var(--text); font-family: var(--font-heading); font-size: 17px; font-weight: 600; cursor: pointer; }
 .journal-tab.on { border-color: var(--accent); background: var(--accent-a07); color: var(--accent-700); }
-.journal-filters { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+.journal-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .journal-search { max-width: 320px; }
 
 .jmatrix-wrap { overflow-x: auto; padding-bottom: 8px; }
@@ -742,7 +743,8 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .jm-work-btn { display: flex; flex-direction: column; align-items: center; gap: 1px; width: 100%; min-width: 92px; padding: 4px 6px; border: none; background: transparent; color: var(--text); cursor: pointer; }
 .jm-work-btn:hover .jm-work-title { color: var(--accent-700); }
 .jm-work-time { font-size: 11px; color: var(--n600); }
-.jm-work-title { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.3; }
+.jm-work-title, .jm-work-subject { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.3; }
+.jm-work-subject { color: var(--n600); }
 .jm-name { position: sticky; left: 0; z-index: 1; background: var(--bg); text-align: left; padding: 6px 14px 6px 8px !important; min-width: 190px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .jmatrix thead .jm-name { z-index: 3; }
 .jm-n { display: inline-block; width: 22px; font-size: 12px; }

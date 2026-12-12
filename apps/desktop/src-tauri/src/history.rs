@@ -1,4 +1,4 @@
-//! Журнал проведённых работ: уроки, итоги работ, таблица результатов, выгрузка в CSV.
+//! Журнал проведённых работ: уроки, итоги работ, таблица результатов, выгрузка в Excel.
 
 use crate::error::{AppError, AppResult};
 use crate::journal::{sort_key, Journal};
@@ -7,13 +7,15 @@ use crate::reports::attempt_report;
 use crate::test_file::TestDoc;
 use crate::works::{percent, AttemptStatus, Work};
 use rusqlite::params;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkSummary {
     pub work: Work,
+    pub subject: String,
     /// Сколько учеников открыли работу.
     pub participants: u32,
     /// Сколько сдали или были закрыты по времени.
@@ -41,6 +43,7 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
                 .into_iter()
                 .map(|work| {
                     let progress = journal.work_progress(&work)?;
+                    let subject = journal.work_doc(&work.id)?.subject.trim().to_owned();
                     let percents: Vec<f64> = progress.iter().filter_map(|p| p.score.map(|s| percent(s, p.max_score))).collect();
                     let avg = (!percents.is_empty()).then(|| percents.iter().sum::<f64>() / percents.len() as f64);
                     Ok(WorkSummary {
@@ -48,6 +51,7 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
                         finished: progress.iter().filter(|p| p.status != AttemptStatus::InProgress).count() as u32,
                         pending: progress.iter().filter(|p| p.pending_review).count() as u32,
                         avg_percent: avg,
+                        subject,
                         work,
                     })
                 })
@@ -84,6 +88,7 @@ pub struct ResultRow {
 #[serde(rename_all = "camelCase")]
 pub struct WorkResults {
     pub work: Work,
+    pub subject: String,
     pub lesson: Lesson,
     pub rows: Vec<ResultRow>,
     /// Именной урок: ученики класса, которые не писали работу.
@@ -149,6 +154,7 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
             .max_by_key(|p| p.len())
             .unwrap_or_default(),
         work,
+        subject: doc.subject.trim().to_owned(),
         lesson,
         rows,
         absent,
@@ -171,6 +177,7 @@ pub struct JournalColumn {
     pub work_id: String,
     pub started_at: u64,
     pub title: String,
+    pub subject: String,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -231,18 +238,16 @@ fn journal_rows(journal: &Journal, class_id: Option<&str>, names: &[String]) -> 
 pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<ClassJournal> {
     // Блокировка соединения — только на время запроса колонок: дальше
     // вызывается work_results, которая берёт её же.
-    let works: Vec<JournalColumn> = {
+    let work_ids: Vec<String> = {
         let conn = journal.conn();
         let mut stmt = conn.prepare(
-            "SELECT w.id, w.started_at, w.title FROM works w
+            "SELECT w.id FROM works w
              JOIN lessons l ON l.id = w.lesson_id
              WHERE (?1 IS NULL AND l.class_id IS NULL) OR l.class_id = ?1
              ORDER BY w.started_at, w.id",
         )?;
         let rows = stmt
-            .query_map(params![class_id], |r| {
-                Ok(JournalColumn { work_id: r.get(0)?, started_at: r.get::<_, i64>(1)? as u64, title: r.get(2)? })
-            })?
+            .query_map(params![class_id], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         rows
     };
@@ -254,8 +259,9 @@ pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<Cla
 
     let mut cells = Vec::new();
     let mut names: Vec<String> = Vec::new();
-    for column in &works {
-        let results = work_results(journal, &column.work_id)?;
+    let mut columns = Vec::with_capacity(work_ids.len());
+    for work_id in work_ids {
+        let results = work_results(journal, &work_id)?;
         for row in &results.rows {
             names.push(row.name.clone());
             let row_id = match (&row.student_id, class_id) {
@@ -264,7 +270,7 @@ pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<Cla
             };
             cells.push(JournalCell {
                 row_id,
-                work_id: column.work_id.clone(),
+                work_id: work_id.clone(),
                 participant_id: row.participant_id.clone(),
                 grade: row.grade,
                 score: row.score,
@@ -274,9 +280,15 @@ pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<Cla
                 variant: row.variant.clone(),
             });
         }
+        columns.push(JournalColumn {
+            work_id,
+            started_at: results.work.started_at,
+            title: results.work.title,
+            subject: results.subject,
+        });
     }
     let rows = journal_rows(journal, class_id, &names)?;
-    Ok(ClassJournal { class_name, rows, columns: works, cells })
+    Ok(ClassJournal { class_name, rows, columns, cells })
 }
 
 // ── Очистка журнала ─────────────────────────────────────────────────────────
@@ -440,6 +452,110 @@ impl From<rust_xlsxwriter::XlsxError> for AppError {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassExportWork {
+    pub work_id: String,
+    /// Смещение от местного времени к UTC для момента запуска работы (как в JavaScript).
+    pub timezone_offset_minutes: i32,
+}
+
+/// Журнал класса: одна строка на ученика, одна колонка на видимую работу.
+pub fn export_class_xlsx(
+    journal: &Journal,
+    class_id: Option<&str>,
+    works: &[ClassExportWork],
+    path: &Path,
+) -> AppResult<()> {
+    use rust_xlsxwriter::{ExcelDateTime, Format, FormatAlign, FormatBorder, Workbook};
+
+    const FIRST_STUDENT_ROW: u32 = 5;
+    const SECONDS_PER_DAY: i64 = 86_400;
+
+    if works.is_empty() {
+        return Err(AppError::new("Нет работ для выгрузки"));
+    }
+    if works.len() > 16_383 {
+        return Err(AppError::new("Для всех работ не хватит столбцов Excel. Выберите один предмет."));
+    }
+
+    let matrix = class_journal(journal, class_id)?;
+    let columns: HashMap<_, _> = matrix.columns.iter().map(|c| (c.work_id.as_str(), c)).collect();
+    let cells: HashMap<_, _> = matrix.cells.iter().map(|c| ((c.row_id.as_str(), c.work_id.as_str()), c)).collect();
+    let selected = works
+        .iter()
+        .map(|w| {
+            let column = columns.get(w.work_id.as_str()).ok_or_else(|| AppError::new("Работа не найдена в этом классе"))?;
+            let local_seconds = (column.started_at / 1_000) as i64 - i64::from(w.timezone_offset_minutes) * 60;
+            Ok((*column, local_seconds))
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+
+    let title = Format::new().set_bold().set_font_size(15);
+    let hint = Format::new().set_font_color(0x605d5d).set_align(FormatAlign::VerticalCenter);
+    let grid = Format::new().set_border(FormatBorder::Thin).set_border_color(0xe1ded7).set_align(FormatAlign::VerticalCenter);
+    let centered = grid.clone().set_align(FormatAlign::Center);
+    let header = centered.clone().set_background_color(0xf7f5ef).set_text_wrap();
+    let date_header = header.clone().set_background_color(0xebe6d9).set_bold().set_num_format("dd.mm.yyyy");
+    let time_header = header.clone().set_font_color(0x605d5d).set_num_format("hh:mm");
+    let work_header = header.clone().set_bold();
+    let name = grid.clone().set_indent(1).set_text_wrap();
+    let grade = centered.clone().set_bold();
+    let provisional = grade.clone().set_italic().set_background_color(0xffefd0);
+    let missing = centered.clone().set_font_color(0x686460);
+
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet().set_name("Журнал")?;
+    let class = matrix.class_name.as_deref().unwrap_or("Без класса");
+    sheet.write_string_with_format(0, 0, format!("Журнал · {class}"), &title)?;
+    sheet.write_string_with_format(0, 1, "— не писал    … в процессе    Курсив — оценка до проверки", &hint)?;
+    sheet.set_row_height(0, 24)?;
+    sheet.set_screen_gridlines(false);
+    sheet.set_column_width(0, 35)?;
+    sheet.merge_range(1, 0, FIRST_STUDENT_ROW - 1, 0, "Ученик", &work_header)?;
+
+    let mut col = 1u16;
+    for group in selected.chunk_by(|a, b| a.1.div_euclid(SECONDS_PER_DAY) == b.1.div_euclid(SECONDS_PER_DAY)) {
+        let last_col = col + group.len() as u16 - 1;
+        if last_col > col {
+            sheet.merge_range(1, col, 1, last_col, "", &date_header)?;
+        }
+        let day_start = group[0].1.div_euclid(SECONDS_PER_DAY) * SECONDS_PER_DAY;
+        sheet.write_datetime_with_format(1, col, ExcelDateTime::from_timestamp(day_start)?, &date_header)?;
+        for (work, local_seconds) in group {
+            let time = local_seconds.rem_euclid(SECONDS_PER_DAY) as f64 / SECONDS_PER_DAY as f64;
+            let subject = if work.subject.is_empty() { "Предмет не указан" } else { &work.subject };
+            sheet.set_column_width(col, 25)?;
+            sheet.write_number_with_format(2, col, time, &time_header)?;
+            sheet.write_string_with_format(3, col, &work.title, &work_header)?;
+            sheet.write_string_with_format(4, col, subject, &header)?;
+
+            for (i, student) in matrix.rows.iter().enumerate() {
+                let row = FIRST_STUDENT_ROW + i as u32;
+                match cells.get(&(student.id.as_str(), work.work_id.as_str())) {
+                    None => sheet.write_string_with_format(row, col, "—", &missing)?,
+                    Some(cell) if cell.status == AttemptStatus::InProgress => sheet.write_string_with_format(row, col, "…", &missing)?,
+                    Some(cell) => {
+                        let format = if cell.pending_review { &provisional } else { &grade };
+                        if let Some(value) = cell.grade {
+                            sheet.write_number_with_format(row, col, value, format)?
+                        } else {
+                            sheet.write_string_with_format(row, col, "·", format)?
+                        }
+                    }
+                };
+            }
+            col += 1;
+        }
+    }
+    for (i, student) in matrix.rows.iter().enumerate() {
+        sheet.write_string_with_format(FIRST_STUDENT_ROW + i as u32, 0, &student.name, &name)?;
+    }
+    sheet.set_freeze_panes(FIRST_STUDENT_ROW, 1)?;
+    workbook.save(path)?;
+    Ok(())
+}
+
 /// Результаты работы в Excel (.xlsx): лист «Результаты» и лист «По вопросам».
 /// Минималистично: заголовок, закреплённая шапка с фильтром, числа — числами.
 /// `started` — дата и время работы, подписанные окном программы по местному времени.
@@ -449,6 +565,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     let r = work_results(journal, work_id)?;
     let stats = crate::reports::question_stats(journal, &r.work)?;
     let class = r.lesson.class_name.clone().unwrap_or_else(|| "открытый урок".into());
+    let subject = if r.subject.is_empty() { String::new() } else { format!(" · {}", r.subject) };
 
     let title = Format::new().set_bold().set_font_size(14);
     let sub = Format::new().set_font_color(Color::RGB(0x7d7979));
@@ -474,7 +591,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     ws.write_string_with_format(
         1,
         0,
-        format!("{started} · {class} · вопросов: {}, баллов: {}", r.work.question_count, num(r.work.max_score)),
+        format!("{started} · {class}{subject} · вопросов: {}, баллов: {}", r.work.question_count, num(r.work.max_score)),
         &sub,
     )?;
     // Столбец «Вариант» — только если у теста несколько вариантов.
@@ -725,6 +842,8 @@ mod tests {
 
     #[test]
     fn class_journal_matrix() {
+        use calamine::{Data, DataType, Reader};
+
         let j = Journal::in_memory().unwrap();
         let c = j.create_class("5А", 1).unwrap();
         let st = j
@@ -740,15 +859,20 @@ mod tests {
         };
         let petrova = join(&st[0].id);
         // Первая работа: написана и завершена.
-        let w1 = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 100).unwrap();
+        let mut doc = sample_doc();
+        doc.subject = " Математика ".into();
+        doc.title = "Дроби".into();
+        let w1 = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 100).unwrap();
         let a1 = j.open_attempt(&w1, &petrova, 120).unwrap();
         j.save_answer(&w1, &a1, "q1", &crate::works::tests::pick(&["a"]), 121).unwrap();
         j.save_answer(&w1, &a1, "q2", &crate::works::tests::pick(&["d", "f"]), 122).unwrap();
         j.submit_attempt(&w1, &a1, 123).unwrap();
         j.end_work(&w1.id, 125).unwrap();
         // Вторая работа: начата и не сдана.
-        let w2 = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 130).unwrap();
-        j.open_attempt(&w2, &petrova, 140).unwrap();
+        doc.subject = "Физика".into();
+        doc.title = "Давление".into();
+        let w2 = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 60_130).unwrap();
+        j.open_attempt(&w2, &petrova, 60_140).unwrap();
 
         let m = class_journal(&j, Some(&c.id)).unwrap();
         assert_eq!(m.class_name.as_deref(), Some("5А"));
@@ -757,6 +881,8 @@ mod tests {
         assert_eq!(row_names, ["Иванов Иван", "Петрова Анна", "Сидоров Олег"]);
         // Колонки — работы по порядку проведения.
         assert_eq!(m.columns.iter().map(|c| c.work_id.as_str()).collect::<Vec<_>>(), [w1.id.as_str(), w2.id.as_str()]);
+        assert_eq!(m.columns.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["Математика", "Физика"]);
+        assert_eq!(overview(&j).unwrap()[0].works[0].subject, "Математика");
         let cell = |row: &str, work: &str| m.cells.iter().find(|c| c.row_id == row && c.work_id == work);
         let petrova_id = &st[0].id;
         let first = cell(petrova_id, &w1.id).unwrap();
@@ -768,6 +894,45 @@ mod tests {
         // Чужой класс — пусто.
         let other = j.create_class("6Б", 2).unwrap();
         assert!(class_journal(&j, Some(&other.id)).unwrap().columns.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Журнал.xlsx");
+        let works = [
+            ClassExportWork { work_id: w1.id, timezone_offset_minutes: -180 },
+            ClassExportWork { work_id: w2.id, timezone_offset_minutes: -180 },
+        ];
+        assert!(export_class_xlsx(&j, Some(&other.id), &works, &path).is_err());
+        assert!(!path.exists());
+        let read_export = |works: &[ClassExportWork]| {
+            export_class_xlsx(&j, Some(&c.id), works, &path).unwrap();
+            let mut workbook: calamine::Xlsx<_> = calamine::open_workbook(&path).unwrap();
+            (
+                workbook.worksheet_range("Журнал").unwrap(),
+                workbook.merge_cells_by_sheet_name("Журнал").unwrap(),
+            )
+        };
+        let (all, merged) = read_export(&works);
+        assert_eq!(all.get_size(), (8, 3));
+        assert!(merged.iter().any(|d| d.start == (1, 1) && d.end == (1, 2)));
+        assert!(matches!(all[(1, 1)], Data::DateTime(_)));
+        assert!(matches!(all[(2, 1)], Data::DateTime(time) if time.as_f64() == 0.125));
+        assert_eq!(all[(3, 1)].get_string(), Some("Дроби"));
+        assert_eq!(all[(3, 2)].get_string(), Some("Давление"));
+        assert_eq!(all[(4, 2)].get_string(), Some("Физика"));
+        for (i, name) in row_names.iter().enumerate() {
+            assert_eq!(all[(5 + i, 0)].get_string(), Some(*name));
+        }
+        assert_eq!(all[(5, 1)].get_string(), Some("—"));
+        assert_eq!(all[(6, 1)].as_f64(), Some(5.0));
+        assert_eq!(all[(6, 2)].get_string(), Some("…"));
+
+        let (math, merged) = read_export(&works[..1]);
+        assert_eq!(math.get_size(), (8, 2));
+        assert_eq!(merged.len(), 1);
+        assert_eq!(math[(3, 1)].get_string(), Some("Дроби"));
+        assert_eq!(math[(4, 1)].get_string(), Some("Математика"));
+        assert_eq!(math[(6, 0)].get_string(), Some("Петрова Анна"));
+        assert_eq!(math[(6, 1)].as_f64(), Some(5.0));
     }
 
     #[test]

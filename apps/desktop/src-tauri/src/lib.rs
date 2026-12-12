@@ -467,6 +467,16 @@ fn history_export_xlsx(j: State<Arc<journal::Journal>>, work_id: String, started
     history::export_xlsx(&j, &work_id, &started, &PathBuf::from(path))
 }
 
+#[tauri::command]
+fn history_export_class_xlsx(
+    j: State<Arc<journal::Journal>>,
+    class_id: Option<String>,
+    works: Vec<history::ClassExportWork>,
+    path: String,
+) -> AppResult<()> {
+    history::export_class_xlsx(&j, class_id.as_deref(), &works, &PathBuf::from(path))
+}
+
 // ── Открытие .test двойным щелчком ────────────────────────────────────────
 
 /// Файлы тестов, которые попросили открыть (аргументы запуска, двойной щелчок),
@@ -590,6 +600,7 @@ pub fn run() {
             history_class,
             history_work,
             history_export_xlsx,
+            history_export_class_xlsx,
             history_delete_work,
             history_delete_lesson,
             history_clear,

@@ -98,6 +98,11 @@ export const historyClass = (classId: string | null) => invoke<ClassJournal>("hi
 export const historyWork = (workId: string) => invoke<WorkResults>("history_work", { workId });
 export const historyExportXlsx = (workId: string, started: string, path: string) =>
   invoke<void>("history_export_xlsx", { workId, started, path });
+export const historyExportClassXlsx = (
+  classId: string | null,
+  works: { workId: string; timezoneOffsetMinutes: number }[],
+  path: string,
+) => invoke<void>("history_export_class_xlsx", { classId, works, path });
 export const historyDeleteWork = (workId: string) => invoke<void>("history_delete_work", { workId });
 export const historyDeleteLesson = (lessonId: string) => invoke<void>("history_delete_lesson", { lessonId });
 export const historyClear = (olderThanDays: number | null) => invoke<number>("history_clear", { olderThanDays });
