@@ -45,6 +45,12 @@ const handlers: Record<string, (args: any) => unknown> = {
   startup_retry: () => null,
   startup_new_journal: () => null,
   open_data_folder: () => {},
+  backups_list: () => [
+    { name: "a", made: "2026-12-24T14:20:00", beforeUpdate: false, beforeRestore: false, size: 14_200_000, classes: 6, lessons: 41 },
+    { name: "b", made: "2026-12-23T15:05:00", beforeUpdate: false, beforeRestore: false, size: 13_900_000, classes: 6, lessons: 39 },
+    { name: "c", made: "2026-12-20T09:00:00", beforeUpdate: true, beforeRestore: false, size: 600_000, classes: 5, lessons: 1 },
+  ],
+  backup_restore: () => null,
   server_info: () => ({
     port: 8765,
     addresses: [{ iface: "en0", label: "Wi‑Fi", ip: "192.168.1.73", url: "http://192.168.1.73:8765" }],

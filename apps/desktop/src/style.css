@@ -774,6 +774,10 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 /* Экран «журнал не открылся» */
 .startup-problem { max-width: 640px; margin: 12vh auto 0; }
 .startup-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+.backups { max-height: 46vh; overflow: auto; margin: 12px 0; }
+.backup-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--divider); }
+.backup-confirm { display: flex; flex-wrap: wrap; gap: 8px; flex: 0 0 100%; }
+.backup-confirm p { flex: 0 0 100%; }
 .startup-confirm { margin-top: 24px; }
 
 /* Ответы, пришедшие после конца работы */

@@ -34,6 +34,18 @@ export interface StartupProblem {
 export const startupProblem = () => invoke<StartupProblem | null>("startup_problem");
 export const startupRetry = () => invoke<StartupProblem | null>("startup_retry");
 export const startupNewJournal = () => invoke<StartupProblem | null>("startup_new_journal");
+/** Копия журнала; made — по часам компьютера, без часового пояса. */
+export interface JournalCopy {
+  name: string;
+  made: string;
+  beforeUpdate: boolean;
+  beforeRestore: boolean;
+  size: number;
+  classes: number;
+  lessons: number;
+}
+export const backupsList = () => invoke<JournalCopy[]>("backups_list");
+export const backupRestore = (name: string) => invoke<StartupProblem | null>("backup_restore", { name });
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
 /** Засчитать (или нет) ответы, пришедшие после конца работы. */

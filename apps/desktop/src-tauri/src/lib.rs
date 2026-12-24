@@ -2,6 +2,7 @@ mod matching_public;
 mod activity;
 mod answer;
 mod answer_check;
+mod backups;
 mod connection;
 mod drafts;
 mod episodes;
@@ -77,6 +78,7 @@ fn start_services(app: &AppHandle) -> AppResult<()> {
         }
         eprintln!("не удалось закрыть старый урок: {e}");
     }
+    backups::watch(journal.clone());
     let room = room::Room::new(Some(app.clone()));
     app.manage(journal.clone());
     app.manage(room.clone());
@@ -120,6 +122,23 @@ fn startup_new_journal(app: AppHandle) -> AppResult<Option<StartupProblem>> {
         journal::set_aside_damaged(&journal_path(&app)?)?;
     }
     Ok(try_start(&app))
+}
+
+#[tauri::command(async)]
+fn backups_list(app: AppHandle) -> AppResult<Vec<backups::Copy>> {
+    Ok(backups::list(&journal_path(&app)?))
+}
+
+/// Вернуть журнал к копии — и из работающей программы, и с экрана о повреждённом журнале.
+#[tauri::command(async)]
+fn backup_restore(app: AppHandle, name: String) -> AppResult<Option<StartupProblem>> {
+    let Some(journal) = app.try_state::<Arc<journal::Journal>>() else {
+        backups::restore_damaged(&journal_path(&app)?, &name)?;
+        return Ok(try_start(&app));
+    };
+    journal.restore(&name, now_ms())?;
+    app.state::<Arc<room::Room>>().broadcast(room::RoomEvent::LessonEnded);
+    Ok(None)
 }
 
 /// Показать папку с журналом и копиями в Finder / Проводнике.
@@ -681,6 +700,8 @@ pub fn run() {
             startup_retry,
             startup_new_journal,
             open_data_folder,
+            backups_list,
+            backup_restore,
             server_info,
             qr_svg,
             test_open,

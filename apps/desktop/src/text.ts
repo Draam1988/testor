@@ -15,6 +15,8 @@ export const count = (n: number, forms: [string, string, string]) =>
   `${Number.isInteger(n) ? n : String(n).replace(".", ",")} ${plural(n, forms)}`;
 
 export const QUESTIONS: [string, string, string] = ["вопрос", "вопроса", "вопросов"];
+export const CLASSES: [string, string, string] = ["класс", "класса", "классов"];
+export const LESSONS: [string, string, string] = ["урок", "урока", "уроков"];
 export const POINTS: [string, string, string] = ["балл", "балла", "баллов"];
 export const STUDENTS: [string, string, string] = ["ученик", "ученика", "учеников"];
 /** После «для»: «для 1 ученика», «для 3 учеников». */

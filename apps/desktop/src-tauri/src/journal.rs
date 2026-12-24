@@ -11,7 +11,7 @@ use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
 use std::sync::Mutex;
 
 /// Миграции схемы по порядку. Индекс + 1 = версия (PRAGMA user_version).
-const MIGRATIONS: &[&str] = &["
+pub(crate) const MIGRATIONS: &[&str] = &["
 CREATE TABLE classes (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -524,7 +524,7 @@ pub fn backups_dir(journal: &Path) -> PathBuf {
 
 /// Согласованная копия журнала (вместе с тем, что ещё лежит в WAL): `backups/journal-<время>-<вид>.db`.
 /// Сначала пишется во временный файл: недописанная копия не должна сойти за настоящую.
-fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult<PathBuf> {
+pub(crate) fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult<PathBuf> {
     let failed = |e: String| AppError::internal(format!("Не удалось сделать копию журнала: {e}"));
     let dir = backups_dir(journal);
     std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
@@ -551,7 +551,7 @@ fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult<PathBuf> {
 
 /// Оставляет последние копии этого вида. Имена начинаются со времени — порядок по имени верен,
 /// но часы могли перевести назад, поэтому только что сделанная копия `fresh` не удаляется никогда.
-fn prune_backups(dir: &Path, group: &str, fresh: &Path) {
+pub(crate) fn prune_backups(dir: &Path, group: &str, fresh: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files: Vec<PathBuf> = entries
         .filter_map(|e| Some(e.ok()?.path()))
@@ -590,7 +590,7 @@ pub fn set_aside_damaged(journal: &Path) -> AppResult<PathBuf> {
 }
 
 /// Версия схемы. Заодно первое чтение файла: повреждённый заголовок обнаружится здесь.
-fn schema_version(conn: &Connection) -> AppResult<usize> {
+pub(crate) fn schema_version(conn: &Connection) -> AppResult<usize> {
     let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
     if version > MIGRATIONS.len() {
         return Err(AppError(
@@ -601,10 +601,16 @@ fn schema_version(conn: &Connection) -> AppResult<usize> {
     Ok(version)
 }
 
-fn migrate(conn: &Connection) -> AppResult<()> {
+pub(crate) fn migrate(conn: &Connection) -> AppResult<()> {
     let version = schema_version(conn)?;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
-        conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1))?;
+        if let Err(e) = conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1)) {
+            // Соединение после неудачи может работать дальше (восстановление из копии).
+            if !conn.is_autocommit() {
+                conn.execute_batch("ROLLBACK")?;
+            }
+            return Err(e.into());
+        }
     }
     Ok(())
 }

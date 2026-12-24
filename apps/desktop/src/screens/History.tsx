@@ -1,9 +1,10 @@
 import { ActivityIndicator } from "../components/ActivityIndicator";
 import { useEffect, useState } from "react";
 import { formatScore, type LessonSummary, type WorkResults } from "@testor/shared";
-import { classesList, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork } from "../api";
+import { classesList, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, openDataFolder } from "../api";
 import { Radio } from "../components/Controls";
 import { useDialog } from "../components/Dialog";
+import { Backups } from "../components/Backups";
 import { AttemptDetail } from "../components/AttemptDetail";
 import { ReviewDialog } from "../components/ReviewDialog";
 import { QuestionStats } from "../components/QuestionStats";
@@ -29,6 +30,7 @@ export function History() {
   const [workId, setWorkId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
+  const [copiesOpen, setCopiesOpen] = useState(false);
   const [dialog, ask] = useDialog();
 
   const load = () =>
@@ -49,7 +51,7 @@ export function History() {
   const deleteLesson = async (l: LessonSummary) => {
     const ok = await ask({
       title: "Удалить урок из журнала?",
-      text: `${dateTime(l.lesson.startedAt)}, ${l.lesson.className ?? "открытый урок"}: работ — ${l.works.length}. Результаты удалятся безвозвратно. Классы и тесты не затрагиваются.`,
+      text: `${dateTime(l.lesson.startedAt)}, ${l.lesson.className ?? "открытый урок"}: работ — ${l.works.length}. Результаты удалятся; вернуть их можно только со всем журналом из копии. Классы и тесты не затрагиваются.`,
       buttons: [
         { id: "cancel", label: "Отмена" },
         { id: "delete", label: "Удалить", kind: "danger" },
@@ -88,6 +90,9 @@ export function History() {
               Все работы
             </button>
           </div>
+          <button className="btn btn-secondary btn-tall" onClick={() => setCopiesOpen(true)}>
+            Копии…
+          </button>
           {mode === "works" && lessons && lessons.length > 0 && (
             <button className="btn btn-secondary btn-tall" onClick={() => setClearOpen(true)}>
               <Icon name="trash" /> Очистить журнал…
@@ -127,6 +132,24 @@ export function History() {
         <WorksFeed lessons={lessons} onDeleteLesson={deleteLesson} onOpenWork={setWorkId} />
       )}
 
+      {copiesOpen && (
+        <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && setCopiesOpen(false)}>
+          <div className="dialog" role="dialog" aria-modal="true" aria-label="Копии журнала">
+            <h3>Копии журнала</h3>
+            <p className="dialog-text">Программа сама делает копию раз в день и после уроков, хранит последние семь дней. Копии лежат на этом же компьютере: от поломки диска они не спасут.</p>
+            {/* После восстановления всё на экранах устарело: окно открывается заново. */}
+            <Backups onDone={() => location.reload()} />
+            <div className="dialog-actions">
+              <button className="btn btn-secondary" onClick={() => openDataFolder().catch((e) => setError(String(e)))}>
+                Открыть папку
+              </button>
+              <button className="btn btn-primary" onClick={() => setCopiesOpen(false)}>
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {clearOpen && lessons && (
         <ClearHistory
           lessons={lessons}
@@ -350,7 +373,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
     if (!r) return;
     const ok = await ask({
       title: "Удалить работу из журнала?",
-      text: `«${r.work.title}»: результаты ${count(r.rows.length, ["ученика", "учеников", "учеников"])} удалятся безвозвратно. Тест в библиотеке останется.`,
+      text: `«${r.work.title}»: результаты ${count(r.rows.length, ["ученика", "учеников", "учеников"])} удалятся; вернуть их можно только со всем журналом из копии. Тест в библиотеке останется.`,
       buttons: [
         { id: "cancel", label: "Отмена" },
         { id: "delete", label: "Удалить", kind: "danger" },

@@ -1,11 +1,12 @@
 // Экран вместо программы, когда журнал не открылся: объяснить и дать выход, а не закрыться молча.
 import { useEffect, useState, type ReactNode } from "react";
+import { Backups } from "../components/Backups";
 import { openDataFolder, startupNewJournal, startupProblem, startupRetry, type StartupProblem } from "../api";
 
 const TEXT: Record<StartupProblem["kind"], { title: string; lead: string }> = {
   damaged: {
     title: "Журнал повреждён",
-    lead: "Файл с классами, уроками и оценками не читается. Тесты хранятся отдельно и не пострадали. Копии журнала программа складывает в папку backups. Чтобы вернуться к копии: закройте программу, уберите из папки файлы journal.db, journal.db-wal и journal.db-shm, затем положите копию под именем journal.db.",
+    lead: "Файл с классами, уроками и оценками не читается. Тесты хранятся отдельно и не пострадали. Журнал можно вернуть из копии.",
   },
   newer: {
     title: "Нужна более новая программа",
@@ -55,6 +56,7 @@ export function StartupGate({ children }: { children: ReactNode }) {
       <p className="small muted">{problem.message}</p>
       {problem.folder && <p className="small muted">Папка: {problem.folder}</p>}
       {error && <p className="error-text">{error}</p>}
+      {problem.kind === "damaged" && <Backups damaged onDone={setProblem} />}
       <div className="startup-actions">
         <button className="btn btn-primary" disabled={busy} onClick={() => run(startupRetry)}>
           Попробовать ещё раз
