@@ -596,7 +596,7 @@ pub fn export_class_xlsx(
             let subject = if work.subject.is_empty() { "Предмет не указан" } else { &work.subject };
             sheet.set_column_width(col, 25)?;
             sheet.write_number_with_format(2, col, time, &time_header)?;
-            sheet.write_string_with_format(3, col, &work.title, &work_header)?;
+            sheet.write_string_with_format(3, col, crate::xlsx_io::cell_part(&work.title), &work_header)?;
             sheet.write_string_with_format(4, col, subject, &header)?;
 
             for (i, student) in rows.iter().enumerate() {
@@ -659,7 +659,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     // ── Результаты ──
     let ws = wb.add_worksheet().set_name("Результаты")?;
     let qn = r.question_points.len() as u16;
-    ws.write_string_with_format(0, 0, &r.work.title, &title)?;
+    ws.write_string_with_format(0, 0, crate::xlsx_io::cell_part(&r.work.title), &title)?;
     ws.write_string_with_format(
         1,
         0,
@@ -750,7 +750,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
 
     // ── По вопросам ──
     let ws = wb.add_worksheet().set_name("По вопросам")?;
-    ws.write_string_with_format(0, 0, &r.work.title, &title)?;
+    ws.write_string_with_format(0, 0, crate::xlsx_io::cell_part(&r.work.title), &title)?;
     let essays = stats.iter().any(|q| q.kind == "essay");
     let note = if essays { ". У развёрнутых «верно» — полный балл, процент — от проверенных" } else { "" };
     ws.write_string_with_format(1, 0, format!("Сколько учеников ответили на вопрос верно{note}"), &sub)?;
