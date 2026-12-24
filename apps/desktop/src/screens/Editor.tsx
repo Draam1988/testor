@@ -46,12 +46,14 @@ interface Props {
   initialDirty?: boolean;
   /** Файл, открытый двойным щелчком при открытом редакторе: откроется после этого теста. */
   waitingFile?: string | null;
+  /** Тест сохранён в этот файл. */
+  onPath?: (path: string) => void;
   onClose: () => void;
   /** Тест раздан — редактор закрывается, открывается урок. */
   onDistributed: () => void;
 }
 
-export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty, waitingFile, onClose, onDistributed }: Props) {
+export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty, waitingFile, onPath, onClose, onDistributed }: Props) {
   // Полный тест (со всеми вариантами) и выбранный вариант; редактор работает с `doc` — вопросами выбранного варианта.
   const [fullDoc, setDoc] = useState(initialDoc);
   const [variantId, setVariantId] = useState<string | null>(initialDoc.variants[0]?.id ?? null);
@@ -80,6 +82,12 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
 
   // Номер правки: изменения, сделанные во время сохранения, не должны считаться сохранёнными.
   const [rev, setRev] = useState(initialDirty ? 1 : 0);
+  // Номер правки меняется сразу, а не при перерисовке: уход из редактора сверяет его в тот же миг.
+  const revRef = useRef(rev);
+  const bumpRev = () => {
+    revRef.current += 1;
+    setRev(revRef.current);
+  };
   const [savedRev, setSavedRev] = useState(0);
   const dirty = rev !== savedRev;
 
@@ -99,7 +107,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
     docRef.current = next;
     history.current.push(next, { group });
     setDoc(next);
-    setRev((r) => r + 1);
+    bumpRev();
   };
 
   /** Отмена / повтор: после них выбранный вопрос приводится в порядок. */
@@ -109,7 +117,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
     if (!value) return;
     docRef.current = value;
     setDoc(value);
-    setRev((r) => r + 1);
+    bumpRev();
     const had = new Set(before.questions.map((q) => q.id));
     const appeared = value.questions.find((q) => !had.has(q.id));
     if (appeared) {
@@ -257,8 +265,6 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
 
   // ── Сохранение ─────────────────────────────────────────────────────────
 
-  const revRef = useRef(rev);
-  revRef.current = rev;
   const savedRevRef = useRef(savedRev);
   savedRevRef.current = savedRev;
 
@@ -295,6 +301,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         history.current.replace(stamped);
         setDoc(stamped);
         setPath(target);
+        onPath?.(target);
         // Файл сохранён — черновик больше не нужен (и черновик нового теста тоже).
         const oldKey = draftKey.current;
         draftKey.current = target;
@@ -314,7 +321,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         setSaving(false);
       }
     },
-    [path],
+    [path, onPath],
   );
 
   /** Спрашивает о несохранённых изменениях. true — можно уходить. */
@@ -436,7 +443,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
           history.current = new History<TestDoc>(draft.doc);
           setDoc(draft.doc);
           setSelectedId(draft.doc.questions[0]?.id ?? "");
-          setRev((r) => r + 1);
+          bumpRev();
         } else {
           draftRemove(initialPath).catch(() => {});
         }

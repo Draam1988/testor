@@ -299,10 +299,12 @@ function freeVariantName(variants: Variant[]): string {
 export function pastedParts(text: string): { kind: "text" | "math"; value: string }[] {
   const out: { kind: "text" | "math"; value: string }[] = [];
   let last = 0;
-  const pair = /\$([^$\n]+)\$/g;
+  const pair = /\$\$([^$\n]+)\$\$|\$([^$\n]+)\$/g;
   for (let m = pair.exec(text); m; m = pair.exec(text)) {
-    const latex = m[1];
-    const formula = text[m.index - 1] !== "\\" && latex === latex.trim() && !/[-+=*/,(]$/.test(latex) && !/[а-яё]/i.test(latex.replace(/\\text\{[^{}]*\}/g, ""));
+    const latex = m[1] ?? m[2];
+    // Русские буквы — только в индексах и подписях: `S_{бок}`, `\text{см}`.
+    const bare = latex.replace(/([_^]|\\(text|mathrm)\w*)\s*\{[^{}]*\}/g, "");
+    const formula = text[m.index - 1] !== "\\" && latex === latex.trim() && !/[-–—−+=*/,;:(]$/.test(latex) && !/[а-яё]/i.test(bare) && !/\d/.test(text[m.index + m[0].length] ?? "");
     if (!formula) {
       // Второй доллар мог открывать настоящую формулу: «$5 и $x$».
       pair.lastIndex = m.index + m[0].length - 1;

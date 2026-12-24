@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { TestDoc } from "@testor/shared";
 import { TopNav, type LiveLesson, type Section } from "./components/TopNav";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -59,9 +59,22 @@ export function App() {
 
   const [openError, setOpenError] = useState<string | null>(null);
   // Файл, который открыли, пока занят редактор: ждёт его закрытия.
-  const [waiting, setWaiting] = useState<string | null>(null);
+  const [waiting, showWaiting] = useState<string | null>(null);
+  // Читается и из окна «Сохранить?», которое открыли до того, как пришёл файл.
+  const waitingRef = useRef<string | null>(null);
+  const setWaiting = (path: string | null) => {
+    waitingRef.current = path;
+    showWaiting(path);
+  };
+  const editorPath = useRef<string | null>(null);
+  const keepEditorPath = useCallback((path: string) => {
+    editorPath.current = path;
+  }, []);
   const editorOpen = useRef(false);
   editorOpen.current = editor !== null;
+  useEffect(() => {
+    editorPath.current = editor?.path ?? null;
+  }, [editor]);
 
   // Закрытие программы с введённым, но не сохранённым баллом. В редакторе — свой вопрос.
   const unsaved = useHasUnsaved();
@@ -103,7 +116,8 @@ export function App() {
     const openPending = async () => {
       const files = await takeOpenedFiles().catch(() => [] as string[]);
       const path = files[files.length - 1];
-      if (!path) return;
+      // Этот тест уже открыт в редакторе.
+      if (!path || path === editorPath.current) return;
       if (editorOpen.current || hasUnsaved()) {
         setWaiting(path);
         return;
@@ -131,10 +145,12 @@ export function App() {
         initialDraftKey={editor.draftKey}
         initialDirty={editor.dirty}
         waitingFile={waiting && fileName(waiting)}
+        onPath={keepEditorPath}
         onClose={() => {
           setEditor(null);
           editorOpen.current = false;
-          if (waiting) openFile(waiting);
+          editorPath.current = null;
+          if (waitingRef.current) openFile(waitingRef.current);
         }}
         onDistributed={() => {
           setEditor(null);
