@@ -131,7 +131,7 @@ export function AttemptDetail({
             </div>
             <div className="panel-score">
               {report.status !== "in_progress" && (
-                <span className={`grade xl g${report.grade}${report.pendingReview || undecided(report) ? " provisional" : ""}`}>{report.grade}</span>
+                <span className={`grade xl g${report.grade}${report.pendingReview ? " provisional" : ""}`}>{report.grade}</span>
               )}
               <span className="num">
                 {formatScore(report.score)} / {count(report.maxScore, POINTS)} · {Math.round(report.percent)}%
@@ -191,9 +191,6 @@ export function AttemptDetail({
     </>
   );
 }
-
-/** Пришли ответы после конца работы, и учитель ещё не решил, засчитать ли. */
-const undecided = (r: AttemptReport) => r.late.some((l) => l.accepted === null);
 
 /** Отметка вопроса: непроверенный развёрнутый ответ и часть баллов — не ошибка. */
 function VerdictMark({ q }: { q: QuestionReport }) {

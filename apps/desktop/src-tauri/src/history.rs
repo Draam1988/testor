@@ -22,7 +22,7 @@ pub struct WorkSummary {
     pub finished: u32,
     /// Сколько работ ждут проверки развёрнутых ответов.
     pub pending: u32,
-    /// У скольких учеников есть ответы после конца работы, по которым учитель не решил.
+    /// У скольких учеников есть ответы после конца работы, не вошедшие в балл.
     pub late: u32,
     /// Средний процент без работ, которые ждут проверки: их балл ещё не окончательный.
     pub avg_percent: Option<f64>,
@@ -85,7 +85,7 @@ pub struct ResultRow {
     pub grade: Option<u8>,
     /// Есть развёрнутые ответы, которые ещё не оценены.
     pub pending_review: bool,
-    /// Ответы, пришедшие после конца работы: учитель ещё не решил, засчитать ли.
+    /// Вопросы, ответ на которые пришёл после конца работы и в балл не вошёл.
     pub late_answers: u32,
     /// Вариант теста ученика; None — у теста один вариант.
     pub variant: Option<String>,
@@ -219,7 +219,7 @@ pub struct JournalCell {
     pub percent: Option<f64>,
     pub status: AttemptStatus,
     pub pending_review: bool,
-    /// Ответы после конца работы, по которым учитель не решил: оценка может измениться.
+    /// Вопросы, ответ на которые пришёл после конца работы и в балл не вошёл.
     pub late_answers: u32,
     pub variant: Option<String>,
 }
@@ -577,7 +577,7 @@ pub fn export_class_xlsx(
     let sheet = workbook.add_worksheet().set_name("Журнал")?;
     let class = matrix.class_name.as_deref().unwrap_or("Без класса");
     sheet.write_string_with_format(0, 0, format!("Журнал · {class}"), &title)?;
-    sheet.write_string_with_format(0, 1, "— не писал    … в процессе    Курсив — оценка может измениться: есть непроверенные или пришедшие после конца ответы", &hint)?;
+    sheet.write_string_with_format(0, 1, "— не писал    … в процессе    Курсив — оценка может измениться: есть непроверенные ответы", &hint)?;
     sheet.set_row_height(0, 24)?;
     sheet.set_screen_gridlines(false);
     sheet.set_column_width(0, 35)?;

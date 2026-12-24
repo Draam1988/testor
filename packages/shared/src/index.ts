@@ -579,7 +579,7 @@ export interface AttemptProgress {
   grade: number | null;
   /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
   pendingReview: boolean;
-  /** Ответы, пришедшие после конца работы: учитель ещё не решил, засчитать ли. */
+  /** Вопросы, ответ на которые пришёл после конца работы и в балл не вошёл. */
   lateAnswers: number;
   /** Максимальный балл варианта этого ученика. */
   maxScore: number;
@@ -684,7 +684,7 @@ export interface LateReport {
   senderId: string;
   /** Через сколько после конца попытки пришёл ответ. */
   delayMs: number;
-  /** null — учитель ещё не решил. */
+  /** Решение учителя в прежней версии; у новых — null, в балл не входит. */
   accepted: boolean | null;
 }
 
@@ -775,7 +775,7 @@ export interface WorkSummary {
   avgPercent: number | null;
   /** Сколько учеников ждут проверки развёрнутых ответов. */
   pending: number;
-  /** У скольких учеников есть нерешённые ответы после конца работы. */
+  /** У скольких учеников есть ответы после конца работы, не вошедшие в балл. */
   late: number;
 }
 
@@ -827,7 +827,7 @@ export interface JournalCell {
   percent: number | null;
   status: AttemptStatus;
   pendingReview: boolean;
-  /** Нерешённые ответы после конца работы: оценка может измениться. */
+  /** Вопросы, ответ на которые пришёл после конца работы и в балл не вошёл. */
   lateAnswers: number;
   variant: string | null;
 }
@@ -846,7 +846,7 @@ export interface ResultRow {
   percent: number | null;
   grade: number | null;
   pendingReview: boolean;
-  /** Ответы, пришедшие после конца работы: учитель ещё не решил, засчитать ли. */
+  /** Вопросы, ответ на которые пришёл после конца работы и в балл не вошёл. */
   lateAnswers: number;
   /** Баллы за каждый вопрос в порядке исходного теста. */
   variant: string | null;

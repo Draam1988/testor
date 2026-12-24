@@ -116,7 +116,7 @@ pub struct LateReport {
     pub sender_id: String,
     /// Через сколько после конца попытки пришёл ответ.
     pub delay_ms: u64,
-    /// None — учитель ещё не решил.
+    /// Решение учителя в прежней версии; у новых — None, в балл не входит.
     pub accepted: Option<bool>,
 }
 

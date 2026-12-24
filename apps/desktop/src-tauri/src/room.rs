@@ -333,9 +333,19 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         .filter(|e| works.iter().any(|w| Some(&w.id) == e.work_id.as_ref() && w.settings.probe().is_some()))
         .filter_map(|e| e.progress.as_ref())
         .collect();
-    let internet = if let Some(url) = works.iter().find_map(|w| w.settings.probe()) {
+    // У каждой работы свой сайт. Важны идущие; подтверждено — только если срабатывали все.
+    let probed = |running: bool| -> HashSet<&str> {
+        works.iter().filter(|w| !running || w.ended_at.is_none()).filter_map(|w| w.settings.probe()).collect()
+    };
+    let sites = Some(probed(true)).filter(|s| !s.is_empty()).unwrap_or_else(|| probed(false));
+    let internet = if !sites.is_empty() {
+        let now = crate::now_ms();
+        let mut confirmed = true;
+        for url in sites {
+            confirmed &= journal.internet_check_worked(url, now)?;
+        }
         Some(InternetCheck {
-            confirmed: journal.internet_check_worked(url, crate::now_ms())?,
+            confirmed,
             found: checked.iter().filter(|p| !p.watch.internet.is_empty()).count(),
             of: checked.len(),
         })
@@ -500,6 +510,33 @@ fn student_work(journal: &Journal, p: &Participant) -> AppResult<Option<StudentW
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// У работ урока могут быть разные сайты: о нынешней нельзя судить по сайту законченной.
+    #[test]
+    fn internet_check_is_judged_by_running_works() {
+        use crate::works::{tests::sample_doc, WorkSettings};
+        let (j, room) = (Journal::in_memory().unwrap(), Room::new(None));
+        let now = crate::now_ms();
+        let l = j.start_lesson(LessonMode::Open, None, None, now).unwrap();
+        let req = JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов".into()), code: Some(l.join_code.clone()) };
+        let p = j.join_lesson(&req, now).unwrap().participant;
+        let start = |url: &str| {
+            let settings = WorkSettings { probe_url: Some(url.into()), ..Default::default() };
+            let w = j.start_work(&l.id, &sample_doc(), None, &settings, None, now).unwrap();
+            let a = j.open_attempt(&w, &p.id, now).unwrap();
+            (w, a)
+        };
+        let confirmed = || lesson_view(&j, &room).unwrap().unwrap().internet.unwrap().confirmed;
+        let (first, a) = start("https://a.test");
+        j.conn()
+            .execute("INSERT INTO phone_signals (attempt_id, signal_id, kind, at, ms) VALUES (?1, 's', 'internet', ?2, 0)", rusqlite::params![a.id, now as i64])
+            .unwrap();
+        assert!(confirmed());
+        j.end_work(&first.id, now).unwrap();
+        assert!(confirmed(), "идущих нет — по законченной");
+        start("https://b.test");
+        assert!(!confirmed());
+    }
     use crate::lessons::JoinRequest;
 
     #[test]

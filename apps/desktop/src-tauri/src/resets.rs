@@ -155,7 +155,7 @@ impl Journal {
                 return Err(AppError::new("Работа начата заново"));
             }
             // Пока работа идёт, ответы ждут на старом телефоне: в открытую работу сервер их сам не
-            // дописывает — ученик их там не увидит. После конца решает учитель.
+            // дописывает — ученик их там не увидит. После конца они в балл не входят.
             if sender.removed_at.is_some_and(|at| attempt.started_at > at) {
                 return Err(AppError::new("Работу начали уже после сброса этого телефона"));
             }
@@ -462,7 +462,7 @@ mod tests {
         send(2);
         let late = j.late_answers(&a.id).unwrap();
         assert_eq!((late.len(), late.iter().filter(|l| !l.old_phone).count()), (3, 1));
-        assert_eq!((j.late_undecided(&a.id).unwrap(), j.late_not_counted(&a.id).unwrap()), (3, 1));
+        assert_eq!(j.late_not_counted(&a.id).unwrap(), 1, "вопрос один");
         assert_eq!(j.answers(&a.id).unwrap(), saved);
     }
 

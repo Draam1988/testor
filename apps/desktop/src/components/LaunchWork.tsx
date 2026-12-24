@@ -154,7 +154,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
         title: "Завершить урок и начать новый?",
         text:
           `${running.length > 1 ? "Закроются работы" : "Закроется работа"} ${running.map((w) => `«${w.title}»`).join(", ")}. ` +
-          (writing ? `Ещё пишут: ${writing}. Им засчитаются ответы, которые они успели дать. ` : "") +
+          (writing ? `Ещё пишут: ${writing}. Им засчитаются ответы, которые успели дойти до программы. ` : "") +
           (running.some((w) => givesReview(w) && w.settings.reviewAfterEnd) ? "Разбор с верными ответами ученики уже не увидят. " : "") +
           "Для нового урока нужно будет снова отсканировать QR-код.",
         buttons: [
@@ -415,7 +415,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       />
                       мин
                     </div>
-                    {timerOn && <div className="hint indent">Когда время выйдет, работа закроется сама — засчитаются данные ответы.</div>}
+                    {timerOn && <div className="hint indent">Когда время выйдет, работа закроется сама — засчитаются ответы, которые успели дойти.</div>}
                     {doc && hasVariants(doc) && (
                       <>
                         <Check
@@ -477,12 +477,12 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       <div className="indent probe-site">
                         <label>
                           Сайт для проверки{" "}
-                          <input className="input" value={probeSite} spellCheck={false} placeholder="vk.ru" onChange={(e) => setProbeSite(e.target.value)} />
+                          <input className="input" value={probeSite} spellCheck={false} placeholder="vk.ru" aria-invalid={!probeUrl} aria-describedby="probe-site-hint" onChange={(e) => setProbeSite(e.target.value)} />
                         </label>
                         {probeUrl ? (
-                          <div className="hint">Телефоны во время работы обращаются к {new URL(probeUrl).host}: ответил — на телефоне есть интернет. Владелец сайта увидит IP, время, браузер и язык телефона; имён и ответов в запросе нет.</div>
+                          <div id="probe-site-hint" className="hint">Телефоны во время работы обращаются к {probeSite.trim().replace(/^https:\/\//i, "").split("/")[0]}: ответил — на телефоне есть интернет. Владелец сайта увидит IP, время, браузер и язык телефона; имён и ответов в запросе нет.</div>
                         ) : (
-                          <div className="hint warn-text">Впишите сайт в интернете, например vk.ru. Нужен HTTPS; адрес в школьной сети не подойдёт.</div>
+                          <div id="probe-site-hint" className="hint warn-text" role="alert">Впишите сайт в интернете, например vk.ru. Нужен HTTPS; адрес роутера или школьной сети не подойдёт.</div>
                         )}
                       </div>
                     )}
@@ -501,12 +501,15 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                     ))}
                     {settings.results !== "never" && (
                       <>
+                        {settings.results === "immediate" && (
+                          <div className="hint indent">Балл виден, пока другие ещё пишут: входя под разными именами, по нему можно подбирать ответы. Надёжнее «Когда я открою».</div>
+                        )}
                         <Check checked={settings.showCorrect} onChange={(v) => setSettings({ ...settings, showCorrect: v })}>
                           Разбор по вопросам — со своими ответами и правильными
                         </Check>
                         {settings.showCorrect && (
                           <div className="hint indent">
-                            {`Разбор откроется, когда выйдет время или вы завершите работу${settings.results === "manual" ? " и откроете результаты" : ""}, если не идёт другая работа с теми же вопросами. До этого верных ответов не увидит никто, даже сдавшие. Новая работа или конец урока разбор закроют.${settings.results === "immediate" ? " Балл виден сразу: входя под разными именами, по нему можно подбирать ответы." : ""}`}
+                            {`Разбор откроется, когда выйдет время или вы завершите работу${settings.results === "manual" ? " и откроете результаты" : ""}, если не идёт другая работа с теми же вопросами. До этого верных ответов не увидит никто, даже сдавшие. Новая работа или конец урока разбор закроют.`}
                           </div>
                         )}
                         {settings.showCorrect && (

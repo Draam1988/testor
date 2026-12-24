@@ -1,5 +1,5 @@
 // Ответы, которые не успели уйти до конца работы, отправляются отдельно: учитель увидит их
-// с пометкой и решит, засчитать ли. Молча они не пропадают ни на телефоне, ни в журнале.
+// с пометкой, но в балл они не войдут. Молча они не пропадают ни на телефоне, ни в журнале.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { ApiError, workLate } from "./api";
 import { loadDelivered, saveDelivered } from "./lateDelivered";

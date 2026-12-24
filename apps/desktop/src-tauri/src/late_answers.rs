@@ -129,16 +129,7 @@ impl Journal {
         .collect()
     }
 
-    /// Поздние ответы, кроме разобранных учителем в прежней версии.
-    pub fn late_undecided(&self, attempt_id: &str) -> AppResult<u32> {
-        Ok(self.conn().query_row(
-            "SELECT COUNT(*) FROM late_answers WHERE attempt_id = ?1 AND accepted IS NULL",
-            [attempt_id],
-            |r| r.get(0),
-        )?)
-    }
-
-    /// Вопросы, поздний ответ на которые не вошёл в балл: не решён или отклонён.
+    /// Вопросы, поздний ответ на которые не вошёл в балл. Вошедшие бывают только у прежней версии.
     pub fn late_not_counted(&self, attempt_id: &str) -> AppResult<u32> {
         Ok(self.conn().query_row(
             "SELECT COUNT(*) FROM (SELECT 1 FROM late_answers WHERE attempt_id = ?1
@@ -209,7 +200,7 @@ mod tests {
         assert_eq!(score(), 0.0);
         assert_eq!(s.j.late_answers(&s.a.id).unwrap()[0].received_at, 1400);
 
-        assert_eq!((s.j.late_undecided(&s.a.id).unwrap(), s.j.late_not_counted(&s.a.id).unwrap()), (1, 1));
+        assert_eq!(s.j.late_not_counted(&s.a.id).unwrap(), 1);
         assert!(s.j.answers(&s.a.id).unwrap().is_empty());
     }
 
@@ -219,11 +210,21 @@ mod tests {
         let s = setup(WorkSettings::default());
         s.j.end_work(&s.w.id, 1300).unwrap();
         late(&s, 1400);
-        let counts = || (s.j.late_undecided(&s.a.id).unwrap(), s.j.late_not_counted(&s.a.id).unwrap());
+        let not_counted = || s.j.late_not_counted(&s.a.id).unwrap();
         s.j.mark_late_by_old_version(&s.a.id, &s.right.0, &s.p.id, false);
-        assert_eq!(counts(), (0, 1));
+        assert_eq!(not_counted(), 1);
         s.j.mark_late_by_old_version(&s.a.id, &s.right.0, &s.p.id, true);
-        assert_eq!((counts(), late(&s, 1500)), ((0, 0), LateOutcome::Stored(0)));
+        assert_eq!((not_counted(), late(&s, 1500)), (0, LateOutcome::Stored(0)));
+        // Прежняя версия перенесла ответ в работу и записала балл: в карточке ученика он остаётся засчитанным.
+        s.j.conn()
+            .execute("INSERT INTO answers (attempt_id, question_id, option_ids, answered_at) SELECT attempt_id, question_id, option_ids, received_at FROM late_answers", [])
+            .unwrap();
+        let earned = sample_doc().questions.iter().find(|q| q.id == s.right.0).unwrap().points;
+        let scored = serde_json::json!({ &s.right.0: { "p": earned } }).to_string();
+        s.j.conn().execute("UPDATE attempts SET score = ?1, scored = ?2", params![earned, scored]).unwrap();
+        let a = s.j.attempt(&s.w.id, &s.p.id).unwrap().unwrap();
+        let shown = crate::reports::late_reports(&s.j, &s.w, &a).unwrap().remove(0);
+        assert_eq!((a.score, shown.accepted, shown.question.earned), (Some(earned), Some(true), earned));
     }
 
     #[test]
@@ -285,14 +286,16 @@ mod tests {
         let s = setup(WorkSettings::default());
         s.j.end_lesson(&s.w.lesson_id, 1300).unwrap();
         late(&s, 1400);
-        let undecided = || {
+        let not_counted = || {
             let cell = crate::history::class_journal(&s.j, None).unwrap().cells[0].late_answers;
             let summary = crate::history::overview(&s.j).unwrap()[0].works[0].late;
             (cell, summary)
         };
-        assert_eq!(undecided(), (1, 1));
+        assert_eq!(not_counted(), (1, 1));
         s.j.mark_late_by_old_version(&s.a.id, &s.right.0, &s.p.id, false);
-        assert_eq!(undecided(), (0, 0));
+        assert_eq!(not_counted(), (1, 1), "отклонённый прежней версией тоже не засчитан");
+        s.j.mark_late_by_old_version(&s.a.id, &s.right.0, &s.p.id, true);
+        assert_eq!(not_counted(), (0, 0));
     }
 
     #[test]

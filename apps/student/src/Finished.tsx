@@ -35,7 +35,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
 
   useEffect(() => {
     if (!work.resultsAvailable || work.pendingReview) { setReport(null); return; }
-    // Сначала уходят задержавшиеся ответы: после открытого разбора учитель не сможет им верить.
+    // Сначала уходят задержавшиеся ответы: после открытого разбора ученик мог бы их поправить.
     if (unsent) return;
     let alive = true;
     let retry: ReturnType<typeof setTimeout>;

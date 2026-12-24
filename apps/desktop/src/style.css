@@ -809,4 +809,3 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 /* Ответы, пришедшие после конца работы */
 .late-answers { margin: 12px 0 20px; padding: 12px 14px; border: 1px solid var(--divider); }
 .late-answers h3 { margin: 0 0 4px; }
-

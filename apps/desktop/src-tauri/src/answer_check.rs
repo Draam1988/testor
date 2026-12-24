@@ -144,9 +144,9 @@ pub fn text_answer_matches(given: &str, accepted: &[String], numeric: bool, tole
         return false;
     }
     let given_digits = whole_number(given);
-    let unreduced = is_unreduced_fraction(given);
+    let irregular = fraction(given).filter(|f| !f.is_reduced());
     accepted.iter().filter(|a| !a.trim().is_empty()).any(|a| match (given_number, parse_number(a)) {
-        (Some(_), Some(_)) if unreduced => exact_number(given) == exact_number(a),
+        (Some(_), Some(_)) if irregular.is_some() => irregular == fraction(a),
         // Длинные целые в дробных числах неотличимы: 2^64 и 2^64 − 1.
         (Some(_), Some(_)) if tolerance.is_none_or(|t| t == 0.0) && given_digits.is_some() && whole_number(a).is_some() => {
             given_digits == whole_number(a)
@@ -157,15 +157,38 @@ pub fn text_answer_matches(given: &str, accepted: &[String], numeric: bool, tole
     })
 }
 
-/// «2/4», «4/2», «1 2/4»: числитель и знаменатель — целые с общим делителем.
-fn is_unreduced_fraction(s: &str) -> bool {
-    let Some(written) = exact_number(s) else { return false };
-    let Some((a, b)) = written.rsplit([' ', '-', '+']).next().and_then(|f| f.split_once('/')) else { return false };
-    let (Ok(mut a), Ok(mut b)) = (a.parse::<u128>(), b.parse::<u128>()) else { return false };
-    while b != 0 {
-        (a, b) = (b, a % b);
+/// Дробь, как записана: без знака «+», ведущих нулей и нулевой дробной части.
+#[derive(PartialEq)]
+struct Fraction {
+    negative: bool,
+    whole: String,
+    top: String,
+    bottom: String,
+}
+
+impl Fraction {
+    /// Обычная дробь из целых без общего делителя; ноль сверху — тоже. «2/4», «2,0/4», «,2/,4» — нет.
+    fn is_reduced(&self) -> bool {
+        let (Ok(top), Ok(bottom)) = (self.top.parse::<u128>(), self.bottom.parse::<u128>()) else { return false };
+        let (mut a, mut b) = (top, bottom);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        top == 0 || a == 1
     }
-    a > 1
+}
+
+fn fraction(s: &str) -> Option<Fraction> {
+    let written = exact_number(s)?;
+    let body = written.trim_start_matches(['-', '+']);
+    let (whole, parts) = body.rsplit_once(' ').unwrap_or(("0", body));
+    let (top, bottom) = parts.split_once('/')?;
+    let clean = |p: &str| {
+        let p = if p.contains('.') { p.trim_end_matches('0').trim_end_matches('.') } else { p };
+        let p = p.trim_start_matches('0');
+        if p.is_empty() { "0".to_string() } else { p.to_string() }
+    };
+    Some(Fraction { negative: written.starts_with('-'), whole: clean(whole), top: clean(top), bottom: clean(bottom) })
 }
 
 /// Целое без дробной части: знак и цифры без ведущих нулей.
@@ -315,11 +338,11 @@ mod tests {
 
     #[test]
     fn unreduced_fraction_is_wrong() {
-        for (given, right) in [("2/4", "1/2"), ("2 / 4", "0,5"), ("-2/4", "-1/2"), ("−2/4", "-0,5"), ("1 2/4", "1,5"), ("4/2", "2"), ("10/20", "1/2"), ("02/4", "1/2")] {
+        for (given, right) in [("2/4", "1/2"), ("2 / 4", "0,5"), ("-2/4", "-1/2"), ("−2/4", "-0,5"), ("1 2/4", "1,5"), ("4/2", "2"), ("10/20", "1/2"), ("02/4", "1/2"), ("2,0/4", "1/2"), ("2./4", "1/2"), (",2/,4", "1/2"), ("2/4", "4/8")] {
             assert!(!text_answer_matches(given, &s(&[right]), false, None), "{given:?} ≠ {right:?}");
             assert!(!text_answer_matches(given, &s(&[right]), true, Some(0.1)), "{given:?} ≠ {right:?} с допуском");
         }
-        for (given, right) in [("2/4", "2/4"), ("2 / 4", "2/4"), ("1/2", "2/4"), ("0,5", "1/2"), ("3/2", "1 1/2"), ("1 1/2", "3/2"), ("5/1", "5"), ("½", "0,5")] {
+        for (given, right) in [("2/4", "2/4"), ("2 / 4", "2/4"), ("1/2", "2/4"), ("0,5", "1/2"), ("3/2", "1 1/2"), ("1 1/2", "3/2"), ("5/1", "5"), ("½", "0,5"), ("0/5", "0"), ("1 0/5", "1"), ("+2/4", "2/4"), ("4/12", "04/12"), ("4/012", "4/12")] {
             assert!(text_answer_matches(given, &s(&[right]), true, None), "{given:?} = {right:?}");
         }
         assert!(text_answer_matches("2/4", &s(&["1/2", "2/4"]), false, None));
