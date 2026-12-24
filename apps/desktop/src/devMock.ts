@@ -219,6 +219,7 @@ const handlers: Record<string, (args: any) => unknown> = {
         delayMs: (i + 1) * 45 * 60_000,
         afterReport: i === 0,
         afterClassReport: true,
+        oldPhone: true,
         accepted: lateDecisions[q.id] ?? null,
         question: {
           number: i + 1, id: q.id, type: q.type, text: q.text, imageId: null, points: q.points, earned: 0, answered: true,

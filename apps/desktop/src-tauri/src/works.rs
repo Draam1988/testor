@@ -187,7 +187,7 @@ impl AttemptStatus {
         }
     }
 
-    fn parse(s: &str) -> Self {
+    pub(crate) fn parse(s: &str) -> Self {
         match s {
             "submitted" => Self::Submitted,
             "closed" => Self::Closed,
@@ -710,8 +710,9 @@ pub fn grade_question(q: &Question, answer: &Answer) -> f64 {
     }
 }
 
+#[cfg(test)]
 pub fn grade(doc: &TestDoc, answers: &HashMap<String, Answer>) -> f64 {
-    doc.questions.iter().map(|q| answers.get(&q.id).map_or(0.0, |a| grade_question(q, a))).sum()
+    crate::scores::check_all(doc, answers).values().map(|c| c.earned).sum()
 }
 
 /// Форма ответа соответствует типу вопроса и вариантам.
@@ -1270,10 +1271,11 @@ impl Journal {
     }
 
     fn finish_attempt(&self, attempt_id: &str, doc: &TestDoc, status: AttemptStatus, now: u64) -> AppResult<f64> {
-        let score = self.attempt_score(doc, attempt_id)?;
+        // Баллы — по ответам на этот момент, пока попытка ещё считается идущей.
+        let score = self.store_scores(doc, attempt_id, None)?;
         self.conn().execute(
-            "UPDATE attempts SET status = ?2, submitted_at = ?3, score = ?4 WHERE id = ?1 AND status = 'in_progress'",
-            params![attempt_id, status.as_str(), now as i64, score],
+            "UPDATE attempts SET status = ?2, submitted_at = ?3 WHERE id = ?1 AND status = 'in_progress'",
+            params![attempt_id, status.as_str(), now as i64],
         )?;
         Ok(score)
     }
@@ -1338,6 +1340,7 @@ impl Journal {
     /// По каждой попытке работы — сколько данных ответов верны и сколько из них проверяются автоматически.
     /// Развёрнутые ответы проверяет учитель, поэтому в процент верных они не входят.
     fn auto_checked(&self, work_id: &str, doc: &TestDoc) -> AppResult<HashMap<String, (u32, u32)>> {
+        let stored = self.stored_scores(work_id)?;
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT a.attempt_id, a.question_id, a.option_ids
@@ -1355,9 +1358,13 @@ impl Journal {
             if answer.is_empty() {
                 continue;
             }
+            let earned = match stored.get(&attempt_id) {
+                Some(s) => s.get(&question_id).map_or(0.0, |c| c.earned),
+                None => grade_question(q, &answer),
+            };
             let counts = out.entry(attempt_id).or_insert((0, 0));
             counts.1 += 1;
-            counts.0 += u32::from(grade_question(q, &answer) > 0.0);
+            counts.0 += u32::from(earned > 0.0);
         }
         Ok(out)
     }
@@ -1399,16 +1406,9 @@ impl Journal {
     }
 
     /// Балл попытки: автопроверка + оценки учителя за развёрнутые ответы.
+    #[cfg(test)]
     pub fn attempt_score(&self, doc: &TestDoc, attempt_id: &str) -> AppResult<f64> {
-        let auto = grade(doc, &self.answers(attempt_id)?);
-        let reviews = self.reviews(attempt_id)?;
-        let manual: f64 = doc
-            .questions
-            .iter()
-            .filter(|q| q.kind == "essay")
-            .filter_map(|q| reviews.get(&q.id).map(|r| r.score.min(q.points)))
-            .sum();
-        Ok(auto + manual)
+        Ok(self.attempt_scores(doc, attempt_id)?.total)
     }
 
     /// Учитель ставит (или снимает — `score = None`) балл за развёрнутый ответ.
@@ -1454,9 +1454,7 @@ impl Journal {
                  WHERE attempt_id = ?1 AND question_id = ?2",
                 params![attempt.id, question_id, score, comment, reviewed_at],
             )?;
-            let total = self.attempt_score(&doc, &attempt.id)?;
-            self.conn().execute("UPDATE attempts SET score = ?2 WHERE id = ?1", params![attempt.id, total])?;
-            Ok(total)
+            self.store_scores(&doc, &attempt.id, None)
         })
     }
 

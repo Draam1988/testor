@@ -196,6 +196,7 @@ function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (q
                 {l.question.type !== "essay" && ` · дал бы ${formatScore(l.question.earned)} / ${formatScore(l.question.points)}`}
               </span>
             </div>
+            {l.oldPhone && <p className="small warn-text">Прислан с прежнего телефона, до сброса. Сохранённый ответ мог быть дан позже.</p>}
             {l.afterReport ? (
               <p className="small warn-text">До этого ученик уже открывал разбор с верными ответами.</p>
             ) : (

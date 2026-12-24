@@ -141,6 +141,12 @@ ALTER TABLE attempts ADD COLUMN discarded INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE participants ADD COLUMN removed_at INTEGER;
 ALTER TABLE participants ADD COLUMN continued_by TEXT;
 ALTER TABLE participants ADD COLUMN started_over INTEGER NOT NULL DEFAULT 0;
+", "
+-- Итог автопроверки по вопросам на момент закрытия: {вопрос: {p: балл, parts: {часть: верна}}}.
+-- NULL — попытка ещё идёт или закрыта старой версией.
+ALTER TABLE attempts ADD COLUMN scored TEXT;
+-- Ответ прислал телефон, с которого ученика сбросили.
+ALTER TABLE late_answers ADD COLUMN old_phone INTEGER NOT NULL DEFAULT 0;
 "];
 
 pub struct Journal {

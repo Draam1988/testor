@@ -10,7 +10,6 @@ use crate::error::{AppError, AppResult};
 use crate::journal::{sort_key, Journal};
 use crate::late_answers::LateOutcome;
 use crate::lessons::{participant_from_row, Participant, PARTICIPANT_COLUMNS};
-use crate::works::AttemptStatus;
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashMap;
 
@@ -111,7 +110,7 @@ impl Journal {
         &self,
         token: &str,
         work_id: &str,
-        mut answers: HashMap<String, Answer>,
+        answers: HashMap<String, Answer>,
         now: u64,
     ) -> AppResult<Option<LateOutcome>> {
         self.atomic(|| {
@@ -124,25 +123,10 @@ impl Journal {
             if discarded {
                 return Err(AppError::new("Работа начата заново"));
             }
-            let continued = sender.removed_at.is_some() && self.signed_in(&sender.owner.id).is_ok();
-            if continued {
-                // Ответ старого телефона дан раньше всего, что ученик ответил под новой подписью.
-                let saved = self.answers(&attempt.id)?;
-                answers.retain(|id, _| !saved.contains_key(id));
-                let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
-                let open = work.ended_at.is_none() && work.deadline_at.is_none_or(|d| now <= d);
-                if attempt.status == AttemptStatus::InProgress && open {
-                    for (id, answer) in &answers {
-                        // Негодный ответ отклоняется так же, как присланный обычным путём.
-                        match self.save_answer(&work, &attempt, id, answer, now) {
-                            Err(e) if e.1 != crate::error::ErrorKind::Refusal => return Err(e),
-                            _ => {}
-                        }
-                    }
-                    return Ok(Some(LateOutcome::Stored(0)));
-                }
-            }
-            self.save_late_answers(&sender.owner, work_id, &answers, now).map(Some)
+            // Пока работа идёт, ответы ждут на старом телефоне: в открытую работу сервер их сам не
+            // дописывает — ученик их там не увидит. После конца решает учитель.
+            let old_phone = sender.removed_at.is_some() && self.signed_in(&sender.owner.id).is_ok();
+            self.store_late_answers(&sender.owner, work_id, &answers, old_phone, now).map(Some)
         })
     }
 
@@ -274,17 +258,25 @@ mod tests {
         let a = j.attempt(&w.id, &new.id).unwrap().unwrap();
         assert_eq!(j.activity_summary(&a, &w, now).unwrap().count, 3);
 
-        // Данный раньше ответ старого телефона не заменяет ответ нового, а пустое место заполняет.
+        // Ответы ждут конца работы, потом — решение учителя; сохранённый ответ сам не заменяется.
         let doc = crate::works::tests::sample_doc();
         let saved = j.answers(&a.id).unwrap();
         let answered = doc.questions.iter().find(|q| saved.contains_key(&q.id)).unwrap();
         let empty = doc.questions.iter().find(|q| !saved.contains_key(&q.id) && !q.options.is_empty()).unwrap();
         let wrong = |q: &crate::test_file::Question| Answer::Choice(vec![q.options.iter().find(|o| !o.correct).unwrap().id.clone()]);
         let late = HashMap::from([(answered.id.clone(), wrong(answered)), (empty.id.clone(), wrong(empty))]);
-        assert_eq!(j.accept_late_answers(&old_token, &w.id, late, 1700).unwrap(), Some(LateOutcome::Stored(0)));
-        let after = j.answers(&a.id).unwrap();
-        assert_eq!(after.get(&answered.id), saved.get(&answered.id));
-        assert!(after.contains_key(&empty.id));
+        let send = |late: &HashMap<String, Answer>| j.accept_late_answers(&old_token, &w.id, late.clone(), now).unwrap().unwrap();
+        assert_eq!(send(&late), LateOutcome::StillOpen);
+        j.end_work(&w.id, now).unwrap();
+        assert_eq!(send(&late), LateOutcome::Stored(2));
+        assert_eq!(j.answers(&a.id).unwrap(), saved);
+        assert!(j.late_answers(&a.id).unwrap().iter().all(|l| l.old_phone));
+        // Поздний ответ нынешнего телефона вытесняет присланный прежним, обратно — нет.
+        let newer = HashMap::from([(empty.id.clone(), Answer::Choice(empty.options.iter().filter(|o| o.correct).map(|o| o.id.clone()).collect()))]);
+        j.save_late_answers(&new, &w.id, &newer, now + 1).unwrap();
+        send(&late);
+        let kept = j.late_answers(&a.id).unwrap().into_iter().find(|l| l.question_id == empty.id).unwrap();
+        assert_eq!((&kept.answer, kept.old_phone), (&newer[&empty.id], false));
     }
 
     #[test]

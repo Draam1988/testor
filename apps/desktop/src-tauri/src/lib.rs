@@ -15,6 +15,7 @@ mod race_tests;
 mod recent;
 mod reports;
 mod resets;
+mod scores;
 mod room;
 mod server;
 mod test_file;

@@ -19,6 +19,8 @@ pub struct LateAnswer {
     pub after_report: bool,
     /// К этому моменту разбор этой работы уже открывал кто-то из класса.
     pub after_class_report: bool,
+    /// С телефона, с которого ученика сбросили: ответ мог быть дан раньше сохранённого.
+    pub old_phone: bool,
     /// None — учитель ещё не решил.
     pub accepted: Option<bool>,
 }
@@ -32,13 +34,25 @@ pub enum LateOutcome {
 }
 
 impl Journal {
-    /// Принимает неотправленные ответы закрытой попытки. Повтор безопасен: первый присланный
-    /// ответ на вопрос остаётся, поэтому подменить его позже нельзя.
+    #[cfg(test)]
     pub fn save_late_answers(
         &self,
         participant: &Participant,
         work_id: &str,
         answers: &HashMap<String, Answer>,
+        now: u64,
+    ) -> AppResult<LateOutcome> {
+        self.store_late_answers(participant, work_id, answers, false, now)
+    }
+
+    /// Принимает неотправленные ответы закрытой попытки. Повтор безопасен: первый присланный
+    /// ответ на вопрос остаётся, поэтому подменить его позже нельзя.
+    pub(crate) fn store_late_answers(
+        &self,
+        participant: &Participant,
+        work_id: &str,
+        answers: &HashMap<String, Answer>,
+        old_phone: bool,
         now: u64,
     ) -> AppResult<LateOutcome> {
         self.atomic(|| {
@@ -72,9 +86,13 @@ impl Journal {
                     continue;
                 }
                 self.conn().execute(
-                    "INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report)
-                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
-                    params![attempt.id, qid, serde_json::to_string(&answer)?, now as i64, report_seen],
+                    "INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report, old_phone)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     -- Ответ нынешнего телефона важнее присланного прежним, пока учитель не решил.
+                     ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = excluded.option_ids,
+                       received_at = excluded.received_at, after_report = excluded.after_report, old_phone = 0
+                     WHERE old_phone = 1 AND excluded.old_phone = 0 AND accepted IS NULL",
+                    params![attempt.id, qid, serde_json::to_string(&answer)?, now as i64, report_seen, old_phone],
                 )?;
             }
             Ok(LateOutcome::Stored(self.late_not_counted(&attempt.id)?))
@@ -86,20 +104,22 @@ impl Journal {
         let mut stmt = conn.prepare(
             "SELECT question_id, option_ids, received_at, after_report, accepted,
                     received_at >= (SELECT MIN(o.report_seen_at) FROM attempts o
-                                    JOIN attempts mine ON mine.work_id = o.work_id WHERE mine.id = attempt_id)
+                                    JOIN attempts mine ON mine.work_id = o.work_id WHERE mine.id = attempt_id),
+                    old_phone
              FROM late_answers WHERE attempt_id = ?1",
         )?;
         let rows = stmt.query_map([attempt_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?, r.get::<_, Option<bool>>(5)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?, r.get::<_, Option<bool>>(5)?, r.get(6)?))
         })?;
         rows.map(|row| {
-            let (question_id, json, received_at, after_report, accepted, after_class) = row?;
+            let (question_id, json, received_at, after_report, accepted, after_class, old_phone) = row?;
             Ok(LateAnswer {
                 question_id,
                 answer: serde_json::from_str(&json)?,
                 received_at: received_at as u64,
                 after_report,
                 after_class_report: after_class.unwrap_or(false),
+                old_phone,
                 accepted,
             })
         })
@@ -144,8 +164,7 @@ impl Journal {
                        answered_at = excluded.answered_at, manual_score = NULL, comment = NULL, reviewed_at = NULL",
                     [&attempt.id, question_id],
                 )?;
-                let score = self.attempt_score(&*self.work_doc(work_id)?, &attempt.id)?;
-                self.conn().execute("UPDATE attempts SET score = ?2 WHERE id = ?1", params![attempt.id, score])?;
+                self.store_scores(&*self.work_doc(work_id)?, &attempt.id, Some(question_id))?;
             }
             Ok(())
         })

@@ -1,12 +1,13 @@
 //! Разбор результатов: попытка ученика по вопросам и сводка по работе.
 
 use crate::answer::Answer;
-use crate::answer_check::{normalize_text, text_answer_matches};
+use crate::answer_check::normalize_text;
 use crate::error::AppResult;
 use crate::journal::{sort_key, Journal};
+use crate::scores::{check, Checked};
 use crate::test_file::Question;
 use crate::works::{
-    gap_is_right, attempt_max, grade_question, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
+    attempt_max, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
     Review, ShortData, Work,
 };
 use serde::Serialize;
@@ -102,6 +103,8 @@ pub struct LateReport {
     pub after_report: bool,
     /// К этому моменту разбор этой работы уже открывал кто-то из класса.
     pub after_class_report: bool,
+    /// С телефона, с которого ученика сбросили.
+    pub old_phone: bool,
     /// Через сколько после конца попытки пришёл ответ.
     pub delay_ms: u64,
     /// None — учитель ещё не решил.
@@ -117,9 +120,12 @@ pub fn attempt_report(
     name: &str,
     reveal_correct: bool,
 ) -> AppResult<AttemptReport> {
+    // Соединение не отпускаем: ответы, оценки и балл должны быть из одного состояния журнала.
+    let _held = journal.conn();
     let doc = journal.work_doc(&work.id)?;
     let answers = journal.answers(&attempt.id)?;
     let reviews = journal.reviews(&attempt.id)?;
+    let scores = journal.attempt_scores(&doc, &attempt.id)?;
     let questions: Vec<QuestionReport> = attempt
         .question_order
         .iter()
@@ -128,10 +134,11 @@ pub fn attempt_report(
         .map(|(i, q)| {
             let given = answers.get(&q.id).filter(|a| !a.is_empty()).cloned();
             let review = reviews.get(&q.id).filter(|_| q.kind == "essay").cloned();
-            question_report(q, i as u32 + 1, attempt, given, review, reveal_correct)
+            let checked = scores.checked.get(&q.id).cloned().unwrap_or_default();
+            question_report(q, i as u32 + 1, attempt, given, checked, review, reveal_correct)
         })
         .collect();
-    let score: f64 = questions.iter().map(|q| q.earned).sum();
+    let score = scores.total;
     let pending_review = questions.iter().any(|q| q.pending);
     let max_score = attempt_max(&doc, attempt.variant.as_deref());
     let pct = percent(score, max_score);
@@ -165,13 +172,13 @@ fn question_report(
     number: u32,
     attempt: &Attempt,
     given: Option<Answer>,
+    checked: Checked,
     review: Option<Review>,
     reveal_correct: bool,
 ) -> QuestionReport {
-    let empty = Answer::Choice(Vec::new());
     let earned = match (&review, q.kind.as_str()) {
         (Some(r), "essay") => r.score.min(q.points),
-        _ => grade_question(q, given.as_ref().unwrap_or(&empty)),
+        _ => checked.earned,
     };
     let key = if reveal_correct { answer_key(q) } else { None };
     let order = attempt.option_order.get(&q.id);
@@ -197,17 +204,10 @@ fn question_report(
             let mut parts = public_data(q, &attempt.option_order);
             // Какие пропуски верны — только если учитель показывает правильные ответы.
             if reveal_correct && q.kind == "cloze" {
-                let d = ClozeData::of(q);
-                let results: serde_json::Map<String, serde_json::Value> = d
+                let results: serde_json::Map<String, serde_json::Value> = ClozeData::of(q)
                     .ordered()
                     .into_iter()
-                    .map(|g| {
-                        let v = match &given {
-                            Some(Answer::Map(m)) => m.get(&g.id).map(String::as_str).unwrap_or(""),
-                            _ => "",
-                        };
-                        (g.id.clone(), serde_json::Value::Bool(gap_is_right(g, v)))
-                    })
+                    .map(|g| (g.id.clone(), checked.parts.get(&g.id).copied().unwrap_or(false).into()))
                     .collect();
                 parts["results"] = serde_json::Value::Object(results);
             }
@@ -236,10 +236,11 @@ pub fn late_reports(journal: &Journal, work: &Work, attempt: &Attempt) -> AppRes
             let q = doc.questions.iter().find(|q| q.id == late.question_id)?;
             let number = attempt.question_order.iter().position(|id| id == &q.id)? as u32 + 1;
             Some(LateReport {
-                question: question_report(q, number, attempt, Some(late.answer), None, true),
+                question: question_report(q, number, attempt, Some(late.answer.clone()), check(q, &late.answer), None, true),
                 received_at: late.received_at,
                 after_report: late.after_report,
                 after_class_report: late.after_class_report,
+                old_phone: late.old_phone,
                 delay_ms: late.received_at.saturating_sub(attempt.submitted_at.unwrap_or(late.received_at)),
                 accepted: late.accepted,
             })
@@ -368,12 +369,22 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
         .map(|a| journal.reviews(&a.id))
         .collect::<AppResult<Vec<_>>>()?;
 
+    let all_scores = attempts
+        .iter()
+        .map(|a| Ok(journal.attempt_scores(&doc, &a.id)?.checked))
+        .collect::<AppResult<Vec<_>>>()?;
+    let unchecked = Checked::default();
+
     Ok(doc
         .questions
         .iter()
         .enumerate()
         .map(|(i, q)| {
-            let chosen_lists: Vec<&Answer> = all_answers.iter().filter_map(|a| a.get(&q.id)).collect();
+            let given: Vec<(&Answer, &Checked)> = all_answers
+                .iter()
+                .zip(&all_scores)
+                .filter_map(|(a, s)| Some((a.get(&q.id)?, s.get(&q.id).unwrap_or(&unchecked))))
+                .collect();
             let essay = q.kind == "essay";
             let scores: Vec<f64> = if essay {
                 all_reviews.iter().filter_map(|r| r.get(&q.id)).map(|r| r.score.min(q.points)).collect()
@@ -386,11 +397,11 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
                 text: q.text.clone(),
                 points: q.points,
                 attempts: attempts.iter().filter(|a| a.question_order.contains(&q.id)).count() as u32,
-                answered: chosen_lists.len() as u32,
+                answered: given.len() as u32,
                 correct: if essay {
                     scores.iter().filter(|s| **s >= q.points).count() as u32
                 } else {
-                    chosen_lists.iter().filter(|c| grade_question(q, c) > 0.0).count() as u32
+                    given.iter().filter(|(_, c)| c.earned > 0.0).count() as u32
                 },
                 reviewed: scores.len() as u32,
                 avg_score: (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64),
@@ -401,10 +412,10 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
                         id: o.id.clone(),
                         text: o.text.clone(),
                         correct: o.correct,
-                        chosen: chosen_lists.iter().filter(|c| c.choice().contains(&o.id)).count() as u32,
+                        chosen: given.iter().filter(|(a, _)| a.choice().contains(&o.id)).count() as u32,
                     })
                     .collect(),
-                wrong_answers: wrong_answers(q, &chosen_lists),
+                wrong_answers: wrong_answers(q, &given),
             }
         })
         .collect())
@@ -412,13 +423,13 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
 
 /// Самые частые неверные ответы: одинаковые считаются вместе.
 /// Краткий ответ — текст (без учёта регистра), соответствие — неверные пары, порядок — расстановка целиком.
-fn wrong_answers(q: &Question, answers: &[&Answer]) -> Vec<WrongAnswer> {
+fn wrong_answers(q: &Question, answers: &[(&Answer, &Checked)]) -> Vec<WrongAnswer> {
     let mut groups: Vec<(String, WrongAnswer)> = Vec::new();
     let mut add = |key: String, text: String| match groups.iter_mut().find(|(k, _)| *k == key) {
         Some((_, g)) => g.count += 1,
         None => groups.push((key, WrongAnswer { text, count: 1 })),
     };
-    for a in answers.iter().filter(|a| grade_question(q, a) == 0.0) {
+    for (a, checked) in answers.iter().filter(|(_, c)| c.earned == 0.0) {
         match q.kind.as_str() {
             "short" => {
                 let key = normalize_text(a.text());
@@ -449,11 +460,11 @@ fn wrong_answers(q: &Question, answers: &[&Answer]) -> Vec<WrongAnswer> {
                         if v.trim().is_empty() {
                             continue;
                         }
-                        let (right, shown) = if g.kind == "select" {
-                            let opt = g.options.iter().find(|o| o.id == v);
-                            (g.correct.as_deref() == Some(v), opt.map(|o| o.text.clone()).unwrap_or_default())
+                        let right = checked.parts.get(&g.id).copied().unwrap_or(false);
+                        let shown = if g.kind == "select" {
+                            g.options.iter().find(|o| o.id == v).map(|o| o.text.clone()).unwrap_or_default()
                         } else {
-                            (text_answer_matches(v, &g.answers, false, None), v.trim().to_string())
+                            v.trim().to_string()
                         };
                         if !right && !shown.is_empty() {
                             add(format!("{}:{}", g.id, normalize_text(&shown)), format!("Пропуск {}: {}", n + 1, shown));
