@@ -1,5 +1,5 @@
 // Разбор работы картинкой (JPG): рисуется на canvas теми же шрифтами, что на экране.
-import { formatScore, hasReviewLines, mathToPlain, reviewLines, splitMathWithFractions, type AttemptReport } from "@testor/shared";
+import { formatScore, hasReviewLines, mathToPlain, reviewLines, splitMathWithFractions, verdict, VERDICT_SIGN, type AttemptReport } from "@testor/shared";
 import { assetUrl } from "./api";
 import { formatNextGrade } from "./resultNote";
 
@@ -271,7 +271,9 @@ function draw(
   // Вопросы
   for (const q of r.questions) {
     y += 34;
-    text(q.isCorrect ? "✓" : "✗", PAD, `600 30px ${BODY}`, q.isCorrect ? C.ok : C.bad);
+    const mark = verdict(q);
+    const sign = mark === "right" ? "✓" : mark === "wrong" ? "✗" : VERDICT_SIGN[mark];
+    text(sign, PAD, `600 30px ${BODY}`, mark === "right" ? C.ok : mark === "wrong" ? C.bad : C.warn);
     text(`ВОПРОС ${q.number}`, PAD + 40, `22px ${BODY}`, C.muted);
     text(`${formatScore(q.earned)} / ${formatScore(q.points)}`, W - PAD, `600 30px ${HEAD}`, C.text, "right");
     y += 18;

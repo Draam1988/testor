@@ -186,6 +186,7 @@ textarea.input { resize: none; }
 .grade.g3 { color: var(--warn); }
 .grade.g2 { color: var(--bad); }
 .grade.lg { width: 34px; height: 34px; font-size: 22px; }
+.grade.provisional { font-style: italic; opacity: 0.6; }
 .grade.xl { width: 40px; height: 40px; font-size: 26px; }
 
 /* Статусы-точки */

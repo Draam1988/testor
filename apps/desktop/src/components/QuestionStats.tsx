@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { QuestionStat } from "@testor/shared";
+import { formatScore, type QuestionStat } from "@testor/shared";
 import { workStats } from "../api";
 import { MathText } from "./MathText";
 
@@ -19,7 +19,12 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
   return (
     <div className={stacked ? "qstats stacked" : "qstats"}>
       {stats.map((q) => {
-        const pct = q.answered ? Math.round((100 * q.correct) / q.answered) : null;
+        // Развёрнутый ответ: доля набранных баллов у проверенных; до проверки он ни верный, ни неверный.
+        const essay = q.type === "essay";
+        const pct = essay
+          ? q.avgScore !== null && q.points > 0 ? Math.round((100 * q.avgScore) / q.points) : null
+          : q.answered ? Math.round((100 * q.correct) / q.answered) : null;
+        const waiting = essay ? q.answered - q.reviewed : 0;
         const tone = pct === null ? "" : pct >= 70 ? "good" : pct >= 40 ? "mid" : "bad";
         const bar = (
           <span className={`bar ${tone}`}>
@@ -32,7 +37,7 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
               <span className="qstat-num">{q.number}</span>
               <span className="qstat-text">{q.text ? <MathText text={q.text} /> : "Вопрос с картинкой"}</span>
               {!stacked && bar}
-              <span className="qstat-val num">{pct === null ? "нет ответов" : `${q.correct} из ${q.answered}`}</span>
+              <span className="qstat-val num">{q.answered === 0 ? "нет ответов" : !essay ? `${q.correct} из ${q.answered}` : q.avgScore === null ? "ждёт проверки" : `в среднем ${formatScore(q.avgScore)} из ${formatScore(q.points)}`}</span>
             </button>
             {stacked && bar}
             {open === q.id && (
@@ -52,6 +57,24 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
                     <span className="num">{w.count}</span>
                   </div>
                 ))}
+                {essay && q.answered > 0 && (
+                  <>
+                    <div>
+                      <span>проверено</span>
+                      <span className="num">{q.reviewed} из {q.answered}</span>
+                    </div>
+                    <div>
+                      <span>полный балл</span>
+                      <span className="num">{q.correct}</span>
+                    </div>
+                    {waiting > 0 && (
+                      <div className="warn-text">
+                        <span>ждут проверки</span>
+                        <span className="num">{waiting}</span>
+                      </div>
+                    )}
+                  </>
+                )}
                 {q.attempts > q.answered && (
                   <div className="muted">
                     <span>без ответа</span>

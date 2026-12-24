@@ -203,6 +203,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .review-head .score { margin-left: auto; font-family: var(--font-heading); font-size: 18px; font-weight: 600; font-variant-numeric: lining-nums tabular-nums; }
 .review-mark.ok { color: var(--ok); }
 .review-mark.bad { color: var(--bad); }
+.review-mark.part { color: var(--warn); }
 .review-q { font-family: var(--font-heading); font-size: 21px; font-weight: 600; line-height: 1.2; white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-opt { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--n600); }
 .review-opt.right { color: var(--ok); }

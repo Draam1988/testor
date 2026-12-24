@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { formatScore, reviewLines, type AttemptReport, type StudentWork } from "@testor/shared";
+import { formatScore, reviewLines, verdict, VERDICT_SIGN, VERDICT_TEXT, type AttemptReport, type QuestionReport, type StudentWork } from "@testor/shared";
 import { assetUrl, workResult } from "./api";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
@@ -122,9 +122,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
           {report.questions.map((q) => (
             <div key={q.id} class="review-item">
               <div class="review-head">
-                <span class={q.isCorrect ? "review-mark ok" : "review-mark bad"}>
-                  <Icon name={q.isCorrect ? "check" : "x"} size={16} stroke={1.8} />
-                </span>
+                <Mark q={q} />
                 <span class="kicker">Вопрос {q.number}</span>
                 <span class="score">
                   {formatScore(q.earned)} / {formatScore(q.points)}
@@ -174,5 +172,21 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
         </div>
       ) : null}
     </>
+  );
+}
+
+/** Отметка вопроса: часть баллов за развёрнутый ответ — не ошибка. */
+function Mark({ q }: { q: QuestionReport }) {
+  const v = verdict(q);
+  if (v === "right" || v === "wrong")
+    return (
+      <span class={v === "right" ? "review-mark ok" : "review-mark bad"}>
+        <Icon name={v === "right" ? "check" : "x"} size={16} stroke={1.8} />
+      </span>
+    );
+  return (
+    <span class="review-mark part">
+      {VERDICT_SIGN[v]} <span class="small">{VERDICT_TEXT[v]}</span>
+    </span>
   );
 }

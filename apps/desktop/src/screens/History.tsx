@@ -1,6 +1,6 @@
 import { ActivityIndicator } from "../components/ActivityIndicator";
 import { useEffect, useState } from "react";
-import { formatScore, type JournalClass, type LessonSummary, type WorkResults } from "@testor/shared";
+import { formatScore, VERDICT_SIGN, VERDICT_TEXT, type JournalClass, type LessonSummary, type WorkResults } from "@testor/shared";
 import { historyClasses, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, openDataFolder } from "../api";
 import { Radio } from "../components/Controls";
 import { useDialog } from "../components/Dialog";
@@ -247,6 +247,7 @@ function WorksFeed({
                 </span>
                 <span className="muted">
                   писали {w.participants} · сдали {w.finished}
+                  {w.pending > 0 && <span className="warn-text" title="Есть непроверенные развёрнутые ответы; в среднее эти работы не входят"> · ждут проверки: {w.pending}</span>}
                   {w.late > 0 && <span className="warn-text" title="Ответы пришли после конца работы — решите, засчитать ли"> · после конца: {w.late}</span>}
                 </span>
                 <span className="jr-avg">
@@ -389,7 +390,9 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
     }
   };
 
-  const graded = r?.rows.filter((x) => x.grade !== null) ?? [];
+  // Работы с непроверенными ответами в итог не входят: их балл ещё вырастет.
+  const graded = r?.rows.filter((x) => x.grade !== null && !x.pendingReview) ?? [];
+  const unreviewed = r?.rows.filter((x) => x.pendingReview).length ?? 0;
   const avg = graded.length ? graded.reduce((s, x) => s + (x.percent ?? 0), 0) / graded.length : null;
   const dist = [5, 4, 3, 2].map((g) => [g, graded.filter((x) => x.grade === g).length] as const);
 
@@ -431,6 +434,13 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
             </div>
           )}
 
+          {unreviewed > 0 && (
+            <p className="small warn-text">
+              {graded.length > 0
+                ? `Итоги предварительные: без ${count(unreviewed, ["работы", "работ", "работ"])}, где есть непроверенные ответы.`
+                : "Средний результат появится, когда вы проверите развёрнутые ответы."}
+            </p>
+          )}
           {graded.length > 0 && (
             <div className="summary-strip">
               <div className="summary-main">
@@ -482,13 +492,17 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                   </span>
                   <span className="num">{row.score === null ? "—" : `${formatScore(row.score)} / ${formatScore(row.variant ? row.perQuestionMax.reduce((a, b) => a + b, 0) : r.work.maxScore)}`}</span>
                   <span className="num">{row.percent === null ? "—" : Math.round(row.percent)}</span>
-                  <span>{row.grade !== null && <span className={`grade g${row.grade}`}>{row.grade}</span>}</span>
+                  <span>{row.grade !== null && <span className={`grade g${row.grade}${row.pendingReview ? " provisional" : ""}`} title={row.pendingReview ? "Предварительно: есть непроверенные ответы" : undefined}>{row.grade}</span>}</span>
                   <span className="res-qs marks">
                     {row.status !== "in_progress" &&
                       row.perQuestion.map((v, q) =>
                         v >= (row.perQuestionMax[q] ?? r.questionPoints[q]) ? (
                           <span key={q} className="ok-text">
                             <Icon name="check" stroke={1.8} />
+                          </span>
+                        ) : row.perQuestionPending[q] || v > 0 ? (
+                          <span key={q} className="warn-text" title={row.perQuestionPending[q] ? VERDICT_TEXT.pending : `${VERDICT_TEXT.partial}: ${formatScore(v)}`}>
+                            {row.perQuestionPending[q] ? VERDICT_SIGN.pending : VERDICT_SIGN.partial}
                           </span>
                         ) : (
                           <span key={q} className="bad-text">
@@ -511,7 +525,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                 <div className="section-head" style={{ fontSize: 24 }}>
                   По вопросам
                 </div>
-                <QuestionStats workId={r.work.id} version="" stacked />
+                <QuestionStats workId={r.work.id} version={r.rows.map((x) => `${x.score}${x.pendingReview}`).join()} stacked />
               </div>
             )}
           </div>

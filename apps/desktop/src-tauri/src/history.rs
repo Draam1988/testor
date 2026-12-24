@@ -24,6 +24,7 @@ pub struct WorkSummary {
     pub pending: u32,
     /// У скольких учеников есть ответы после конца работы, по которым учитель не решил.
     pub late: u32,
+    /// Средний процент без работ, которые ждут проверки: их балл ещё не окончательный.
     pub avg_percent: Option<f64>,
 }
 
@@ -46,7 +47,11 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
                 .map(|work| {
                     let progress = journal.work_progress(&work)?;
                     let subject = journal.work_doc(&work.id)?.subject.trim().to_owned();
-                    let percents: Vec<f64> = progress.iter().filter_map(|p| p.score.map(|s| percent(s, p.max_score))).collect();
+                    let percents: Vec<f64> = progress
+                        .iter()
+                        .filter(|p| !p.pending_review)
+                        .filter_map(|p| p.score.map(|s| percent(s, p.max_score)))
+                        .collect();
                     let avg = (!percents.is_empty()).then(|| percents.iter().sum::<f64>() / percents.len() as f64);
                     Ok(WorkSummary {
                         participants: progress.len() as u32,
@@ -88,6 +93,8 @@ pub struct ResultRow {
     pub per_question: Vec<f64>,
     /// Максимум за каждый вопрос варианта ученика (у вариантов баллы могут различаться).
     pub per_question_max: Vec<f64>,
+    /// Какие из этих вопросов ждут проверки учителем.
+    pub per_question_pending: Vec<bool>,
 }
 
 #[derive(Serialize, Debug)]
@@ -133,6 +140,11 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
                 .variant_questions(attempt.variant.as_deref())
                 .iter()
                 .map(|q| report.questions.iter().find(|r| r.id == q.id).map_or(0.0, |r| r.earned))
+                .collect(),
+            per_question_pending: doc
+                .variant_questions(attempt.variant.as_deref())
+                .iter()
+                .map(|q| report.questions.iter().any(|r| r.id == q.id && r.pending))
                 .collect(),
             per_question_max: doc.variant_questions(attempt.variant.as_deref()).iter().map(|q| q.points).collect(),
         });
@@ -443,19 +455,21 @@ pub fn question_history(journal: &Journal, path: &str, current: &TestDoc) -> App
     let mut list: Vec<QuestionHistory> = Vec::new();
     for work in &works {
         for stat in crate::reports::question_stats(journal, work)? {
-            if stat.answered == 0 {
+            // Развёрнутый ответ до проверки ни верный, ни неверный.
+            let answered = if stat.kind == "essay" { stat.reviewed } else { stat.answered };
+            if answered == 0 {
                 continue;
             }
             match list.iter_mut().find(|h| h.question_id == stat.id) {
                 Some(h) => {
                     h.works += 1;
-                    h.answered += stat.answered;
+                    h.answered += answered;
                     h.correct += stat.correct;
                 }
                 None => list.push(QuestionHistory {
                     question_id: stat.id,
                     works: 1,
-                    answered: stat.answered,
+                    answered,
                     correct: stat.correct,
                     last_at: last.started_at,
                     last_class: last_class.clone(),
@@ -618,9 +632,11 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
         .set_border_bottom_color(Color::RGB(0x201f1d));
     let head_c = head.clone().set_align(FormatAlign::Center);
     let int = Format::new().set_num_format("0");
+    let int_italic = int.clone().set_italic();
     let dec = Format::new().set_num_format("0.##");
     let dec_italic = Format::new().set_num_format("0.##").set_italic();
     let center = Format::new().set_align(FormatAlign::Center);
+    let center_italic = center.clone().set_italic();
     let muted = Format::new().set_font_color(Color::RGB(0x9b9797)).set_italic();
     let warn = Format::new().set_font_color(Color::RGB(0x9a6d1f));
 
@@ -633,7 +649,12 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     ws.write_string_with_format(
         1,
         0,
-        format!("{started} · {class}{subject} · вопросов: {}, баллов: {}", r.work.question_count, num(r.work.max_score)),
+        format!(
+            "{started} · {class}{subject} · вопросов: {}, баллов: {}{}",
+            r.work.question_count,
+            num(r.work.max_score),
+            if r.rows.iter().any(|x| x.pending_review) { " · ? — ждёт проверки, итог курсивом предварительный" } else { "" }
+        ),
         &sub,
     )?;
     // Столбец «Вариант» — только если у теста несколько вариантов.
@@ -664,22 +685,27 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
             AttemptStatus::InProgress => ws.write_string_with_format(row, 2, st, &muted)?,
             AttemptStatus::Submitted => ws.write_string(row, 2, st)?,
         };
+        // Пока не проверено — итог предварительный: курсивом.
+        let provisional = x.pending_review || x.late_answers > 0;
         if let Some(score) = x.score {
-            // Пока не проверено — балл предварительный: курсивом.
-            ws.write_number_with_format(row, 3, score, if x.pending_review || x.late_answers > 0 { &dec_italic } else { &dec })?;
+            ws.write_number_with_format(row, 3, score, if provisional { &dec_italic } else { &dec })?;
         }
         if let Some(p) = x.percent {
-            ws.write_number_with_format(row, 4, p.round(), &int)?;
+            ws.write_number_with_format(row, 4, p.round(), if provisional { &int_italic } else { &int })?;
         }
         if let Some(g) = x.grade {
-            ws.write_number_with_format(row, 5, f64::from(g), &center)?;
+            ws.write_number_with_format(row, 5, f64::from(g), if provisional { &center_italic } else { &center })?;
         }
         if let Some(v) = &x.variant {
             ws.write_string_with_format(row, 6, v, &center)?;
         }
         if x.status != AttemptStatus::InProgress {
             for (q, v) in x.per_question.iter().enumerate() {
-                ws.write_number_with_format(row, first_q + q as u16, *v, &dec)?;
+                if x.per_question_pending[q] {
+                    ws.write_string_with_format(row, first_q + q as u16, "?", &center_italic)?;
+                } else {
+                    ws.write_number_with_format(row, first_q + q as u16, *v, &dec)?;
+                }
             }
         }
         row += 1;
@@ -708,7 +734,13 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     let ws = wb.add_worksheet().set_name("По вопросам")?;
     ws.write_string_with_format(0, 0, &r.work.title, &title)?;
     ws.write_string_with_format(1, 0, "Сколько учеников ответили на вопрос верно", &sub)?;
-    for (c, h) in ["№", "Вопрос", "Баллы", "Ответили", "Верно", "% верно"].iter().enumerate() {
+    // У развёрнутых «верно» — полный балл, а процент — от проверенных.
+    let essays = stats.iter().any(|q| q.kind == "essay");
+    let mut heads = vec!["№", "Вопрос", "Баллы", "Ответили", "Верно", "% верно"];
+    if essays {
+        heads.extend(["Проверено", "Средний балл"]);
+    }
+    for (c, h) in heads.iter().enumerate() {
         ws.write_string_with_format(3, c as u16, *h, if c == 1 { &head } else { &head_c })?;
     }
     for (i, q) in stats.iter().enumerate() {
@@ -717,14 +749,24 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
         ws.write_string(row, 1, if q.text.trim().is_empty() { "(картинка)" } else { q.text.as_str() })?;
         ws.write_number_with_format(row, 2, q.points, &dec)?;
         ws.write_number_with_format(row, 3, f64::from(q.answered), &int)?;
-        ws.write_number_with_format(row, 4, f64::from(q.correct), &int)?;
-        if q.answered > 0 {
-            ws.write_number_with_format(row, 5, (100.0 * f64::from(q.correct) / f64::from(q.answered)).round(), &int)?;
+        let essay = q.kind == "essay";
+        let checked = if essay { q.reviewed } else { q.answered };
+        if !essay || checked > 0 {
+            ws.write_number_with_format(row, 4, f64::from(q.correct), &int)?;
+        }
+        if checked > 0 {
+            ws.write_number_with_format(row, 5, (100.0 * f64::from(q.correct) / f64::from(checked)).round(), &int)?;
+        }
+        if essay {
+            ws.write_number_with_format(row, 6, f64::from(q.reviewed), &int)?;
+            if let Some(avg) = q.avg_score {
+                ws.write_number_with_format(row, 7, avg, &dec)?;
+            }
         }
     }
     ws.set_column_width(0, 5)?;
     ws.set_column_width(1, 60)?;
-    for c in 2..6 {
+    for c in 2..heads.len() as u16 {
         ws.set_column_width(c, 11)?;
     }
     ws.set_freeze_panes(4, 0)?;
@@ -807,6 +849,58 @@ mod tests {
         let sheet = read("xl/worksheets/sheet1.xml");
         assert!(sheet.contains("<pane"), "шапка закреплена");
         assert!(sheet.contains("<autoFilter"), "есть фильтр");
+    }
+
+    /// Непроверенные развёрнутые не занижают средний и не считаются ошибкой.
+    #[test]
+    fn unreviewed_essays_do_not_lower_results() {
+        use crate::answer::Answer;
+        use calamine::{DataType, Reader};
+        let j = Journal::in_memory().unwrap();
+        let mut doc = sample_doc();
+        doc.questions.truncate(2);
+        let e = &mut doc.questions[1];
+        (e.kind, e.options, e.points) = ("essay".into(), Vec::new(), 4.0);
+        let l = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 10).unwrap();
+        let mut attempts = Vec::new();
+        for name in ["Белов Ян", "Иванов Иван", "Петров Пётр"] {
+            let req = JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) };
+            let p = j.join_lesson(&req, 11).unwrap().participant;
+            let a = j.open_attempt(&w, &p.id, 12).unwrap();
+            j.save_answer(&w, &a, "q1", &crate::works::tests::pick(&["a"]), 13).unwrap();
+            j.save_answer(&w, &a, "q2", &Answer::Text("Ответ".into()), 13).unwrap();
+            j.submit_attempt(&w, &a, 14).unwrap();
+            attempts.push(a);
+        }
+        let avg = || overview(&j).unwrap().remove(0).works.remove(0).avg_percent;
+        assert_eq!(avg(), None, "ни одна работа не проверена");
+        j.review_answer(&w, &attempts[0], "q2", Some(4.0), None, 20).unwrap();
+        j.review_answer(&w, &attempts[1], "q2", Some(1.5), None, 20).unwrap();
+        assert_eq!(avg(), Some((100.0 + 50.0) / 2.0));
+
+        let r = work_results(&j, &w.id).unwrap();
+        assert_eq!(r.rows.iter().map(|x| x.per_question_pending.clone()).collect::<Vec<_>>(), [[false, false], [false, false], [false, true]]);
+        // Часть баллов — не «верно» и в разборе, и в сводке.
+        let correct = |i: usize| {
+            let a = j.attempt(&w.id, &attempts[i].participant_id).unwrap().unwrap();
+            let r = attempt_report(&j, &w, &a, "", true).unwrap();
+            let q = r.questions.iter().find(|q| q.id == "q2").unwrap();
+            (q.is_correct, q.earned, q.pending)
+        };
+        assert_eq!([correct(0), correct(1), correct(2)], [(true, 4.0, false), (false, 1.5, false), (false, 0.0, true)]);
+        let s = crate::reports::question_stats(&j, &w).unwrap().remove(1);
+        assert_eq!((s.answered, s.reviewed, s.correct, s.avg_score), (3, 2, 1, Some(2.75)));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Работа.xlsx");
+        export_xlsx(&j, &w.id, "сегодня", &path).unwrap();
+        let mut wb: calamine::Xlsx<_> = calamine::open_workbook(&path).unwrap();
+        let results = wb.worksheet_range("Результаты").unwrap();
+        assert_eq!(results[(6, 7)].get_string(), Some("?"));
+        assert_eq!(results[(5, 7)].get_float(), Some(1.5));
+        let by_question = wb.worksheet_range("По вопросам").unwrap();
+        assert_eq!([4, 5, 6, 7].map(|c| by_question[(5, c)].get_float()), [Some(1.0), Some(50.0), Some(2.0), Some(2.75)]);
     }
 
     #[test]

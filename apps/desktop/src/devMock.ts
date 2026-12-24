@@ -214,6 +214,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     work.doc.questions.map((q: any, i: number) => ({
       number: i + 1,
       id: q.id,
+      type: q.type,
       text: q.text,
       points: q.points,
       attempts: 2,
@@ -221,8 +222,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       correct: i % 2 ? 0 : 2,
       options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, correct: o.correct, chosen: k === 0 ? 2 : 0 })),
       wrongAnswers: q.type === "short" ? [{ text: "0,25", count: 2 }] : [],
-      reviewed: 0,
-      avgScore: null,
+      reviewed: q.type === "essay" ? 1 : 0,
+      avgScore: q.type === "essay" ? q.points / 2 : null,
     })),
   late_answer_decide: ({ decision: { questionId, senderId, accept } }) => {
     lateDecisions[questionId + senderId] = accept;
@@ -377,9 +378,9 @@ const handlers: Record<string, (args: any) => unknown> = {
     lesson,
     questionPoints: work.doc.questions.map((q: any) => q.points),
     rows: [
-      { participantId: participants[0]?.id ?? "p1", name: "Иванов Иван", status: "submitted", answered: 2, score: 3, percent: 100, grade: 5, perQuestion: [1, 2], perQuestionMax: [1, 2], variant: null },
-      { participantId: "p2", name: "Петрова Анна", status: "closed", answered: 1, score: 1, percent: 33.3, grade: 2, perQuestion: [1, 0], pendingReview: true, lateAnswers: 1, variant: null, perQuestionMax: [1, 2] },
-      { participantId: "p3", name: "Сидоров Олег", status: "in_progress", answered: 1, score: null, percent: null, grade: null, perQuestion: [0, 0], perQuestionMax: [1, 2], variant: null },
+      { participantId: participants[0]?.id ?? "p1", name: "Иванов Иван", status: "submitted", answered: 2, score: 3, percent: 100, grade: 5, perQuestion: [1, 2], perQuestionMax: [1, 2], perQuestionPending: [false, false], variant: null },
+      { participantId: "p2", name: "Петрова Анна", status: "closed", answered: 1, score: 1, percent: 33.3, grade: 2, perQuestion: [1, 0], perQuestionPending: [false, true], pendingReview: true, lateAnswers: 1, variant: null, perQuestionMax: [1, 2] },
+      { participantId: "p3", name: "Сидоров Олег", status: "in_progress", answered: 1, score: null, percent: null, grade: null, perQuestion: [0, 0], perQuestionPending: [false, false], perQuestionMax: [1, 2], variant: null },
     ],
     absent: ["Абрамов Пётр"],
   }),

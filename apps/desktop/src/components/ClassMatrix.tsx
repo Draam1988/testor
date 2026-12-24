@@ -97,7 +97,7 @@ export function ClassMatrix({
 
   const cellFor = (rowId: string, workId: string) => data?.cells.find((c) => c.rowId === rowId && c.workId === workId);
   const avgOf = (workId: string) => {
-    const percents = (data?.cells ?? []).filter((c) => c.workId === workId && c.percent !== null).map((c) => c.percent!);
+    const percents = (data?.cells ?? []).filter((c) => c.workId === workId && c.percent !== null && !c.pendingReview).map((c) => c.percent!);
     return percents.length ? Math.round(percents.reduce((a, b) => a + b, 0) / percents.length) : null;
   };
 
@@ -192,7 +192,7 @@ export function ClassMatrix({
               </tr>
             ))}
             <tr className="jm-avg">
-              <td className="jm-name muted small">Средний результат</td>
+              <td className="jm-name muted small" title="Без работ, которые ждут проверки">Средний результат</td>
               {columns.map((c) => {
                 const avg = avgOf(c.workId);
                 return (

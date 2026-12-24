@@ -704,6 +704,7 @@ export interface QuestionReport {
   points: number;
   earned: number;
   answered: boolean;
+  /** Полный балл; часть баллов за развёрнутый ответ — см. `verdict`. */
   isCorrect: boolean;
   /** Ответ ученика как есть; null — без ответа. */
   given: Answer | null;
@@ -725,19 +726,30 @@ export interface QuestionReport {
   }[];
 }
 
+export type Verdict = "right" | "partial" | "pending" | "wrong";
+
+/** Как отметить вопрос в разборе: непроверенный развёрнутый ответ — не ошибка. */
+export const verdict = (q: Pick<QuestionReport, "isCorrect" | "earned" | "pending">): Verdict =>
+  q.pending ? "pending" : q.isCorrect ? "right" : q.earned > 0 ? "partial" : "wrong";
+
+/** Знак для «частично» и «ждёт проверки»; у верных и неверных — свои значки. */
+export const VERDICT_SIGN = { partial: "±", pending: "?" };
+export const VERDICT_TEXT: Record<Verdict, string> = { right: "верно", partial: "частично", pending: "ждёт проверки", wrong: "неверно" };
+
 /** Сводка по вопросу работы (команда `work_stats`). */
 export interface QuestionStat {
   number: number;
   id: string;
+  type: QuestionType;
   text: string;
   points: number;
   attempts: number;
   answered: number;
   correct: number;
-  options: { id: string; text: string; correct: boolean; chosen: number   /** Развёрнутый ответ: сколько ответов оценено и средний балл. */
+  options: { id: string; text: string; correct: boolean; chosen: number }[];
+  /** Развёрнутый ответ: сколько ответов оценено и средний балл. */
   reviewed: number;
   avgScore: number | null;
-}[];
   /** Частые неверные текстовые ответы. */
   wrongAnswers: { text: string; count: number }[];
 }
@@ -753,6 +765,7 @@ export interface WorkSummary {
   participants: number;
   /** Сколько сдали или были закрыты по времени. */
   finished: number;
+  /** Без работ, которые ждут проверки. */
   avgPercent: number | null;
   /** Сколько учеников ждут проверки развёрнутых ответов. */
   pending: number;
@@ -834,6 +847,8 @@ export interface ResultRow {
   perQuestion: number[];
   /** Максимум за каждый вопрос варианта ученика. */
   perQuestionMax: number[];
+  /** Какие из этих вопросов ждут проверки учителем. */
+  perQuestionPending: boolean[];
 }
 
 export interface WorkResults {

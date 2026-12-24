@@ -1,7 +1,7 @@
 import { ActivityFeed } from "./ActivityIndicator";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { formatScore, reviewLines, type AttemptReport, type QuestionReport } from "@testor/shared";
+import { formatScore, reviewLines, verdict, VERDICT_SIGN, VERDICT_TEXT, type AttemptReport, type QuestionReport } from "@testor/shared";
 import { attemptDetail, lateAnswerDecide, reviewAnswer } from "../api";
 import { useAssetUrl } from "../serverUrl";
 import { count, POINTS } from "../text";
@@ -105,10 +105,13 @@ export function AttemptDetail({
               </button>
             </div>
             <div className="panel-score">
-              {report.status !== "in_progress" && <span className={`grade xl g${report.grade}`}>{report.grade}</span>}
+              {report.status !== "in_progress" && (
+                <span className={`grade xl g${report.grade}${report.pendingReview ? " provisional" : ""}`}>{report.grade}</span>
+              )}
               <span className="num">
                 {formatScore(report.score)} / {count(report.maxScore, POINTS)} · {Math.round(report.percent)}%
               </span>
+              {report.pendingReview && report.status !== "in_progress" && <span className="small warn-text">предварительно: есть непроверенные ответы</span>}
             </div>
             <div ref={activity} className="panel-activity">
               <ActivityFeed watch={report.watch} offline={offline && report.status === "in_progress"} />
@@ -131,9 +134,7 @@ export function AttemptDetail({
             {report.questions.map((q) => (
               <div key={q.id} className="panel-q">
                 <div className="panel-q-head">
-                  <span className={q.isCorrect ? "ok-text" : "bad-text"}>
-                    <Icon name={q.isCorrect ? "check" : "x"} stroke={1.8} />
-                  </span>
+                  <VerdictMark q={q} />
                   <span className="kicker" style={{ color: "var(--n700)" }}>
                     Вопрос {q.number}
                   </span>
@@ -167,6 +168,22 @@ export function AttemptDetail({
         )}
       </aside>
     </>
+  );
+}
+
+/** Отметка вопроса: непроверенный развёрнутый ответ и часть баллов — не ошибка. */
+function VerdictMark({ q }: { q: QuestionReport }) {
+  const v = verdict(q);
+  if (v === "partial" || v === "pending")
+    return (
+      <span className="small warn-text">
+        {VERDICT_SIGN[v]} {VERDICT_TEXT[v]}
+      </span>
+    );
+  return (
+    <span className={v === "right" ? "ok-text" : "bad-text"}>
+      <Icon name={v === "right" ? "check" : "x"} stroke={1.8} />
+    </span>
   );
 }
 

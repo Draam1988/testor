@@ -35,6 +35,7 @@ pub struct QuestionReport {
     pub points: f64,
     pub earned: f64,
     pub answered: bool,
+    /// Полный балл. Развёрнутый ответ с частью баллов — не «верно»: `earned` больше нуля, а это поле false.
     pub is_correct: bool,
     /// Ответ ученика как есть; None — без ответа.
     pub given: Option<Answer>,
@@ -209,7 +210,7 @@ fn question_report(
         points: q.points,
         earned,
         answered: given.is_some(),
-        is_correct: earned > 0.0,
+        is_correct: earned > 0.0 && (q.kind != "essay" || earned >= q.points),
         review: review.clone(),
         pending: q.kind == "essay" && given.is_some() && review.is_none(),
         given: given.clone(),
@@ -366,6 +367,8 @@ pub struct QuestionStat {
     /// Номер в исходном тесте.
     pub number: u32,
     pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
     pub text: String,
     pub points: f64,
     /// Сколько учеников открыли работу.
@@ -418,6 +421,7 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
             QuestionStat {
                 number: i as u32 + 1,
                 id: q.id.clone(),
+                kind: q.kind.clone(),
                 text: q.text.clone(),
                 points: q.points,
                 attempts: attempts.iter().filter(|a| a.question_order.contains(&q.id)).count() as u32,
