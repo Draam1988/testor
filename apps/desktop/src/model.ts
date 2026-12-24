@@ -484,9 +484,11 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-/** Ученики этой работы увидят на телефоне разбор с верными ответами. */
 /** Ученикам откроется хотя бы балл. */
 export const givesResult = (w: Work) => w.settings.results !== "never";
+/** Результаты откроет кнопка на пульте, и учитель её ещё не нажал. */
+export const awaitsRelease = (w: Work) => w.settings.results === "manual" && !w.resultsReleasedAt;
+/** Ученики этой работы увидят на телефоне разбор с верными ответами. */
 export const givesReview = (w: Work) => w.settings.showCorrect && w.settings.results !== "never";
 
 /** Картинка из буфера обмена (вставка Cmd/Ctrl+V), если она там есть. */

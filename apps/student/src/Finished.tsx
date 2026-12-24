@@ -71,7 +71,9 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
           {closed ? "Работа сдана автоматически: засчитаны ответы, которые успели дойти." : "Ответы приняты."}
           {waiting && " Развёрнутые ответы проверяет учитель — результат появится здесь."}
           {!waiting && work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
-          {!waiting && work.results === "immediate" && !work.resultsAvailable && " Результат появится здесь сам, когда работа закончится: учитель завершит её или выйдет время."}
+          {!waiting && work.results === "immediate" && !work.resultsAvailable && (work.active
+            ? " Результат появится здесь сам, когда работа закончится: учитель завершит её или выйдет время."
+            : " Результат появится здесь сам, когда закончится другая работа с такими же вопросами.")}
         </p>
         {lateNote}
         {error && <p class="error-text">{error}</p>}
@@ -107,7 +109,6 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
         </div>
       </div>
       {lateNote}
-      {report.reviewLater && <p class="note small center-text">Разбор с верными ответами появится здесь сам, когда учитель завершит работу или выйдет время. Не закрывайте страницу.</p>}
       {report.nextGrade && <p class="note small center-text">{formatNextGrade(report.nextGrade)}</p>}
 
       {hasReview && !showDetails ? (

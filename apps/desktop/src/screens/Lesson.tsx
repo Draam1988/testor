@@ -33,7 +33,7 @@ import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../componen
 import { LoadError } from "../components/LoadError";
 import { QuestionStats } from "../components/QuestionStats";
 import { ReviewDialog } from "../components/ReviewDialog";
-import { givesResult, givesReview } from "../model";
+import { awaitsRelease, givesResult, givesReview } from "../model";
 import { internetText } from "../watchText";
 import { count, POINTS, STUDENTS, STUDENTS_GEN } from "../text";
 
@@ -274,12 +274,13 @@ function ActiveLesson({
 
   const end = async () => {
     // Результат отдаётся только в уроке: не открывшийся до его конца ученики не увидят вовсе.
-    const unseen = running.some(givesResult);
+    const unopened = works.some(awaitsRelease);
+    const unseen = unopened || running.some(givesResult);
     const ok = await ask({
       title: "Завершить урок?",
       text:
         (unseen
-          ? "Ученики ещё не видели свои результаты: они открываются, когда закончится работа. Чтобы ученики их посмотрели, сначала завершите работу, а урок — позже. "
+          ? `Ученики ещё не видели свои результаты. Чтобы посмотрели, сначала ${[running.length > 0 && "завершите работу", unopened && "нажмите «Открыть результаты»"].filter(Boolean).join(" и ")}, а урок завершите позже. `
           : works.some(givesResult)
             ? "Результаты на телефонах закроются. "
             : "") +
@@ -446,7 +447,7 @@ function ActiveLesson({
                       className={`btn btn-icon roster-reset${e.warnings > 0 ? " warned" : ""}`}
                       title={
                         e.warnings
-                          ? `Проснись! — отправлено: ${e.warnings}, ${e.warningsShown === null ? "" : `показано: ${e.warningsShown}${e.warningsShown < e.warnings ? " (остальное — когда телефон вернётся к работе)" : ""} · `} на телефоне ученика «ВНИМАНИЕ» на пару секунд`
+                          ? `Проснись! — отправлено: ${e.warnings}, ${e.warningsShown === null ? "" : `телефон сообщил о показе: ${e.warningsShown}${e.warningsShown < e.warnings ? " (остальное покажет, если вернётся до сдачи и конца работы)" : ""} · `} на телефоне ученика «ВНИМАНИЕ» на пару секунд`
                           : "Проснись! — на телефоне ученика «ВНИМАНИЕ» на пару секунд"
                       }
                       onClick={(ev) => {
@@ -666,7 +667,7 @@ function WorkBar({
   const startedN = entries.filter((e) => e.progress).length;
   const finished = entries.filter((e) => e.progress && e.progress.status !== "in_progress").length;
   const total = Math.max(startedN, entries.filter((e) => e.participantId).length);
-  const canRelease = work.settings.results === "manual" && !work.resultsReleasedAt;
+  const canRelease = awaitsRelease(work);
   // QR работы: скан подключает сразу к ней (и показывает только её учеников).
   const { address, url, qr } = useConnection(running ? work.joinCode : "");
   const [zoomed, setZoomed] = useState(false);
@@ -700,7 +701,7 @@ function WorkBar({
         (left > 0
           ? `«${work.title}»: ещё не сдали ${left}. Им засчитаются ответы, которые успели дойти до программы.`
           : `«${work.title}» закроется для всех, кому выдана.`) +
-        (givesResult(work) && !canRelease ? ` Ученикам откроются результаты${givesReview(work) ? " и разбор с верными ответами" : ""}.` : ""),
+        (canRelease ? " Результаты ученики увидят, когда вы нажмёте «Открыть результаты»." : givesResult(work) ? ` Ученикам откроются результаты${givesReview(work) ? " и разбор с верными ответами" : ""}.` : ""),
       buttons: [
         { id: "cancel", label: "Отмена" },
         { id: "end", label: "Завершить", kind: "danger" },

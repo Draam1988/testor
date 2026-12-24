@@ -139,7 +139,9 @@ export function useRoom() {
           const ev = JSON.parse(String(msg.data));
           if (ev?.type === "wake_up") {
             // «Проснись!» адресный: показывает только тот, чей participantId совпал.
-            if (!ev.participantId || ev.participantId === stateRef.current?.me?.participantId) refresh();
+            // Своё имя ещё не пришло — спросить: программа ответит только за этого ученика.
+            const mine = stateRef.current?.me?.participantId;
+            if (!ev.participantId || (mine ? ev.participantId === mine : tokenRef.current)) refresh();
             return;
           }
         } catch {

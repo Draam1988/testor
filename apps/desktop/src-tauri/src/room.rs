@@ -492,7 +492,8 @@ fn student_work(journal: &Journal, p: &Participant) -> AppResult<Option<StudentW
     let Some((work, active)) = journal.work_for(p)? else { return Ok(None) };
     let attempt = journal.attempt(&work.id, &p.id)?;
     let my_status = attempt.as_ref().map(|a| a.status);
-    let results_available = attempt.as_ref().is_some_and(|a| crate::reports::results_available(&work, a));
+    let results_available = attempt.as_ref().is_some_and(|a| crate::reports::results_available(&work, a))
+        && !crate::reports::twin_running(journal, &work)?;
     let pending_review = match &attempt {
         Some(a) if a.status != AttemptStatus::InProgress => journal.pending_review(&work, &a.id)?,
         _ => false,

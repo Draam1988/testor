@@ -704,10 +704,10 @@ with sync_playwright() as playwright:
 api("/dev/end")
 print("PASS work opens by itself after failures, draft survives reload, signed pupil enters by work QR")
 
-# ── Разбор «после конца работы»: сначала только балл, потом открывается сам ──────────────
+# ── Разбор «после конца работы»: до него нет и балла ──────────────
 api("/dev/end")
 api("/dev/start?mode=open")
-api("/dev/work?show&later")
+api("/dev/work?show")
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel="chrome", headless=True)
     page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
@@ -726,6 +726,28 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS review with the key opens by itself only after the work ends")
+
+# ── «Когда я открою»: после конца работы результат ждёт кнопки учителя ──
+api("/dev/start?mode=open")
+api("/dev/work?results=manual")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+    token = join("Ждёт Учителя")
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ")")
+    page.goto(BASE)
+    page.get_by_role("button", name="Сдать работу", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    expect(page.get_by_text("когда учитель его откроет")).to_be_visible()
+    api("/dev/work_end")
+    eventually(page, lambda: api("/api/state", token=token)["work"]["active"] is False)
+    page.wait_for_timeout(1000)
+    assert page.locator(".grade").count() == 0
+    api("/dev/release")
+    expect(page.locator(".grade")).to_be_visible()
+    browser.close()
+api("/dev/end")
+print("PASS manual results wait for the teacher after the work ends")
 
 # ── Запрет перевыбора в двух вкладках: устаревшая показывает принятый ответ и не мешает сдать ──
 api("/dev/end")

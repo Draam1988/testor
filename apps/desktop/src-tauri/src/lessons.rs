@@ -528,7 +528,11 @@ impl Journal {
         let changed = self
             .conn()
             .execute(
-                "UPDATE participants SET warnings = warnings + 1, warnings_shown = IFNULL(warnings_shown, warnings), warned_at = ?2
+                "UPDATE participants SET warnings = warnings + 1, warnings_shown = IFNULL(warnings_shown, warnings),
+                 -- Часы компьютера могли перевести назад: новое напоминание не старше работы и сдачи.
+                 warned_at = MAX(?2,
+                     IFNULL((SELECT MAX(MAX(w.started_at, IFNULL(w.ended_at, 0))) FROM works w WHERE w.lesson_id = participants.lesson_id), 0),
+                     IFNULL((SELECT MAX(a.submitted_at) FROM attempts a WHERE a.participant_id = participants.id), 0))
                  WHERE id = ?1 AND removed = 0",
                 params![id, crate::now_ms() as i64],
             )?;

@@ -547,13 +547,15 @@ async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
         };
         return Err(ApiError::new(StatusCode::FORBIDDEN, msg.into()));
     }
+    if crate::reports::twin_running(&ctx.journal, &work)? {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Результаты появятся, когда закончится другая работа с такими же вопросами".into()));
+    }
     // Оценка до проверки предварительная: телефон её не получает, и разбор открытым не считается.
     if ctx.journal.pending_review(&work, &attempt.id)? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Развёрнутые ответы проверяет учитель".into()));
     }
-    let review = crate::reports::review_open(&ctx.journal, &work)?;
+    let review = work.settings.show_correct;
     let mut report = crate::reports::attempt_report(&ctx.journal, &work, &attempt, &participant.name, review)?;
-    report.review_later = work.settings.show_correct && !review;
     if review {
         ctx.journal.mark_report_seen(&attempt.id, now_ms())?;
     }
@@ -1012,6 +1014,10 @@ mod tests {
         assert!(wake().await.is_null());
         s.journal.start_work(&lesson.id, &doc, None, &Default::default(), None, 1_700).unwrap();
         assert!(wake().await.is_null(), "в новую работу не переходит");
+        // Часы перевели назад, и работа началась «в будущем»: новое напоминание всё равно показывается.
+        s.journal.conn().execute("UPDATE works SET started_at = ?1 WHERE ended_at IS NULL", [now_ms() as i64 + 300_000]).unwrap();
+        s.journal.warn_participant(&id).unwrap();
+        assert_eq!(wake().await, 4);
     }
 
     #[tokio::test]
@@ -1301,7 +1307,7 @@ mod tests {
         assert_eq!(report["score"], 3.0);
     }
 
-    /// Р5: пока работа (или другая с тем же тестом) идёт, верных ответов телефон не получает.
+    /// Р5: пока работа (или другая с тем же тестом) идёт, телефон не получает ни балла, ни верных ответов.
     #[tokio::test]
     async fn key_is_given_only_after_the_work_ends() {
         let s = start().await;
@@ -1309,7 +1315,7 @@ mod tests {
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
         let doc = crate::works::tests::sample_doc();
-        let settings = crate::works::WorkSettings { show_correct: true, review_after_end: true, ..Default::default() };
+        let settings = crate::works::WorkSettings { show_correct: true, ..Default::default() };
         let w = s.journal.start_work(&lesson.id, &doc, None, &settings, None, now_ms()).unwrap();
         s.post("/api/work/open", &token, serde_json::json!({})).await;
         s.post("/api/work/submit", &token, serde_json::json!({})).await;
@@ -1318,17 +1324,18 @@ mod tests {
             res.json::<serde_json::Value>().await.unwrap()
         };
         let seen = || s.journal.conn().query_row("SELECT report_seen_at IS NOT NULL FROM attempts", [], |r| r.get::<_, bool>(0)).unwrap();
-        let hidden = |r: &serde_json::Value| r["questions"] == serde_json::json!([]) && r["reviewLater"] == true && r["grade"].is_u64();
-        let r = result().await;
-        assert_eq!(r.as_object().unwrap().keys().collect::<Vec<_>>(), ["error"], "работа идёт — нет и балла");
-        assert!(!seen());
-        // Другая группа пишет тот же тест — ключ ждёт и её.
+        let hidden = |r: &serde_json::Value| r.as_object().unwrap().keys().collect::<Vec<_>>() == ["error"];
+        let available = || async { s.state(Some(&token)).await["work"]["resultsAvailable"].clone() };
+        assert!(hidden(&result().await) && !seen(), "работа идёт — нет и балла");
+        // Другая группа пишет тот же тест — балл и ключ ждут и её.
         let twin = s.journal.start_work(&lesson.id, &doc, None, &settings, Some(&[]), now_ms()).unwrap();
         s.journal.end_work(&w.id, now_ms()).unwrap();
         assert!(hidden(&result().await) && !seen());
+        assert_eq!(available().await, false);
         s.journal.end_work(&twin.id, now_ms()).unwrap();
         let r = result().await;
-        assert!(!r["questions"].as_array().unwrap().is_empty() && r["reviewLater"] == false && seen());
+        assert!(!r["questions"].as_array().unwrap().is_empty() && r["grade"].is_u64() && seen());
+        assert_eq!(available().await, true);
 
         // Копия теста с другими id — тот же тест; чужой тест с той же формулировкой — нет.
         let mut copy = doc.clone();
@@ -1343,17 +1350,15 @@ mod tests {
             q.options[0].text = "другое".into();
         }
         s.journal.start_work(&lesson.id, &copy, None, &settings, Some(&[]), now_ms()).unwrap();
-        assert_eq!(result().await["reviewLater"], false);
+        assert!(!hidden(&result().await));
     }
 
-    /// Разбор «сразу» не выдаёт ключ работы, которая просит подождать конца.
+    /// Одинаковые вопросы узнаются по содержимому и без текста, при любых настройках работ.
     #[tokio::test]
-    async fn immediate_review_waits_for_a_twin_that_asked_to_wait() {
-        use crate::works::{tests::sample_doc, WorkSettings};
+    async fn twin_is_found_by_passage() {
+        use crate::works::tests::sample_doc;
         let j = Journal::in_memory().unwrap();
         let lesson = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
-        let now = WorkSettings { show_correct: true, ..Default::default() };
-        let later = WorkSettings { review_after_end: true, ..now.clone() };
         let mut gaps = sample_doc();
         gaps.questions.truncate(1);
         gaps.questions[0].text.clear();
@@ -1361,14 +1366,14 @@ mod tests {
         gaps.questions[0].options.clear();
         let passage = |id: &str| serde_json::json!({ "passage": format!("Столица — {{{{{id}}}}}"), "gaps": [{ "id": id, "mode": "text", "answers": ["Париж"], "options": [] }] });
         gaps.questions[0].data = passage("g1");
-        let a = j.start_work(&lesson.id, &gaps, None, &now, None, 1).unwrap();
-        assert!(crate::reports::review_open(&j, &a).unwrap());
+        let a = j.start_work(&lesson.id, &gaps, None, &Default::default(), None, 1).unwrap();
+        assert!(!crate::reports::twin_running(&j, &a).unwrap());
         gaps.questions[0].id = "новый".into();
         gaps.questions[0].data = passage("g2");
-        let b = j.start_work(&lesson.id, &gaps, None, &later, Some(&[]), 1).unwrap();
-        assert!(!crate::reports::review_open(&j, &a).unwrap());
+        let b = j.start_work(&lesson.id, &gaps, None, &Default::default(), Some(&[]), 1).unwrap();
+        assert!(crate::reports::twin_running(&j, &a).unwrap());
         j.end_work(&b.id, 2).unwrap();
-        assert!(crate::reports::review_open(&j, &a).unwrap());
+        assert!(!crate::reports::twin_running(&j, &a).unwrap());
     }
 
     /// Страница решает по коду, а не по русской фразе: у «приём закончился» он есть, у обычного отказа — нет.

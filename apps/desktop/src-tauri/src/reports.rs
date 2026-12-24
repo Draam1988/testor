@@ -91,8 +91,6 @@ pub struct AttemptReport {
     /// Подробный разбор; пустой, если учитель его не включил: без него телефон
     /// не получает ни текстов вопросов, ни своих ответов — только балл и счёт.
     pub questions: Vec<QuestionReport>,
-    /// Разбор будет, но позже: работа ещё идёт. Заполняется для телефона.
-    pub review_later: bool,
     /// Ответы, пришедшие после конца работы; заполняется только для учителя.
     pub late: Vec<LateReport>,
     /// Уходы и обрывы связи эпизодами; заполняется только для учителя.
@@ -154,7 +152,6 @@ pub fn attempt_report(
     let grade = work.settings.grade_scale.grade(pct);
     let right = questions.iter().filter(|q| q.is_correct).count() as u32;
     Ok(AttemptReport {
-        review_later: false,
         activity: journal.activity_summary(attempt, work, crate::now_ms())?,
         warnings: journal.participant(&attempt.participant_id)?.map_or(0, |p| p.warnings),
         work_id: work.id.clone(),
@@ -342,7 +339,7 @@ fn answer_key(q: &Question) -> Option<serde_json::Value> {
     }
 }
 
-/// Может ли ученик уже видеть свой результат. Пока работа идёт — никогда: входя под разными именами,
+/// Может ли ученик видеть свой результат, если не идёт работа с теми же вопросами ([`twin_running`]). Пока работа идёт — никогда: входя под разными именами,
 /// по баллу можно подобрать верные ответы.
 pub fn results_available(work: &Work, attempt: &Attempt) -> bool {
     attempt.status != AttemptStatus::InProgress
@@ -354,16 +351,12 @@ pub fn results_available(work: &Work, attempt: &Attempt) -> bool {
         }
 }
 
-/// Можно ли уже отдать телефону разбор с верными ответами. Пока идёт эта работа (или другая
-/// с теми же вопросами), ключ не уходит: иначе его получит любой, кто сдаст пустую работу под чужим именем.
-pub fn review_open(journal: &Journal, work: &Work) -> AppResult<bool> {
-    if !work.settings.show_correct || (work.settings.review_after_end && work.ended_at.is_none()) {
-        return Ok(false);
-    }
+/// Идёт ли в уроке другая работа хотя бы с одним таким же вопросом. Пока идёт, законченная не отдаёт
+/// ни балла, ни разбора: по ним ответили бы те, кто ещё пишет.
+pub fn twin_running(journal: &Journal, work: &Work) -> AppResult<bool> {
     let mut own: Option<HashSet<String>> = None;
     for other in journal.running_works(&work.lesson_id)? {
-        // Ждём, если этого просит любая из двух работ: разбор «сразу» выдал бы ключ и той, что ещё идёт.
-        if other.id == work.id || !(work.settings.review_after_end || other.settings.review_after_end) {
+        if other.id == work.id {
             continue;
         }
         let own = match &mut own {
@@ -371,10 +364,10 @@ pub fn review_open(journal: &Journal, work: &Work) -> AppResult<bool> {
             empty => empty.insert(question_marks(&*journal.work_doc(&work.id)?)),
         };
         if !question_marks(&*journal.work_doc(&other.id)?).is_disjoint(own) {
-            return Ok(false);
+            return Ok(true);
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// Приметы вопросов теста: id и содержимое. Своего номера у теста нет, а у копии (через Excel, дублированием)

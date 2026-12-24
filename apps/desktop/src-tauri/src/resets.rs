@@ -236,6 +236,22 @@ mod tests {
     }
 
     #[test]
+    fn unseen_wake_up_survives_the_reset() {
+        let (j, _, req, old, _) = started(LessonMode::Named);
+        j.warn_participant(&old.id).unwrap();
+        j.remove_participant(&old.id).unwrap();
+        let new = j.join_lesson(&req, 1600).unwrap().participant;
+        let new = j.participant(&new.id).unwrap().unwrap();
+        assert_eq!(((new.warnings, new.warnings_shown), j.pending_warning(&new).unwrap()), ((2, Some(1)), Some(2)));
+        // Вошёл, когда показы ещё не считали: прежние не всплывают, новое — показывается.
+        j.conn().execute("UPDATE participants SET warnings_shown = NULL, warned_at = NULL", []).unwrap();
+        assert_eq!(j.pending_warning(&j.participant(&new.id).unwrap().unwrap()).unwrap(), None);
+        j.warn_participant(&new.id).unwrap();
+        assert_eq!(j.pending_warning(&j.participant(&new.id).unwrap().unwrap()).unwrap(), Some(3));
+        assert!(j.warnings_seen(&new.id, 3).unwrap());
+    }
+
+    #[test]
     fn returned_pupil_continues_the_same_work() {
         for mode in [LessonMode::Named, LessonMode::Open] {
             let (j, l, req, old, w) = started(mode);
@@ -246,6 +262,7 @@ mod tests {
             j.remove_participant(&middle.id).unwrap();
             let new = j.join_lesson(&req, 1700).unwrap().participant;
             assert_eq!((new.warnings, new.warnings_shown), (1, Some(1)));
+            assert_eq!(j.pending_warning(&new).unwrap(), None);
             let a = j.open_attempt(&w, &new.id, 1800).unwrap();
             assert_eq!(a.id, before.id);
             assert_eq!(j.answers(&a.id).unwrap().len(), 1);

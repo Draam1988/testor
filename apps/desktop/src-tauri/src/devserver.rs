@@ -159,7 +159,6 @@ pub fn run() {
                                 _ => ResultsPolicy::Immediate,
                             },
                             show_correct: q.contains_key("show"),
-                            review_after_end: q.contains_key("later"),
                             lock_answers: q.contains_key("lock"),
                             watermark: q.contains_key("mark"),
                             allow_download: !q.contains_key("nodl"),

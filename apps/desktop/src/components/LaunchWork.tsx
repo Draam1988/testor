@@ -14,7 +14,7 @@ import {
   type WorkSettings,
 } from "@testor/shared";
 import { classesList, lessonView, roomCodesList, testOpen, testsDir, workStart } from "../api";
-import { givesResult, givesReview, hasVariants, questionIssues, variantQuestions } from "../model";
+import { awaitsRelease, givesResult, hasVariants, questionIssues, variantQuestions } from "../model";
 import { loadProbeSite, probeUrlOf, saveProbeSite } from "../probeSite";
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
@@ -276,11 +276,13 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                         <Radio checked={!useCurrent} onChange={() => setUseCurrent(false)}>
                           Завершить текущий урок и начать новый
                         </Radio>
-                        {lesson?.works.some(givesReview) && (
+                        {lesson?.works.some(givesResult) && (
                           <div className="hint indent warn-text">
                             {useCurrent
-                              ? "У тех, кто получит новую работу, закроется разбор прежней."
-                              : "Разбор прежней работы на телефонах закроется."}
+                              ? "У тех, кто получит новую работу, закроются результаты прежней."
+                              : "Результаты прежней работы на телефонах закроются."}
+                            {running.length === 0 && lesson.works.some(awaitsRelease) &&
+                              ` Вы их ещё не открыли (${lesson.works.filter(awaitsRelease).map((w) => `«${w.title}»`).join(", ")}): после запуска новой работы это будет уже нельзя.`}
                           </div>
                         )}
                       </>
@@ -501,13 +503,13 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                     ))}
                     {settings.results !== "never" && (
                       <>
-                        <div className="hint indent">Работа закончится, когда выйдет время или вы её завершите. До этого балла не видит никто, даже сдавшие: по нему можно подобрать верные ответы. Новая работа или конец урока результаты закроют.</div>
+                        <div className="hint indent">Работа закончится, когда выйдет время или вы её завершите. До этого балла не видит никто, даже сдавшие: по нему можно подобрать верные ответы. Если идёт другая работа с теми же вопросами, ждать придётся и её. Новая работа или конец урока результаты закроют.</div>
                         <Check checked={settings.showCorrect} onChange={(v) => setSettings({ ...settings, showCorrect: v })}>
                           Разбор по вопросам — со своими ответами и правильными
                         </Check>
                         {settings.showCorrect && (
                           <div className="hint indent">
-                            Откроется вместе с баллом. Если идёт другая работа с теми же вопросами — когда закончится и она.
+                            Откроется вместе с баллом.
                           </div>
                         )}
                         {settings.showCorrect && (

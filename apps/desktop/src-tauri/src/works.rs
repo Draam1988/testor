@@ -87,8 +87,6 @@ pub struct WorkSettings {
     pub results: ResultsPolicy,
     /// Показывать ли ученику правильные ответы в разборе.
     pub show_correct: bool,
-    /// Разбор с верными ответами — только когда работа закончилась. У работ прежних версий — сразу.
-    pub review_after_end: bool,
     pub grade_scale: GradeScale,
     /// Запрет перевыбора: ученик нажимает «Ответить», и ответ больше не меняется.
     pub lock_answers: bool,
@@ -107,12 +105,6 @@ impl WorkSettings {
     pub fn probe(&self) -> Option<&str> {
         self.probe_url.as_deref().filter(|u| u.starts_with("https://"))
     }
-
-    /// Параметры новой работы. Разбор — только после её конца, что бы ни прислало окно: иначе один ученик
-    /// сдаст наугад и раздаст верные ответы остальным. `false` остаётся лишь у работ прежних версий.
-    pub fn for_launch(self) -> Self {
-        Self { review_after_end: true, ..self }
-    }
 }
 
 impl Default for WorkSettings {
@@ -123,7 +115,6 @@ impl Default for WorkSettings {
             shuffle_options: false,
             results: ResultsPolicy::default(),
             show_correct: false,
-            review_after_end: false,
             grade_scale: GradeScale::default(),
             lock_answers: false,
             watermark: false,
@@ -2519,13 +2510,6 @@ pub(crate) mod tests {
         // Разные картинки с одинаковой подписью — разные элементы.
         o.data = serde_json::json!({ "items": [{ "id": "1", "text": "", "imageId": "i1" }, { "id": "2", "text": "", "imageId": "i2" }] });
         assert_eq!(grade_question(&o, &pick(&["2", "1"])), 0.0);
-    }
-
-    #[test]
-    fn new_work_never_shows_the_key_before_its_end() {
-        let sent: WorkSettings = serde_json::from_value(serde_json::json!({ "showCorrect": true, "reviewAfterEnd": false })).unwrap();
-        let s = sent.for_launch();
-        assert!(s.show_correct && s.review_after_end);
     }
 
     #[test]

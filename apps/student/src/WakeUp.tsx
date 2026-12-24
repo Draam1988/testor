@@ -2,21 +2,30 @@ import { useEffect, useState } from "preact/hooks";
 
 /** Показ «ВНИМАНИЕ» после звонка учителя: красный треугольник и вибрация; оверлей висит 2,5 секунды и исчезает сам. Страница скрыта — ждёт возвращения. */
 export function WakeUp({ onShown }: { onShown: () => void }) {
-  const [visible, setVisible] = useState(true);
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
     let timer = 0;
+    let shown = false;
     const show = () => {
-      if (timer || document.visibilityState !== "visible") return;
+      if (shown || document.visibilityState !== "visible") return;
+      shown = true;
+      setVisible(true);
       navigator.vibrate?.([200, 100, 200]);
       timer = window.setTimeout(() => setVisible(false), 2500);
       onShown();
     };
+    // Вернулся — сначала дать дойти свежему состоянию: напоминание могло стать ненужным или показаться в другой вкладке.
+    const returned = () => {
+      if (shown) return;
+      clearTimeout(timer);
+      timer = window.setTimeout(show, 500);
+    };
     show();
-    document.addEventListener("visibilitychange", show);
+    document.addEventListener("visibilitychange", returned);
     return () => {
       clearTimeout(timer);
-      document.removeEventListener("visibilitychange", show);
+      document.removeEventListener("visibilitychange", returned);
     };
   }, []);
 
