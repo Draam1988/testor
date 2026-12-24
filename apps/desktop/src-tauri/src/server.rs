@@ -497,6 +497,9 @@ async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(re
 /// Результат ученика: балл, оценка, разбор по вопросам (если политика работы позволяет).
 async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<crate::reports::AttemptReport> {
     use crate::works::ResultsPolicy;
+    // Журнал держим до конца: иначе между проверкой подписи и разбором учитель мог бы раздать
+    // тот же тест новому уроку, и ключ ушёл бы к идущей работе.
+    let _conn = ctx.journal.conn();
     let participant = token(&headers)
         .map(|t| ctx.journal.participant_by_token(t))
         .transpose()?
