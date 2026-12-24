@@ -163,6 +163,9 @@ INSERT INTO late_answers_new (attempt_id, question_id, option_ids, received_at, 
     SELECT attempt_id, question_id, option_ids, received_at, after_report, accepted, old_phone FROM late_answers;
 DROP TABLE late_answers;
 ALTER TABLE late_answers_new RENAME TO late_answers;
+", "
+-- Время события, каким его назвал телефон, если ему нельзя верить: в `at` тогда время получения.
+ALTER TABLE activity_events ADD COLUMN reported_at INTEGER;
 "];
 
 pub struct Journal {

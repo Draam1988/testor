@@ -59,3 +59,26 @@ export class VisibilityQueue {
     this.persist();
   }
 }
+
+/**
+ * Отправляет очередь пакетами; `send` возвращает код ответа сервера.
+ * Пакет, отклонённый целиком, разбирается по одному: негодное событие отбрасывается, остальные доходят.
+ */
+export async function drainQueue(queue: VisibilityQueue, send: (events: VisibilityEvent[]) => Promise<number>) {
+  let size = 100;
+  while (true) {
+    const events = queue.batch().slice(0, size);
+    if (!events.length) return;
+    const status = await send(events);
+    const refused = status === 400 || status === 409 || status === 422;
+    if (refused && events.length > 1) {
+      size = 1;
+      continue;
+    }
+    // 401, 403, 404: работы или подписи больше нет, принять события некому.
+    const done = (status >= 200 && status < 300) || refused || status === 401 || status === 403 || status === 404;
+    if (!done) return;
+    queue.acknowledge(events.map((e) => e.id));
+    if (refused) size = 100;
+  }
+}

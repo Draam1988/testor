@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "preact/hooks";
 import { TOKEN_HEADER } from "@testor/shared";
-import { storedVisibilityQueues, VisibilityQueue } from "./visibilityQueue";
+import { drainQueue, storedVisibilityQueues, VisibilityQueue } from "./visibilityQueue";
 
 /** Visibility events are pushed immediately; failures remain queued for the next connection. */
 export function useActivity(token: string | null, workId: string | null, active: boolean, clockOffset: number) {
@@ -23,9 +23,7 @@ export function useActivity(token: string | null, workId: string | null, active:
       sending = true;
       try {
         for (const { token: owner, workId: id, queue: pending } of queues) {
-          while (true) {
-            const events = pending.batch();
-            if (!events.length) break;
+          await drainQueue(pending, async (events) => {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 10_000);
             try {
@@ -34,14 +32,9 @@ export function useActivity(token: string | null, workId: string | null, active:
                 headers: { "content-type": "application/json", [TOKEN_HEADER]: owner },
                 body: JSON.stringify({ workId: id, events }),
               });
-              if (!response.ok) {
-                // Deleted work / revoked identity cannot receive more events.
-                if ([401, 403, 404].includes(response.status)) pending.acknowledge(events.map((e) => e.id));
-                break;
-              }
-              pending.acknowledge(events.map((e) => e.id));
+              return response.status;
             } finally { clearTimeout(timeout); }
-          }
+          });
         }
       } catch { /* durable queue is retried on return / reconnection */ }
       finally { sending = false; }

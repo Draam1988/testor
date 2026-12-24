@@ -20,7 +20,7 @@ SQLite в папке данных программы (`app_data_dir`). WAL, `for
 | `answers` | ответы | `option_ids` — исторически так названный JSON ответа **любого** вида; `manual_score`, `comment`, `reviewed_at` |
 | `late_answers` | ответы после конца работы | `accepted`: NULL — учитель не решил, 1 — засчитано, 0 — нет; `after_report` — разбор уже был открыт; `old_phone` — прислал телефон, с которого ученика сбросили |
 | `matching_aliases` | подменные id | каскадно удаляется с попыткой |
-| `activity_events` | скрытия страницы | `at`, `hidden`; ключ `(attempt_id, event_id)`; каскадно |
+| `activity_events` | скрытия страницы | `at`, `hidden`; `reported_at` — время, названное телефоном, если ему нельзя верить; ключ `(attempt_id, event_id)`; каскадно |
 | `room_codes` | коды кабинетов | `code` уникален |
 
 ## Миграции
