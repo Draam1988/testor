@@ -67,4 +67,4 @@ cd apps/desktop/src-tauri && cargo test --release --locked load_tests -- --ignor
 ## CI
 
 - `.github/workflows/checks.yml` — на каждый пуш и PR: весь `CHECK_FULL` на macOS и Windows. `E2E` в CI нет.
-- `.github/workflows/windows.yml` — ручной запуск: установщики для Windows (NSIS) и macOS (для Apple и Intel), каждый ставится и запускается на чистой машине. Предупреждения системы о неподписанной программе и компьютер без WebView2 там не проверяются.
+- `.github/workflows/windows.yml` — ручной запуск: установщики для Windows (NSIS) и macOS (для Apple и Intel), каждый ставится и запускается на чистой машине. Не проверяются: предупреждения системы о неподписанной программе, компьютер без WebView2, брандмауэр (ответ берётся с самого компьютера) и содержимое окна.
