@@ -525,8 +525,11 @@ export interface Episode {
   internet: boolean;
   /** Часы телефона расходятся со счётчиком страницы. */
   clockWrong: boolean;
-  /** Номер вопроса, как его видел ученик. */
-  question: number | null;
+  /** Уходы внутри эпизода: без связи их могло быть несколько. */
+  leaves: number;
+  longestMs: number;
+  /** Номера вопросов в начале уходов, как их видел ученик. */
+  questions: number[];
 }
 
 /** Уходы и обрывы связи для учителя. */
@@ -552,9 +555,9 @@ export interface Watch {
   internet: { startedAt: number; ms: number; question: number | null }[];
   /** В разборе — все; в пульте и журнале — последние. */
   episodes: Episode[];
-  /** Возможно, окно поверх страницы: слабый признак, никуда не засчитан. */
   /** Учитель сбрасывал подпись, пока работа шла; back — вход продолжившего. */
   resets: { at: number; back: number | null }[];
+  /** Возможно, окно поверх страницы: слабый признак, никуда не засчитан. */
   blurs: { startedAt: number; ms: number; question: number | null }[];
 }
 

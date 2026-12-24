@@ -7,7 +7,7 @@ use crate::journal::Journal;
 use crate::resets::ResetBreak;
 use crate::signals::Signal;
 use crate::works::{Attempt, AttemptStatus, Work};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
 /// Признак в стольких мс от ухода относится к нему.
@@ -33,8 +33,11 @@ pub struct Episode {
     pub internet: bool,
     /// Время, названное телефоном, расходится со счётчиком: часы сбиты или телефон спал.
     pub clock_wrong: bool,
-    /// Номер вопроса на экране, как его видел ученик.
-    pub question: Option<u32>,
+    /// Уходы внутри эпизода: пока не было связи, их могло быть несколько.
+    pub leaves: u32,
+    pub longest_ms: u64,
+    /// Номера вопросов на экране в начале уходов, как их видел ученик.
+    pub questions: Vec<u32>,
 }
 
 impl Episode {
@@ -54,7 +57,13 @@ impl Episode {
         self.ended_at = self.ended_at.zip(next.ended_at).map(|(a, b)| a.max(b));
         self.internet |= next.internet;
         self.clock_wrong |= next.clock_wrong;
-        self.question = self.question.or(next.question);
+        self.leaves += next.leaves;
+        self.longest_ms = self.longest_ms.max(next.longest_ms);
+        for q in next.questions {
+            if !self.questions.contains(&q) {
+                self.questions.push(q);
+            }
+        }
     }
 }
 
@@ -107,8 +116,13 @@ impl Journal {
     pub fn watch(&self, attempt: &Attempt, work: &Work, now: u64) -> AppResult<Watch> {
         // Соединение не отпускаем: события и обрывы — из одного состояния журнала.
         let _held = self.conn();
+        // За сброшенным телефоном программа больше не следит.
+        let removed: Option<i64> =
+            self.conn().query_row("SELECT removed_at FROM participants WHERE id = ?1 AND removed = 1", [&attempt.participant_id], |r| r.get(0)).optional()?.flatten();
+        let work_end = attempt_end(attempt, work, now);
+        let now = removed.map_or(now, |t| now.min(t as u64).max(attempt.started_at));
         let end = attempt_end(attempt, work, now);
-        let running = attempt.status == AttemptStatus::InProgress && work.ended_at.is_none();
+        let running = removed.is_none() && attempt.status == AttemptStatus::InProgress && work.ended_at.is_none();
         let found = self.leaves(attempt, work, now)?;
         let still_hidden = found.last().filter(|l| l.to.is_none()).map(|l| l.from);
         // Короткий уход обрыва не объясняет и сам эпизодом не считается.
@@ -124,10 +138,14 @@ impl Journal {
                 offline_ms: None,
                 internet: false,
                 clock_wrong: l.clock_wrong,
-                question: l
+                leaves: 1,
+                longest_ms: l.ms,
+                questions: l
                     .question_id
                     .and_then(|id| attempt.question_order.iter().position(|q| *q == id))
-                    .map(|i| i as u32 + 1),
+                    .map(|i| i as u32 + 1)
+                    .into_iter()
+                    .collect(),
             })
             .collect();
         let gaps: Vec<(u64, u64, bool, bool)> = self
@@ -135,6 +153,15 @@ impl Journal {
             .prepare("SELECT started_at, ended_at, open, common FROM connection_gaps WHERE attempt_id = ?1 ORDER BY started_at, id")?
             .query_map(params![attempt.id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
+        // Страница скрыта, и телефон замолчал до самого конца: точно известно только время до обрыва.
+        if let Some(e) = episodes.last_mut().filter(|e| still_hidden == Some(e.started_at)) {
+            let silent = gaps.iter().filter(|(_, to, open, _)| *open || to + NEAR_MS >= end).map(|(from, ..)| *from).min();
+            if let Some(from) = silent.filter(|from| *from < end) {
+                e.hidden_max_ms = e.hidden_ms;
+                e.hidden_ms = Some(from.saturating_sub(e.started_at));
+                e.longest_ms = from.saturating_sub(e.started_at);
+            }
+        }
         let mut watch = Watch { hidden_since: still_hidden.filter(|_| running), short, ..Default::default() };
         for e in &episodes {
             watch.leaves += 1;
@@ -179,7 +206,9 @@ impl Journal {
                 offline_ms: Some(to - from),
                 internet: false,
                 clock_wrong: false,
-                question: None,
+                leaves: 0,
+                longest_ms: 0,
+                questions: vec![],
             });
         }
         // Фокус пропал рядом с уходом — это часть ухода. Показывается только то, что им не объясняется.
@@ -207,8 +236,8 @@ impl Journal {
         }
         let events: u32 =
             self.conn().query_row("SELECT COUNT(*) FROM activity_events WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
-        watch.full = events >= MAX_EVENTS;
-        watch.resets = self.reset_breaks(attempt, end)?;
+        watch.full = events >= MAX_EVENTS - 1;
+        watch.resets = self.reset_breaks(attempt, work_end)?;
         Ok(watch)
     }
 }
@@ -276,7 +305,7 @@ mod tests {
         assert_eq!((w.leaves, w.hidden_ms, w.short, w.gaps, w.hidden_since), (2, 29_000, 1, 0, Some(150_000)));
         assert_eq!(
             w.episodes[0],
-            Episode { started_at: 110_000, ended_at: Some(124_000), hidden_ms: Some(14_000), hidden_max_ms: None, offline_ms: None, internet: false, clock_wrong: false, question: Some(2) }
+            Episode { started_at: 110_000, ended_at: Some(124_000), hidden_ms: Some(14_000), hidden_max_ms: None, offline_ms: None, internet: false, clock_wrong: false, leaves: 1, longest_ms: 14_000, questions: vec![2] }
         );
         assert_eq!(w.episodes[1].ended_at, None);
         // Сдал: эпизод кончился вместе с работой.
@@ -319,6 +348,43 @@ mod tests {
         let w = p.watch(60);
         assert_eq!((w.leaves, w.gaps, w.offline_ms, w.episodes.len()), (2, 1, 20_000, 1));
         assert_eq!((w.episodes[0].hidden_ms, w.episodes[0].offline_ms, w.episodes[0].ended_at), (Some(20_000), Some(40_000), Some(145_000)));
+        assert_eq!((w.episodes[0].leaves, w.episodes[0].longest_ms, &w.episodes[0].questions), (2, 10_000, &vec![2]));
+    }
+
+    #[test]
+    fn silence_after_a_leave_is_a_range() {
+        // Скрыта на 10-й секунде, с 12-й телефон молчит.
+        let p = Phone::new();
+        p.send(10, &[(0.0, 0, false), (10.0, 0, true)]);
+        p.gap(12, 20, true, false);
+        let w = p.watch(610);
+        assert_eq!((w.leaves, w.hidden_ms, w.longest_ms, w.approximate, w.gaps), (1, 2000, 2000, true, 0));
+        assert_eq!((w.episodes[0].hidden_ms, w.episodes[0].hidden_max_ms, w.episodes[0].ended_at), (Some(2000), Some(600_000), None));
+        // Телефон снова на связи, а страница всё ещё скрыта: молчание кончилось, время известно.
+        p.j.conn().execute("UPDATE connection_gaps SET ended_at = 400000, open = 0", []).unwrap();
+        let w = p.watch(610);
+        assert_eq!((w.hidden_ms, w.approximate), (600_000, false));
+        // Подпись сбросили: дальше время не растёт.
+        p.j.conn().execute("UPDATE participants SET removed = 1, removed_at = 500000", []).unwrap();
+        let w = p.watch(900);
+        assert_eq!((w.hidden_ms, w.hidden_since, w.episodes[0].ended_at), (390_000, None, Some(500_000)));
+    }
+
+    #[test]
+    fn return_is_accepted_after_the_limit() {
+        let p = Phone::new();
+        p.j.conn()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9998)
+                 INSERT INTO activity_events (attempt_id, event_id, at, hidden) SELECT ?1, 'e' || i, 100000 + i, (i + 1) % 2 FROM n",
+                [&p.attempt.id],
+            )
+            .unwrap();
+        assert!(p.watch(20).hidden_since.is_some());
+        p.send(40, &[(30.0, 0, false), (35.0, 0, true), (36.0, 0, false)]);
+        let w = p.watch(60);
+        assert_eq!((w.full, w.hidden_since), (true, None));
+        assert_eq!(p.j.conn().query_row("SELECT COUNT(*) FROM activity_events", [], |r| r.get::<_, u32>(0)).unwrap(), 10_000);
     }
 
     #[test]

@@ -17,16 +17,21 @@ export function duration(ms: number): string {
 export type Tone = "bad" | "warn" | "plain" | "muted";
 export interface Line { at: number; text: string; tone: Tone }
 
+const longest = (ms: number, approximate: boolean) => `самый долгий ${approximate ? "не меньше " : ""}${duration(ms)}`;
+
 function episodeText(e: Episode): string {
   const parts: string[] = [];
   if (e.hiddenMs === null) {
     parts.push("Не было связи", duration(e.offlineMs ?? 0));
   } else {
-    parts.push("Уход со страницы", e.hiddenMaxMs === null ? duration(e.hiddenMs) : `от ${duration(e.hiddenMs)} до ${duration(e.hiddenMaxMs)}`);
-    if (e.question !== null) parts.push(`вопрос ${e.question}`);
+    const total = e.hiddenMaxMs === null ? duration(e.hiddenMs) : `от ${duration(e.hiddenMs)} до ${duration(e.hiddenMaxMs)}`;
+    if (e.leaves > 1) parts.push(`${count(e.leaves, LEAVES)} со страницы`, `всего ${total}`, longest(e.longestMs, e.hiddenMaxMs !== null));
+    else parts.push("Уход со страницы", total);
+    if (e.questions.length) parts.push(`${e.questions.length > 1 ? "вопросы" : "вопрос"} ${e.questions.join(", ")}`);
     if (e.offlineMs !== null) parts.push(`не было связи ${duration(e.offlineMs)}`);
   }
-  if (e.endedAt === null) parts.push("ещё длится");
+  // Телефон замолчал со скрытой страницей: вернулся ли ученик, неизвестно.
+  if (e.endedAt === null) parts.push(e.hiddenMs !== null && e.hiddenMaxMs !== null ? "возврат неизвестен" : "ещё длится");
   if (e.internet) parts.push("на телефоне есть интернет");
   if (e.clockWrong) parts.push("время телефона недостоверно");
   return parts.join(" · ");
@@ -50,11 +55,13 @@ export function feed(w: Watch): Line[] {
   ].sort((a, b) => a.at - b.at);
 }
 
-/** Строка под именем: что сейчас и сколько всего. `now` — часы программы. */
-export function summary(w: Watch, offline: boolean, now: number): Line[] {
+/** Строка под именем: что сейчас и сколько всего. `now` — часы программы; null — «сейчас» не показывать. */
+export function summary(w: Watch, offline: boolean, now: number | null): Line[] {
   const lines: Line[] = [];
-  const add = (text: string, tone: Tone) => lines.push({ at: now, text, tone });
-  if (offline || w.offlineSince !== null) {
+  const add = (text: string, tone: Tone) => lines.push({ at: now ?? 0, text, tone });
+  if (now === null) {
+    // Журнал сам не обновляется: «сейчас» в нём устарело бы.
+  } else if (offline || w.offlineSince !== null) {
     const since = w.offlineSince === null ? "" : ` ${duration(now - w.offlineSince)}`;
     // Телефон молчит: скрыта ли страница сейчас, неизвестно.
     add(`Не на связи${since}${w.hiddenSince !== null ? " · перед этим страница была скрыта" : ""}`, "warn");
@@ -65,10 +72,11 @@ export function summary(w: Watch, offline: boolean, now: number): Line[] {
   const totals: string[] = [];
   if (w.leaves > 0) {
     totals.push(`${count(w.leaves, LEAVES)} · ${w.approximate ? "не меньше " : ""}${duration(w.hiddenMs)}`);
-    if (w.leaves > 1) totals.push(`самый долгий ${duration(w.longestMs)}`);
+    if (w.leaves > 1) totals.push(longest(w.longestMs, w.approximate));
   }
   if (w.gaps > 0) totals.push(`${count(w.gaps, GAPS)} · ${duration(w.offlineMs)}`);
   if (totals.length) add(totals.join(" · "), "muted");
+  if (w.full) add("Новые уходы не записываются", "warn");
   return lines;
 }
 

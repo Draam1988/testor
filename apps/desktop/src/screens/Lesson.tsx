@@ -403,7 +403,6 @@ function ActiveLesson({
                 <span className="roster-name">
                   {e.name}
                   {works.length > 1 && work && <span className="roster-work"> · {work.title}</span>}
-                  <ActivityIndicator watch={e.progress?.watch} offline={e.presence === "offline" && !isDone(e)} />
                 </span>
                 <span className="roster-status">
                   {work && e.progress ? <Progress work={work} entry={e} /> : `${PRESENCE_LABEL[e.presence]}${e.ready && e.presence === "online" ? " · всё готово" : ""}`}
@@ -442,6 +441,9 @@ function ActiveLesson({
                       <Icon name="x" size={14} />
                     </button>
                   )}
+                </span>
+                <span className="roster-activity">
+                  <ActivityIndicator watch={e.progress?.watch} offline={e.presence === "offline" && !isDone(e)} />
                 </span>
               </div>
             );
@@ -548,7 +550,14 @@ function ActiveLesson({
         </div>
       )}
 
-      {detailOf && <AttemptDetail workId={detailOf.workId} participantId={detailOf.participantId} onClose={() => setDetailOf(null)} />}
+      {detailOf && (
+        <AttemptDetail
+          workId={detailOf.workId}
+          participantId={detailOf.participantId}
+          offline={entries.some((e) => e.participantId === detailOf.participantId && e.presence === "offline")}
+          onClose={() => setDetailOf(null)}
+        />
+      )}
       {launchOpen && (
         <LaunchWork
           onClose={() => setLaunchOpen(false)}

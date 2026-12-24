@@ -20,7 +20,7 @@ const clean = (n: string) => n.trim().replace(/\s+/g, " ");
 /** Имитация уходов и косвенных признаков: по строке каждого вида. */
 const mockWatch = (offline: boolean) => {
   const t = Date.now() - 600_000;
-  const base = { hiddenMaxMs: null, offlineMs: null, internet: false, clockWrong: false, question: 2 };
+  const base = { hiddenMaxMs: null, offlineMs: null, internet: false, clockWrong: false, leaves: 1, longestMs: 14_000, questions: [2] };
   return {
     leaves: 3, hiddenMs: 50_000, longestMs: 22_000, approximate: true, short: 1, gaps: 1, offlineMs: 40_000, networkMs: 60_000, full: false,
     hiddenSince: null, offlineSince: offline ? Date.now() - 45_000 : null,
@@ -29,9 +29,9 @@ const mockWatch = (offline: boolean) => {
     blurs: [{ startedAt: t + 90_000, ms: 6000, question: 2 }],
     episodes: [
       { ...base, startedAt: t, endedAt: t + 14_000, hiddenMs: 14_000 },
-      { ...base, startedAt: t + 150_000, endedAt: t + 164_000, hiddenMs: 14_000, internet: !offline, question: 3 },
-      { ...base, startedAt: t + 260_000, endedAt: t + 300_000, hiddenMs: null, offlineMs: 40_000, question: null },
-      { ...base, startedAt: t + 320_000, endedAt: t + 342_000, hiddenMs: 22_000, hiddenMaxMs: 317_000, offlineMs: 295_000, clockWrong: true },
+      { ...base, startedAt: t + 150_000, endedAt: t + 164_000, hiddenMs: 14_000, internet: !offline, questions: [3] },
+      { ...base, startedAt: t + 260_000, endedAt: t + 300_000, hiddenMs: null, offlineMs: 40_000, leaves: 0, questions: [] },
+      { ...base, startedAt: t + 320_000, endedAt: t + 342_000, hiddenMs: 22_000, leaves: 2, longestMs: 12_000, questions: [2, 3], hiddenMaxMs: 317_000, offlineMs: 295_000, clockWrong: true },
     ],
   };
 };

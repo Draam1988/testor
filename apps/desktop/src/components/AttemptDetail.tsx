@@ -1,5 +1,5 @@
 import { ActivityFeed } from "./ActivityIndicator";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { formatScore, reviewLines, type AttemptReport, type QuestionReport } from "@testor/shared";
 import { attemptDetail, lateAnswerDecide, reviewAnswer } from "../api";
@@ -18,23 +18,29 @@ const STATUS: Record<AttemptReport["status"], string> = {
 export function AttemptDetail({
   workId,
   participantId,
+  offline,
   onClose,
 }: {
   workId: string;
   participantId: string;
+  /** Телефон не на связи — по пульту. */
+  offline?: boolean;
   onClose: () => void;
 }) {
   const [report, setReport] = useState<AttemptReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const assetUrl = useAssetUrl();
 
   // Ответы могут прийти не по порядку: показывается только последний запрошенный.
   const asked = useRef(0);
+  const answered = useRef(0);
   const load = () => {
     const mine = ++asked.current;
     return attemptDetail(workId, participantId)
-      .then((r) => { if (mine === asked.current) setReport(r); })
-      .catch((e) => { if (mine === asked.current) setError(String(e)); });
+      .then((r) => { if (mine === asked.current) { setReport(r); setLoadError(null); } })
+      .catch((e) => { if (mine === asked.current) setLoadError(String(e)); })
+      .finally(() => { if (mine === asked.current) answered.current = mine; });
   };
 
   // Пока ученик работает, разбор обновляется сам: раз в 2 с, если что-то менялось, и раз в 5 с — ради длительностей.
@@ -46,6 +52,8 @@ export function AttemptDetail({
     const unlisten = listen("lesson-changed", () => { changed = true; });
     const timer = setInterval(() => {
       ticks += 1;
+      // Прежний запрос ещё идёт: новый отбросил бы его ответ.
+      if (answered.current !== asked.current) return;
       if (!(changed && ticks % 2 === 0) && !(running && ticks % 5 === 0)) return;
       changed = false;
       void load();
@@ -57,6 +65,16 @@ export function AttemptDetail({
     };
   }, [workId, participantId, running]);
 
+  // Лента выросла — вопросы и кнопки под рукой учителя остаются на месте.
+  const panel = useRef<HTMLElement>(null);
+  const activity = useRef<HTMLDivElement>(null);
+  const height = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const now = activity.current?.offsetHeight ?? null;
+    if (panel.current && panel.current.scrollTop > 0 && now !== null && height.current !== null) panel.current.scrollTop += now - height.current;
+    height.current = now;
+  }, [report]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -66,8 +84,13 @@ export function AttemptDetail({
   return (
     <>
       <div className="side-backdrop" onClick={onClose} />
-      <aside className="side-panel" role="dialog" aria-label="Работа ученика">
-        {error && <div className="alert">{error}</div>}
+      <aside ref={panel} className="side-panel" role="dialog" aria-label="Работа ученика">
+        {loadError && <div className="alert">{loadError}</div>}
+        {error && (
+          <div className="alert">
+            {error} <button className="link" onClick={() => setError(null)}>Закрыть</button>
+          </div>
+        )}
         {report && (
           <>
             <div className="panel-head">
@@ -87,8 +110,8 @@ export function AttemptDetail({
                 {formatScore(report.score)} / {count(report.maxScore, POINTS)} · {Math.round(report.percent)}%
               </span>
             </div>
-            <div className="panel-activity">
-              <ActivityFeed watch={report.watch} />
+            <div ref={activity} className="panel-activity">
+              <ActivityFeed watch={report.watch} offline={offline && report.status === "in_progress"} />
               {report.warnings > 0 && (
                 <span className="activity-indicator warn-text" title="Сколько раз учитель напоминал ученику («Проснись!») за этот урок">
                   Напоминаний учителя: {report.warnings}

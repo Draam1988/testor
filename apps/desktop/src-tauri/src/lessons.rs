@@ -476,7 +476,7 @@ impl Journal {
     }
 
     /// «Это не я»: ученик отказывается от имени сам. С начатой работой — только через учителя,
-    /// иначе уходы и ответы можно бросить и начать под другим именем.
+    /// иначе имя вместе с уходами и ответами пропадало бы с пульта. Войти ещё раз с чистого браузера это не мешает.
     pub fn leave_lesson(&self, id: &str) -> AppResult<()> {
         self.atomic(|| {
             let started: bool =
@@ -489,9 +489,9 @@ impl Journal {
     }
 
     /// Телефон показал «Проснись!». Больше, чем отправлено, показать нельзя.
-    pub fn warning_shown(&self, id: &str) -> AppResult<()> {
-        self.conn().execute("UPDATE participants SET warnings_shown = MIN(warnings, warnings_shown + 1) WHERE id = ?1", [id])?;
-        Ok(())
+    /// false — ничего не изменилось.
+    pub fn warning_shown(&self, id: &str) -> AppResult<bool> {
+        Ok(self.conn().execute("UPDATE participants SET warnings_shown = warnings_shown + 1 WHERE id = ?1 AND warnings_shown < warnings", [id])? > 0)
     }
 
     /// «Проснись!»: счётчик предупреждений ученика за урок растёт на единицу.

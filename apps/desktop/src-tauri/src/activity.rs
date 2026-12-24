@@ -114,7 +114,8 @@ impl Journal {
                     if at != event.at.min(i64::MAX as u64) || hidden != event.hidden { return Err(AppError::new("Событие уже сохранено с другими данными")); }
                     continue;
                 }
-                if count + added >= limit { continue; }
+                // Последнее место — для возврата: иначе последний уход длился бы до конца работы.
+                if count + added >= limit - u32::from(event.hidden) { continue; }
                 let named = i64::try_from(event.at).unwrap_or(i64::MAX);
                 let (load, mono) = match (short(&sent.load), sent.mono.and_then(|m| i64::try_from(m).ok())) {
                     (Some(load), Some(mono)) => (Some(load), Some(mono)),

@@ -218,6 +218,9 @@ CREATE TABLE phone_signals (
 ", "
 -- «Проснись!»: сколько напоминаний телефон показал (warnings — сколько отправлено).
 ALTER TABLE participants ADD COLUMN warnings_shown INTEGER NOT NULL DEFAULT 0;
+", "
+-- Цепочка сбросов ищется на каждое обновление пульта.
+CREATE INDEX participants_continued ON participants(continued_by);
 "];
 
 pub struct Journal {

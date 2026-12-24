@@ -223,14 +223,16 @@ async fn ready(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()
 /// «Проснись!» показано на экране, а не просто отправлено.
 async fn wake_shown(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
     let participant = signed(&ctx, &headers)?;
-    ctx.journal.warning_shown(&participant.id)?;
-    ctx.room.notify_teacher();
+    if ctx.journal.warning_shown(&participant.id)? {
+        ctx.room.notify_teacher();
+    }
     Ok(Json(()))
 }
 
 /// «Это не я»: ученик сам отказывается от выбранного имени.
 async fn leave(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
-    if let Some(p) = token(&headers).and_then(|t| ctx.journal.participant_by_token(t).ok().flatten()) {
+    // Сбой журнала — не «отписан»: телефон, забыв подпись, оставил бы имя занятым.
+    if let Some(p) = token(&headers).map(|t| ctx.journal.participant_by_token(t)).transpose()?.flatten() {
         ctx.journal.leave_lesson(&p.id)?;
         ctx.room.broadcast(RoomEvent::Refresh);
     }
