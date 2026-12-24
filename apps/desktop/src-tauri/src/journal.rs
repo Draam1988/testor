@@ -225,6 +225,26 @@ CREATE INDEX participants_continued ON participants(continued_by);
 -- NULL — показ тогда не считали: ноль выглядел бы как «телефон ничего не показал».
 ALTER TABLE participants DROP COLUMN warnings_shown;
 ALTER TABLE participants ADD COLUMN warnings_shown INTEGER;
+", "
+-- Картинки работ: одинаковая хранится один раз, сколько бы раз тест ни запускали.
+-- У работ, запущенных раньше, картинки остаются внутри test_snapshot.
+CREATE TABLE images (
+    hash BLOB PRIMARY KEY,
+    mime TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE TABLE work_images (
+    work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    image_id TEXT NOT NULL,
+    hash BLOB NOT NULL REFERENCES images(hash),
+    PRIMARY KEY (work_id, image_id)
+);
+CREATE INDEX work_images_hash ON work_images(hash);
+CREATE TRIGGER images_unused AFTER DELETE ON work_images
+WHEN NOT EXISTS (SELECT 1 FROM work_images WHERE hash = OLD.hash)
+BEGIN
+    DELETE FROM images WHERE hash = OLD.hash;
+END;
 "];
 
 pub struct Journal {
@@ -1009,5 +1029,80 @@ mod tests {
         // Какая из двух попыток настоящая, программа не знает: обе остаются, как их видел учитель.
         let kept: i64 = conn.query_row("SELECT COUNT(*) FROM attempts WHERE discarded = 0", [], |r| r.get(0)).unwrap();
         assert_eq!(kept, 2);
+    }
+
+    #[test]
+    fn images_are_stored_once_and_old_works_keep_theirs() {
+        use crate::test_file::Asset;
+        use crate::works::{tests::sample_doc, WorkSettings};
+        let png = |data: &str| Asset { mime: "image/png".into(), data: data.into() };
+        let mut doc = sample_doc();
+        doc.assets.insert("a".into(), png(&"AAAA".repeat(250_000)));
+        doc.assets.insert("b".into(), png("BBBB"));
+        doc.questions[0].image_id = Some("a".into());
+        doc.questions[1].image_id = Some("b".into());
+
+        // Журнал прежней версии: картинки внутри копии теста.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..26] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 26).unwrap();
+            conn.execute("INSERT INTO lessons (id, mode, join_code, started_at, ended_at) VALUES ('l', 'open', 'AAAAA', 1, 3)", []).unwrap();
+            conn.execute(
+                "INSERT INTO works (id, lesson_id, title, test_snapshot, settings, question_count, max_score, started_at, ended_at, join_code)
+                 VALUES ('old', 'l', 'Т', ?1, '{}', 2, 2, 1, 2, 'BBBBB')",
+                [serde_json::to_string(&doc).unwrap()],
+            )
+            .unwrap();
+        }
+        let j = Journal::open(&path).unwrap();
+        let count = |sql: &str| j.conn().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(j.work_image("old", "a").unwrap(), Some(doc.assets["a"].clone()));
+        assert_eq!(j.work_doc("old").unwrap().questions, doc.questions);
+
+        let size = || count("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size");
+        let before = size();
+        let mut last = String::new();
+        for n in 0..200u64 {
+            let lesson = j.start_lesson(crate::lessons::LessonMode::Open, None, None, 10 + n).unwrap();
+            last = j.start_work(&lesson.id, &doc, None, &WorkSettings::default(), None, 10 + n).unwrap().id;
+            j.end_lesson(&lesson.id, 10 + n).unwrap();
+        }
+        assert_eq!(count("SELECT COUNT(*) FROM images"), 2);
+        assert!(size() - before < 3_000_000, "журнал вырос на {}", size() - before);
+        assert_eq!(j.work_image(&last, "a").unwrap(), Some(doc.assets["a"].clone()));
+        assert_eq!(j.work_image(&last, "b").unwrap(), Some(doc.assets["b"].clone()));
+        assert_eq!(j.work_image(&last, "нет").unwrap(), None);
+
+        // Картинка живёт, пока она нужна хоть одной работе.
+        let ids: Vec<String> =
+            j.conn().prepare("SELECT id FROM lessons WHERE id <> 'l'").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        for id in &ids[1..] {
+            j.delete_lesson(id).unwrap();
+        }
+        assert_eq!(count("SELECT COUNT(*) FROM images"), 2);
+        j.delete_lesson(&ids[0]).unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM images") + count("SELECT COUNT(*) FROM work_images"), 0);
+        assert!(j.work_image("old", "b").unwrap().is_some());
+    }
+
+    #[test]
+    fn same_picture_under_two_ids_stays_one_for_the_pupil() {
+        use crate::test_file::Asset;
+        use crate::works::{tests::sample_doc, WorkSettings};
+        let j = Journal::in_memory().unwrap();
+        let mut doc = sample_doc();
+        for id in ["a", "b"] {
+            doc.assets.insert(id.into(), Asset { mime: "image/png".into(), data: "AAAA".into() });
+        }
+        doc.questions[0].image_id = Some("b".into());
+        let lesson = j.start_lesson(crate::lessons::LessonMode::Open, None, None, 1).unwrap();
+        let w = j.start_work(&lesson.id, &doc, None, &WorkSettings::default(), None, 1).unwrap();
+        assert_eq!(j.work_doc(&w.id).unwrap().questions[0].image_id.as_deref(), Some("a"));
+        assert!(j.work_image(&w.id, "a").unwrap().is_some());
     }
 }

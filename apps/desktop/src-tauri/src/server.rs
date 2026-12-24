@@ -549,10 +549,7 @@ async fn work_asset(
     axum::extract::Path((work_id, asset_id)): axum::extract::Path<(String, String)>,
 ) -> Response {
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
-    let Ok(doc) = ctx.journal.work_doc(&work_id) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(asset) = doc.assets.get(&asset_id) else {
+    let Ok(Some(asset)) = ctx.journal.work_image(&work_id, &asset_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let Ok(bytes) = B64.decode(&asset.data) else {
@@ -560,7 +557,7 @@ async fn work_asset(
     };
     (
         [
-            (header::CONTENT_TYPE, asset.mime.clone()),
+            (header::CONTENT_TYPE, asset.mime),
             (header::CACHE_CONTROL, "public, max-age=31536000, immutable".to_string()),
         ],
         bytes,

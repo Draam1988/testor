@@ -8,9 +8,10 @@ use crate::answer_check::{exact_answer_matches, parse_number, passage_gap_ids, t
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
 use crate::lessons::{Lesson, Participant};
-use crate::test_file::{Question, TestDoc};
+use crate::test_file::{Asset, Question, TestDoc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -913,6 +914,11 @@ impl Journal {
                 return Err(AppError::new("Время на работу должно быть больше нуля"));
             }
 
+            // Картинки — отдельно, по одной на содержимое: иначе журнал рос бы на весь тест с каждым запуском.
+            let mut stored = doc.clone();
+            stored.unify_images();
+            let images = std::mem::take(&mut stored.assets);
+
             let id = new_id();
             let title = if doc.title.trim().is_empty() { "Без названия".to_string() } else { doc.title.trim().to_string() };
             let max_score = variants_max_score(doc);
@@ -927,7 +933,7 @@ impl Journal {
                     lesson_id,
                     title,
                     source_path,
-                    serde_json::to_string(doc)?,
+                    serde_json::to_string(&stored)?,
                     serde_json::to_string(settings)?,
                     variant_ids(doc).iter().map(|v| doc.variant_questions(v.as_deref()).len()).max().unwrap_or(0) as i64,
                     max_score,
@@ -938,6 +944,17 @@ impl Journal {
                     assignees.is_none_or(|list| list.is_empty()),
                 ],
             )?;
+            for (image_id, image) in &images {
+                let hash = Sha256::new().chain_update(&image.mime).chain_update([0]).chain_update(&image.data).finalize().to_vec();
+                self.conn().execute(
+                    "INSERT OR IGNORE INTO images (hash, mime, data) VALUES (?1, ?2, ?3)",
+                    params![hash, image.mime, image.data],
+                )?;
+                self.conn().execute(
+                    "INSERT INTO work_images (work_id, image_id, hash) VALUES (?1, ?2, ?3)",
+                    params![id, image_id, hash],
+                )?;
+            }
             self.work(&id)?.ok_or_else(|| AppError::new("Не удалось запустить работу"))
         })
     }
@@ -1103,8 +1120,25 @@ impl Journal {
         Ok(works.into_iter().skip(start).collect())
     }
 
-    /// Копия теста, с которой запущена работа (с правильными ответами). Кэшируется:
-    /// копия неизменна, а читают её на каждый ответ каждого ученика.
+    /// Картинка из копии теста.
+    pub fn work_image(&self, work_id: &str, image_id: &str) -> AppResult<Option<Asset>> {
+        let image = self
+            .conn()
+            .query_row(
+                "SELECT i.mime, i.data FROM work_images w JOIN images i ON i.hash = w.hash WHERE w.work_id = ?1 AND w.image_id = ?2",
+                params![work_id, image_id],
+                |r| Ok(Asset { mime: r.get(0)?, data: r.get(1)? }),
+            )
+            .optional()?;
+        // У работ, запущенных до версии 27, картинки лежат в самой копии теста.
+        Ok(match image {
+            Some(image) => Some(image),
+            None => self.work_doc(work_id)?.assets.get(image_id).cloned(),
+        })
+    }
+
+    /// Копия теста, с которой запущена работа (с правильными ответами), без картинок —
+    /// они в [`Self::work_image`]. Кэшируется: копия неизменна, а читают её на каждый ответ каждого ученика.
     pub fn work_doc(&self, work_id: &str) -> AppResult<Arc<TestDoc>> {
         // Кэш и соединение не держим вместе: иначе два потока могут ждать друг друга вечно.
         let cached = self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()).get(work_id).cloned();
