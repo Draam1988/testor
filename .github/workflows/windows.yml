@@ -3,6 +3,9 @@ name: Сборка для Windows
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   windows:
     runs-on: windows-latest
