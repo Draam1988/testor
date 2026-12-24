@@ -18,7 +18,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Версия — из rust-toolchain.toml.
+      - run: rustup toolchain install
 
       - uses: swatinem/rust-cache@v2
         with:

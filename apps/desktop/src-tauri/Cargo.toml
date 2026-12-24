@@ -47,6 +47,10 @@ tauri-plugin-single-instance = "2.5.3"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
 uuid = { version = "1.28.0", features = ["v4"] }
 
+[lints.clippy]
+# Срабатывает только в тестах, где `&[x.clone()]` читается проще.
+cloned_ref_to_slice_refs = "allow"
+
 [profile.release]
 codegen-units = 1
 lto = true

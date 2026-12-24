@@ -17,7 +17,7 @@ packages/shared общие типы TypeScript
 ```
 
 ## Требования для разработки
-Rust (stable), Node.js 20+, pnpm. На macOS — Xcode Command Line Tools; на Windows — Visual Studio Build Tools (C++) и WebView2.
+Rust (версия закреплена в `rust-toolchain.toml`, rustup поставит её сам), Node.js 20+, pnpm. На macOS — Xcode Command Line Tools; на Windows — Visual Studio Build Tools (C++) и WebView2.
 
 ## Команды
 
@@ -26,6 +26,7 @@ pnpm install        # зависимости
 pnpm dev            # запуск программы в режиме разработки
 pnpm build          # установщик (.dmg на Mac, .exe/.msi на Windows) — подробно в docs/BUILD.md
 pnpm typecheck      # проверка типов TS
+pnpm build:student  # сайт ученика; обязателен до cargo — он вшивается в программу
 cd apps/desktop/src-tauri && cargo test   # тесты Rust
 ```
 

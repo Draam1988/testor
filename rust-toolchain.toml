@@ -1,0 +1,5 @@
+# Одна версия Rust у всех разработчиков, агентов и CI. Обновлять осознанно, с CHECK_FULL.
+[toolchain]
+channel = "1.98.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

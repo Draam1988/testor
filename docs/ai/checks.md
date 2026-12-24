@@ -9,7 +9,7 @@ pnpm install --frozen-lockfile
 pnpm build:student
 ```
 
-Если `cargo` не найден в PATH — он лежит в `~/.rustup/toolchains/<toolchain>/bin`.
+Версия Rust закреплена в `rust-toolchain.toml`. Если `cargo` не найден в PATH — он лежит в `~/.rustup/toolchains/<версия>-<платформа>/bin`.
 
 ## CHECK_FAST — на каждую задачу
 
@@ -28,11 +28,11 @@ pnpm typecheck
 pnpm --filter @testor/desktop test
 pnpm build:student
 cd apps/desktop/src-tauri && cargo test --locked
-cd apps/desktop/src-tauri && cargo clippy --locked --all-targets --features devserver
+cd apps/desktop/src-tauri && cargo clippy --locked --all-targets --features devserver -- -D warnings
 pnpm --filter @testor/desktop build
 ```
 
-Clippy — 0 предупреждений. Если компонент не установлен (`rustup component add clippy`), так и записать в `PROGRESS.md`. Линтера для TS в проекте нет.
+Clippy — 0 предупреждений. Линтера для TS в проекте нет.
 
 ## E2E — конец этапа
 
@@ -58,4 +58,5 @@ uv run --with playwright python tests/browser_regressions.py
 
 ## CI
 
-Только `.github/workflows/windows.yml`: ручной запуск, собирает установщик NSIS. Тестов в CI нет (`OPS-1`).
+- `.github/workflows/checks.yml` — на каждый пуш и PR: весь `CHECK_FULL` на macOS и Windows. `E2E` в CI нет.
+- `.github/workflows/windows.yml` — ручной запуск, собирает установщик NSIS.
