@@ -39,13 +39,19 @@ export const startupNewJournal = () => invoke<StartupProblem | null>("startup_ne
 export interface JournalCopy {
   name: string;
   made: string;
-  beforeUpdate: boolean;
-  beforeRestore: boolean;
+  kind: "daily" | "before_update" | "before_restore" | "before_delete" | "old_journal";
   size: number;
   classes: number;
   lessons: number;
 }
-export const backupsList = () => invoke<JournalCopy[]>("backups_list");
+export interface JournalCopies {
+  list: JournalCopy[];
+  /** Сколько копий не открылось: повреждены или созданы более новой программой. */
+  unreadable: number;
+  /** Почему не удалась последняя ежедневная копия. */
+  failure: string | null;
+}
+export const backupsList = () => invoke<JournalCopies>("backups_list");
 export const backupRestore = (name: string) => invoke<StartupProblem | null>("backup_restore", { name });
 export const openDataFolder = () => invoke<void>("open_data_folder");
 

@@ -1,18 +1,35 @@
 // Копии журнала: список и возврат к одной из них. Нужен и в журнале, и на экране сбоя.
 import { useEffect, useState } from "react";
-import { backupRestore, backupsList, type JournalCopy, type StartupProblem } from "../api";
+import { backupRestore, backupsList, type JournalCopies, type JournalCopy, type StartupProblem } from "../api";
 import { CLASSES, count, LESSONS } from "../text";
 
 const when = (made: string) => {
   const d = new Date(made);
   return `${d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}, ${d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
 };
+const KIND: Record<JournalCopy["kind"], string> = {
+  daily: "",
+  before_update: " · перед обновлением программы",
+  before_restore: " · перед прошлым восстановлением",
+  before_delete: " · перед удалением из журнала",
+  old_journal: " · из прежнего журнала",
+};
 const size = (bytes: number) => (bytes < 1_000_000 ? "меньше 1 МБ" : `${Math.round(bytes / 1_000_000)} МБ`);
 
-export function Backups({ damaged = false, onDone }: { damaged?: boolean; onDone: (next: StartupProblem | null) => void }) {
-  const [copies, setCopies] = useState<JournalCopy[] | null>(null);
+interface Props {
+  damaged?: boolean;
+  /** Окно снаружи занято другим действием. */
+  disabled?: boolean;
+  /** Пока идёт восстановление, окно вокруг закрывать нельзя. */
+  onBusy: (busy: boolean) => void;
+  onDone: (next: StartupProblem | null) => void;
+}
+
+export function Backups({ damaged = false, disabled = false, onBusy, onDone }: Props) {
+  const [copies, setCopies] = useState<JournalCopies | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const busy = restoring || disabled;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -20,29 +37,39 @@ export function Backups({ damaged = false, onDone }: { damaged?: boolean; onDone
   }, []);
 
   const restore = async (name: string) => {
-    setBusy(true);
+    setRestoring(true);
+    onBusy(true);
     setError(null);
     try {
       onDone(await backupRestore(name));
     } catch (e) {
       setError(String(e));
     } finally {
-      setBusy(false);
+      setRestoring(false);
+      onBusy(false);
     }
   };
 
   return (
-    <div className="backups">
-      {error && <p className="error-text" role="alert">{error}</p>}
-      {copies?.length === 0 && <p className="muted">Копий пока нет.</p>}
-      {copies?.map((c) => (
+    <>
+      {copies?.failure && <p className="error-text">Последняя копия не удалась: {copies.failure}</p>}
+      {copies?.list.length === 0 && (
+        <p className="muted">
+          {copies.unreadable
+            ? "Копий, которые открываются, нет."
+            : damaged
+              ? "Копий нет. Откройте папку и сохраните повреждённый файл, потом начните новый журнал."
+              : "Копий пока нет."}
+        </p>
+      )}
+      <div className="backups">
+      {copies?.list.map((c) => (
         <div key={c.name} className="backup-row">
           <div>
             <b>{when(c.made)}</b>
             <div className="small muted">
               {count(c.classes, CLASSES)}, {count(c.lessons, LESSONS)} · {size(c.size)}
-              {c.beforeUpdate && " · перед обновлением программы"}
-              {c.beforeRestore && " · перед прошлым восстановлением"}
+              {KIND[c.kind]}
             </div>
           </div>
           {chosen !== c.name ? (
@@ -56,8 +83,8 @@ export function Backups({ damaged = false, onDone }: { damaged?: boolean; onDone
                   ? "Всё, что было после этой копии, останется только в повреждённом файле."
                   : "Журнал станет таким, каким был в этот момент: классы, уроки, оценки. Нынешнее состояние сохранится отдельной копией в этом списке."}
               </p>
-              <button className="btn btn-primary" disabled={busy} onClick={() => restore(c.name)}>
-                {busy ? "Восстанавливаю…" : "Восстановить"}
+              <button className="btn btn-primary" autoFocus disabled={busy} onClick={() => restore(c.name)}>
+                {restoring ? "Восстанавливаю…" : "Восстановить"}
               </button>
               <button className="btn btn-secondary" disabled={busy} onClick={() => setChosen(null)}>
                 Отмена
@@ -66,6 +93,9 @@ export function Backups({ damaged = false, onDone }: { damaged?: boolean; onDone
           )}
         </div>
       ))}
-    </div>
+      </div>
+      {!!copies?.unreadable && <p className="small muted">Не открываются: {copies.unreadable} — повреждены или созданы более новой программой.</p>}
+      {error && <p className="error-text" role="alert">{error}</p>}
+    </>
   );
 }

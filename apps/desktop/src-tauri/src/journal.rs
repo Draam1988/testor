@@ -330,7 +330,7 @@ impl Journal {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> AppResult<Self> {
+    pub(crate) fn init(conn: Connection) -> AppResult<Self> {
         // WAL: каждая запись сразу на диске и не теряется при сбое программы.
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -510,7 +510,7 @@ impl Journal {
     }
 }
 
-fn damaged(why: &str) -> AppError {
+pub(crate) fn damaged(why: &str) -> AppError {
     AppError(format!("Файл журнала повреждён: {why}"), ErrorKind::Damaged)
 }
 
@@ -529,7 +529,14 @@ pub(crate) fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult
     let dir = backups_dir(journal);
     std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
     let stamp: String = conn.query_row("SELECT strftime('%Y-%m-%d_%H-%M-%S', 'now', 'localtime')", [], |r| r.get(0))?;
-    let path = dir.join(format!("journal-{stamp}-{kind}.db"));
+    let mut path = dir.join(format!("journal-{stamp}-{kind}.db"));
+    // Две копии за секунду или часы перевели назад: прежнюю не затираем.
+    for n in 2.. {
+        if !path.exists() {
+            break;
+        }
+        path = dir.join(format!("journal-{stamp}-{n}-{kind}.db"));
+    }
     // Недописанные копии остаются, если программу закрыли посреди копирования.
     for entry in std::fs::read_dir(&dir).map_err(|e| failed(e.to_string()))?.flatten() {
         if entry.path().extension().is_some_and(|x| x == "tmp") {
@@ -552,6 +559,10 @@ pub(crate) fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult
 /// Оставляет последние копии этого вида. Имена начинаются со времени — порядок по имени верен,
 /// но часы могли перевести назад, поэтому только что сделанная копия `fresh` не удаляется никогда.
 pub(crate) fn prune_backups(dir: &Path, group: &str, fresh: &Path) {
+    prune_to(dir, group, KEEP_BACKUPS, fresh);
+}
+
+pub(crate) fn prune_to(dir: &Path, group: &str, keep: usize, fresh: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files: Vec<PathBuf> = entries
         .filter_map(|e| Some(e.ok()?.path()))
@@ -561,7 +572,7 @@ pub(crate) fn prune_backups(dir: &Path, group: &str, fresh: &Path) {
         })
         .collect();
     files.sort();
-    for old in files.iter().rev().skip(KEEP_BACKUPS - 1) {
+    for old in files.iter().rev().skip(keep - 1) {
         let _ = std::fs::remove_file(old);
     }
 }

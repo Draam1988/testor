@@ -68,7 +68,7 @@ fn journal_path(app: &AppHandle) -> AppResult<PathBuf> {
 
 /// Открывает журнал и запускает сервер для учеников.
 fn start_services(app: &AppHandle) -> AppResult<()> {
-    let journal = Arc::new(journal::Journal::open(&journal_path(app)?)?);
+    let journal = Arc::new(backups::open(&journal_path(app)?)?);
     let listener = server::bind()?;
     let port = listener.local_addr()?.port();
     // Забытый старый урок — не повод не пустить учителя к журналу: его можно завершить вручную.
@@ -119,13 +119,15 @@ fn startup_retry(app: AppHandle) -> Option<StartupProblem> {
 #[tauri::command]
 fn startup_new_journal(app: AppHandle) -> AppResult<Option<StartupProblem>> {
     if app.try_state::<ServerState>().is_none() {
-        journal::set_aside_damaged(&journal_path(&app)?)?;
+        let _starting = app.state::<Startup>();
+        let _starting = _starting.0.lock().unwrap_or_else(|e| e.into_inner());
+        backups::start_new(&journal_path(&app)?)?;
     }
     Ok(try_start(&app))
 }
 
 #[tauri::command(async)]
-fn backups_list(app: AppHandle) -> AppResult<Vec<backups::Copy>> {
+fn backups_list(app: AppHandle) -> AppResult<backups::Copies> {
     Ok(backups::list(&journal_path(&app)?))
 }
 
@@ -133,7 +135,12 @@ fn backups_list(app: AppHandle) -> AppResult<Vec<backups::Copy>> {
 #[tauri::command(async)]
 fn backup_restore(app: AppHandle, name: String) -> AppResult<Option<StartupProblem>> {
     let Some(journal) = app.try_state::<Arc<journal::Journal>>() else {
-        backups::restore_damaged(&journal_path(&app)?, &name)?;
+        {
+            // Одновременное «Попробовать ещё раз» не должно открыть наполовину заменённый журнал.
+            let startup = app.state::<Startup>();
+            let _starting = startup.0.lock().unwrap_or_else(|e| e.into_inner());
+            backups::restore_damaged(&journal_path(&app)?, &name, now_ms())?;
+        }
         return Ok(try_start(&app));
     };
     journal.restore(&name, now_ms())?;
@@ -660,19 +667,22 @@ fn take_opened_files(state: State<OpenedFiles>) -> Vec<String> {
     std::mem::take(&mut *state.0.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn history_delete_work(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<()> {
+    j.backup_before_delete()?;
     j.delete_work(&work_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn history_delete_lesson(j: State<Arc<journal::Journal>>, lesson_id: String) -> AppResult<()> {
+    j.backup_before_delete()?;
     j.delete_lesson(&lesson_id)
 }
 
 /// Очистить журнал: уроки старше `older_than_days` дней (все завершённые — если не указано).
-#[tauri::command]
+#[tauri::command(async)]
 fn history_clear(j: State<Arc<journal::Journal>>, older_than_days: Option<u32>) -> AppResult<u32> {
+    j.backup_before_delete()?;
     let before = older_than_days.map(|d| now_ms().saturating_sub(u64::from(d) * 86_400_000));
     j.clear_history(before)
 }

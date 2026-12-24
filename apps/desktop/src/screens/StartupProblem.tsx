@@ -6,7 +6,7 @@ import { openDataFolder, startupNewJournal, startupProblem, startupRetry, type S
 const TEXT: Record<StartupProblem["kind"], { title: string; lead: string }> = {
   damaged: {
     title: "Журнал повреждён",
-    lead: "Файл с классами, уроками и оценками не читается. Тесты хранятся отдельно и не пострадали. Журнал можно вернуть из копии.",
+    lead: "Файл с классами, уроками и оценками не читается. Тесты хранятся отдельно и не пострадали. Если ниже есть копия, журнал можно вернуть из неё.",
   },
   newer: {
     title: "Нужна более новая программа",
@@ -25,13 +25,16 @@ export function StartupGate({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
 
+  const done = (next: StartupProblem | null) => {
+    setProblem(next);
+    setError(next && "Не получилось: причина та же или новая — она указана выше.");
+  };
+
   const run = async (action: () => Promise<StartupProblem | null>) => {
     setBusy(true);
     setError(null);
     try {
-      const next = await action();
-      setProblem(next);
-      if (next) setError("Не получилось: причина та же или новая — она указана выше.");
+      done(await action());
     } catch (e) {
       setError(String(e));
     } finally {
@@ -56,7 +59,7 @@ export function StartupGate({ children }: { children: ReactNode }) {
       <p className="small muted">{problem.message}</p>
       {problem.folder && <p className="small muted">Папка: {problem.folder}</p>}
       {error && <p className="error-text">{error}</p>}
-      {problem.kind === "damaged" && <Backups damaged onDone={setProblem} />}
+      {problem.kind === "damaged" && <Backups damaged disabled={busy} onBusy={setBusy} onDone={done} />}
       <div className="startup-actions">
         <button className="btn btn-primary" disabled={busy} onClick={() => run(startupRetry)}>
           Попробовать ещё раз
@@ -72,7 +75,7 @@ export function StartupGate({ children }: { children: ReactNode }) {
       </div>
       {confirm && (
         <div className="startup-confirm">
-          <p>Программа откроется с пустым журналом: без классов, уроков и оценок. Повреждённый файл останется в папке под другим именем.</p>
+          <p>Программа откроется с пустым журналом: без классов, уроков и оценок. Повреждённый файл останется в папке под другим именем, копии прежнего журнала — в списке «Копии…».</p>
           <div className="startup-actions">
             <button className="btn btn-primary" disabled={busy} onClick={() => run(startupNewJournal)}>
               Начать новый журнал

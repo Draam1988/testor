@@ -31,6 +31,14 @@ export function History() {
   const [error, setError] = useState<string | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
   const [copiesOpen, setCopiesOpen] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const closeCopies = () => !restoring && setCopiesOpen(false);
+  useEffect(() => {
+    if (!copiesOpen || restoring) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setCopiesOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [copiesOpen, restoring]);
   const [dialog, ask] = useDialog();
 
   const load = () =>
@@ -134,17 +142,17 @@ export function History() {
       )}
 
       {copiesOpen && (
-        <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && setCopiesOpen(false)}>
+        <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeCopies()}>
           <div className="dialog" role="dialog" aria-modal="true" aria-label="Копии журнала">
             <h3>Копии журнала</h3>
-            <p className="dialog-text">Программа сама делает копию раз в день и после уроков, хранит последние семь дней. Копии лежат на этом же компьютере: от поломки диска они не спасут.</p>
+            <p className="dialog-text">Программа сама делает копию раз в день и после уроков и хранит семь последних таких дней; ещё одна копия делается перед удалением из журнала. Копии лежат на этом же компьютере: от поломки диска они не спасут.</p>
             {/* После восстановления всё на экранах устарело: окно открывается заново. */}
-            <Backups onDone={() => location.reload()} />
+            <Backups onBusy={setRestoring} onDone={() => location.reload()} />
             <div className="dialog-actions">
               <button className="btn btn-secondary" onClick={() => openDataFolder().catch((e) => setError(String(e)))}>
                 Открыть папку
               </button>
-              <button className="btn btn-primary" onClick={() => setCopiesOpen(false)}>
+              <button className="btn btn-primary" autoFocus disabled={restoring} onClick={closeCopies}>
                 Закрыть
               </button>
             </div>
@@ -321,7 +329,7 @@ function ClearHistory({
         </div>
         <div className={affected.length ? "hint warn-text" : "hint"}>
           {affected.length
-            ? `Будет удалено: ${count(affected.length, ["урок", "урока", "уроков"])}, ${count(works, ["работа", "работы", "работ"])}. Это нельзя отменить.`
+            ? `Будет удалено: ${count(affected.length, ["урок", "урока", "уроков"])}, ${count(works, ["работа", "работы", "работ"])}. Вернуть их можно только со всем журналом из копии.`
             : "Под выбранный срок уроков нет."}
         </div>
         <div className="dialog-actions">
