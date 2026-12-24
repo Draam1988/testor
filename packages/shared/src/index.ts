@@ -95,6 +95,8 @@ export interface OrderingData {
 export interface MatchingParts {
   left: PartItem[];
   right: PartItem[];
+  /** В разборе с верными ответами: какие пары верны. */
+  results?: Record<string, boolean>;
 }
 export interface OrderingParts {
   items: PartItem[];
@@ -589,6 +591,8 @@ export interface LateReport {
   afterClassReport: boolean;
   /** С телефона, с которого ученика сбросили: ответ мог быть дан раньше сохранённого. */
   oldPhone: boolean;
+  /** Какой телефон прислал: на один вопрос могли ответить несколько. */
+  senderId: string;
   /** Через сколько после конца попытки пришёл ответ. */
   delayMs: number;
   /** null — учитель ещё не решил. */

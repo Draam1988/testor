@@ -29,8 +29,21 @@ export function newOption(): AnswerOption {
 export const TRUE_FALSE = ["Верно", "Неверно"];
 
 /** Похоже на число: «0,5», «+5», «-3», «1/2», «1 1/2», «1 000,5» (для подсказки «числовой ответ»; проверяет Rust). */
-export const looksNumeric = (s: string) =>
-  /^\s*[-−–—+]?\s*(\d{1,3}(\s\d{3})+([.,]\d*)?|(\d+\s+)?\d*[.,]?\d+(\s*\/\s*\d+)?)\.?\s*$/.test(s);
+export function looksNumeric(s: string): boolean {
+  const t = s
+    .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/g, "")
+    .replace(/[‐‑‒–—―−]/g, "-")
+    .replace(/[⁄∕]/g, "/")
+    .replace(/[½⅓⅔¼¾]/g, (c) => ({ "½": " 1/2", "⅓": " 1/3", "⅔": " 2/3", "¼": " 1/4", "¾": " 3/4" })[c] ?? c)
+    .replace(/,/g, ".")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(.*\..*)\.$/, "$1")
+    .replace(/^[-+] ?/, "");
+  if (/^\d{1,3}( \d{3})+(\.\d*)?$/.test(t)) return true;
+  const fraction = /^(?:\d+ )?(?:\d+\.?\d*|\.\d+) ?\/ ?(\d+\.?\d*|\.\d+)$/.exec(t);
+  return fraction ? Number(fraction[1]) !== 0 : /^(\d+\.?\d*|\.\d+)$/.test(t);
+}
 
 export const CLOZE_TASK = "Вставьте пропущенные слова";
 export const newGapId = () => "g" + uid().replace(/-/g, "").slice(0, 8);

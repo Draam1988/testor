@@ -128,11 +128,10 @@ impl Journal {
             }
             // Пока работа идёт, ответы ждут на старом телефоне: в открытую работу сервер их сам не
             // дописывает — ученик их там не увидит. После конца решает учитель.
-            let old_phone = sender.id != sender.owner.id;
-            if old_phone && sender.removed_at.is_some_and(|at| attempt.started_at > at) {
+            if sender.removed_at.is_some_and(|at| attempt.started_at > at) {
                 return Err(AppError::new("Работу начали уже после сброса этого телефона"));
             }
-            self.store_late_answers(&sender.owner, work_id, &answers, old_phone, now).map(Some)
+            self.store_late_answers(&sender.owner, work_id, &answers, (&sender.id, sender.removed_at.is_some()), now).map(Some)
         })
     }
 
@@ -140,13 +139,15 @@ impl Journal {
     pub fn accept_activity(&self, token: &str, work_id: &str, events: &[ActivityEvent], now: u64) -> AppResult<Option<()>> {
         self.atomic(|| {
             let Some(sender) = self.late_sender(token)? else { return Ok(None) };
-            let Some(work) = self.work(work_id)?.filter(|w| w.lesson_id == sender.owner.lesson_id) else { return Ok(None) };
-            let Some(attempt) = self.attempt(work_id, &sender.owner.id)? else { return Ok(None) };
-            let mut events = events.to_vec();
-            if let Some(at) = sender.removed_at {
-                events.retain(|e| e.at <= at);
+            if self.work(work_id)?.is_none_or(|w| w.lesson_id != sender.owner.lesson_id) {
+                return Ok(None);
             }
-            self.record_activity(&attempt, &work, &events, now).map(Some)
+            let Some(attempt) = self.attempt(work_id, &sender.owner.id)? else { return Ok(None) };
+            // Работа начата уже после сброса — этот телефон в ней не был, что бы он ни прислал.
+            if sender.removed_at.is_some_and(|at| attempt.started_at > at) {
+                return Ok(None);
+            }
+            self.record_activity_until(&attempt, events, sender.removed_at, now).map(Some)
         })
     }
 }
@@ -282,8 +283,8 @@ mod tests {
         j.save_late_answers(&new, &w.id, &newer, now + 1).unwrap();
         let of = |old: bool| j.late_answers(&a.id).unwrap().into_iter().find(|l| l.question_id == empty.id && l.old_phone == old).unwrap();
         assert_eq!((&of(true).answer, &of(false).answer), (&late[&empty.id], &newer[&empty.id]));
-        j.decide_late(&w.id, &new.id, &empty.id, true, true).unwrap();
-        j.decide_late(&w.id, &new.id, &empty.id, false, true).unwrap();
+        j.decide_late(&w.id, &new.id, &empty.id, &of(true).sender_id, true).unwrap();
+        j.decide_late(&w.id, &new.id, &empty.id, &of(false).sender_id, true).unwrap();
         assert_eq!(j.answers(&a.id).unwrap()[&empty.id], newer[&empty.id]);
         assert_eq!((of(true).accepted, of(false).accepted), (Some(false), Some(true)));
 
@@ -351,5 +352,75 @@ mod tests {
         j.remove_participant(&old.id).unwrap();
         j.join_lesson(&req, 1600).unwrap();
         assert!(j.submit_attempt(&w, &stale, 1700).is_err());
+    }
+
+    /// Второй сброс подряд; «запрет перевыбора» не прячет ответ, пришедший после решения учителя.
+    #[test]
+    fn every_phone_keeps_its_late_answer() {
+        let (j, _, req, first, w) = started(LessonMode::Open);
+        j.conn().execute("UPDATE works SET settings = json_set(settings, '$.lockAnswers', json('true'))", []).unwrap();
+        let tokens: Vec<String> = [first]
+            .into_iter()
+            .chain((0..2).map(|_| {
+                let current = j.participants(&w.lesson_id).unwrap().remove(0);
+                j.remove_participant(&current.id).unwrap();
+                j.join_lesson(&req, crate::now_ms()).unwrap().participant
+            }))
+            .map(|p| token(&j, &p))
+            .collect();
+        let owner = j.participant_by_token(&tokens[2]).unwrap().unwrap();
+        let a = j.attempt(&w.id, &owner.id).unwrap().unwrap();
+        let now = crate::now_ms();
+        j.end_work(&w.id, now).unwrap();
+        let saved = j.answers(&a.id).unwrap();
+        let doc = crate::works::tests::sample_doc();
+        let q = doc.questions.iter().find(|q| !saved.contains_key(&q.id) && q.options.len() > 2).unwrap();
+        let answer = |i: usize| HashMap::from([(q.id.clone(), Answer::Choice(vec![q.options[i].id.clone()]))]);
+        let send = |i: usize| j.accept_late_answers(&tokens[i], &w.id, answer(i), now + 1).unwrap().unwrap();
+        assert_eq!(send(0), LateOutcome::Stored(1));
+        assert_eq!(send(1), LateOutcome::Stored(1), "вопрос один");
+        let late = j.late_answers(&a.id).unwrap();
+        assert_eq!(late.iter().map(|l| l.old_phone).collect::<Vec<_>>(), [true, true]);
+        j.decide_late(&w.id, &owner.id, &q.id, &late[0].sender_id, true).unwrap();
+        assert_eq!((j.late_undecided(&a.id).unwrap(), j.late_not_counted(&a.id).unwrap()), (0, 0), "вопрос решён");
+        send(2);
+        let late = j.late_answers(&a.id).unwrap();
+        assert_eq!((late.len(), late.iter().filter(|l| !l.old_phone).count()), (3, 1));
+        assert_eq!(j.late_undecided(&a.id).unwrap(), 1);
+    }
+
+    /// Прежний владелец имени не может приписать уходы тому, кто вошёл под этим именем после него.
+    #[test]
+    fn old_phone_cannot_fill_the_next_pupils_count() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1000).unwrap();
+        let req = JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов Иван".into()), code: Some(l.join_code.clone()) };
+        let stranger = j.join_lesson(&req, 1000).unwrap().participant;
+        let old_token = token(&j, &stranger);
+        j.remove_participant(&stranger.id).unwrap();
+        let now = crate::now_ms();
+        let pupil = j.join_lesson(&req, now).unwrap().participant;
+        let w = j.start_work(&l.id, &crate::works::tests::sample_doc(), None, &Default::default(), None, now).unwrap();
+        let a = j.open_attempt(&w, &pupil.id, now + 10_000).unwrap();
+        for at in [0, now + 900_000, now + 11_000] {
+            let events = [ActivityEvent { id: format!("{at}"), at, hidden: true }];
+            assert!(j.accept_activity(&old_token, &w.id, &events, now + 12_000).unwrap().is_none());
+        }
+        assert_eq!(j.activity_summary(&a, &w, now + 12_000).unwrap().count, 0);
+    }
+
+    /// Часы телефона спешат, уход до сброса дошёл после него: он не теряется.
+    #[test]
+    fn fast_clock_does_not_hide_a_leave_before_the_reset() {
+        let (j, _, req, first, w) = started(LessonMode::Open);
+        let old_token = token(&j, &first);
+        j.remove_participant(&first.id).unwrap();
+        let new = j.join_lesson(&req, crate::now_ms()).unwrap().participant;
+        let a = j.attempt(&w.id, &new.id).unwrap().unwrap();
+        let now = crate::now_ms() + 1000;
+        let before = j.activity_summary(&a, &w, now).unwrap().count;
+        let events = [ActivityEvent { id: "f1".into(), at: now + 600_000, hidden: true }, ActivityEvent { id: "f2".into(), at: now + 603_000, hidden: false }];
+        j.accept_activity(&old_token, &w.id, &events, now).unwrap().unwrap();
+        assert_eq!(j.activity_summary(&a, &w, now).unwrap().count, before + 1);
     }
 }

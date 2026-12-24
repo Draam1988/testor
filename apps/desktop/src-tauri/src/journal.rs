@@ -166,6 +166,25 @@ ALTER TABLE late_answers_new RENAME TO late_answers;
 ", "
 -- Время события, каким его назвал телефон, если ему нельзя верить: в `at` тогда время получения.
 ALTER TABLE activity_events ADD COLUMN reported_at INTEGER;
+", "
+-- Прежних телефонов бывает несколько: ответы лежат рядом по приславшей подписи.
+CREATE TABLE late_answers_new (
+    attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    question_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    option_ids TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    after_report INTEGER NOT NULL,
+    accepted INTEGER,
+    old_phone INTEGER NOT NULL,
+    PRIMARY KEY (attempt_id, question_id, sender_id)
+);
+INSERT INTO late_answers_new (attempt_id, question_id, sender_id, option_ids, received_at, after_report, accepted, old_phone)
+    SELECT l.attempt_id, l.question_id, CASE l.old_phone WHEN 1 THEN 'прежний' ELSE a.participant_id END,
+           l.option_ids, l.received_at, l.after_report, l.accepted, l.old_phone
+    FROM late_answers l JOIN attempts a ON a.id = l.attempt_id;
+DROP TABLE late_answers;
+ALTER TABLE late_answers_new RENAME TO late_answers;
 "];
 
 pub struct Journal {
@@ -208,19 +227,23 @@ pub(crate) fn clean_name(name: &str) -> String {
     crate::answer_check::visible_text(name).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Ключ сравнения и сортировки имён: без регистра и ё/е; латинская буква, неотличимая на вид от
-/// русской, в русском имени считается русской — иначе «Иванoв» стал бы вторым учеником.
+/// Ключ сравнения и сортировки имён: без регистра и ё/е, тире и дефис равны. Латинские буквы, на вид
+/// неотличимые от русских, считаются русскими, если в имени есть русская буква или других букв в нём
+/// нет: иначе «Иванoв» или «Poca» стали бы вторым учеником.
 pub(crate) fn sort_key(name: &str) -> String {
-    let key = crate::answer_check::visible_text(name).to_lowercase().replace('ё', "е");
-    if !key.chars().any(|c| ('а'..='я').contains(&c)) {
+    let russian = |c: char| {
+        Some(match c {
+            'a' => 'а', 'c' => 'с', 'e' | 'ë' => 'е', 'o' => 'о', 'p' => 'р', 'x' => 'х', 'y' => 'у', 'k' => 'к', 'm' => 'м', 't' => 'т', 'h' => 'н', 'b' => 'в',
+            _ => return None,
+        })
+    };
+    let name = crate::answer_check::visible_text(name);
+    let key = crate::answer_check::plain_punctuation(&name).to_lowercase().replace('ё', "е");
+    let has_russian = key.chars().any(|c| ('а'..='я').contains(&c));
+    if !has_russian && key.chars().any(|c| c.is_alphabetic() && russian(c).is_none()) {
         return key;
     }
-    key.chars()
-        .map(|c| match c {
-            'a' => 'а', 'c' => 'с', 'e' => 'е', 'o' => 'о', 'p' => 'р', 'x' => 'х', 'y' => 'у', 'k' => 'к', 'm' => 'м', 't' => 'т', 'h' => 'н', 'b' => 'в',
-            _ => c,
-        })
-        .collect()
+    key.chars().map(|c| russian(c).unwrap_or(c)).collect()
 }
 
 impl Journal {
@@ -824,17 +847,38 @@ mod tests {
              INSERT INTO attempts (id, work_id, participant_id, status, started_at, score, question_order, option_order)
                 VALUES ('a', 'w', 'p', 'closed', 1, 2.5, '[]', '{}');
              INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report, accepted)
-                VALUES ('a', 'q', '[\"x\"]', 7, 1, 0);",
+                VALUES ('a', 'q', '[\"x\"]', 7, 1, 0);
+             INSERT INTO activity_events (attempt_id, event_id, at, hidden) VALUES ('a', 'e', 5, 1);",
         )
         .unwrap();
-        for sql in &MIGRATIONS[15..] {
+        for sql in &MIGRATIONS[15..18] {
             conn.execute_batch(sql).unwrap();
         }
+        // На версии 18 рядом лежал ответ прежнего телефона.
+        conn.execute(
+            "INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report, old_phone) VALUES ('a', 'q', '[]', 8, 0, 1)",
+            [],
+        )
+        .unwrap();
+        for sql in &MIGRATIONS[18..] {
+            conn.execute_batch(sql).unwrap();
+        }
+        let senders: Vec<String> = conn
+            .prepare("SELECT sender_id FROM late_answers ORDER BY received_at")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(senders, ["p", "прежний"]);
+        let event: (i64, bool, Option<i64>) =
+            conn.query_row("SELECT at, hidden, reported_at FROM activity_events", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(event, (5, true, None));
         let attempt: (f64, Option<String>) =
             conn.query_row("SELECT score, scored FROM attempts", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(attempt, (2.5, None));
         let late: (String, i64, bool, Option<bool>, bool) = conn
-            .query_row("SELECT option_ids, received_at, after_report, accepted, old_phone FROM late_answers", [], |r| {
+            .query_row("SELECT option_ids, received_at, after_report, accepted, old_phone FROM late_answers WHERE old_phone = 0", [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .unwrap();
@@ -846,6 +890,9 @@ mod tests {
         assert_eq!(sort_key("Иванoв Петр"), sort_key("иванов Пётр"));
         assert_eq!(clean_name(" Ива\u{200B}нов  Андреи\u{306} "), "Иванов Андрей");
         assert_ne!(sort_key("Иванов"), sort_key("Иванова"));
+        assert_eq!(sort_key("Poca"), sort_key("Роса"));
+        assert_eq!(sort_key("Пëтр Иванов–Котов"), sort_key("Петр Иванов-Котов"));
+        assert_eq!(sort_key("Иванов\u{FE0F}"), sort_key("Иванов"));
         assert_eq!(sort_key("Anna Cox"), "anna cox", "латинское имя не меняется");
     }
 

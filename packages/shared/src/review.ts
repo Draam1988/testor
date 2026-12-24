@@ -19,7 +19,7 @@ export function reviewLines(q: QuestionReport): ReviewLine[] {
     }
     if (Array.isArray(q.key) && !q.isCorrect) lines.push({ text: q.key.join(" · "), state: "right", note: "верный" });
   } else if (q.type === "matching" && q.parts) {
-    const parts = q.parts as MatchingParts & { results?: Record<string, boolean> };
+    const parts = q.parts as MatchingParts;
     const given = q.given && typeof q.given === "object" && !Array.isArray(q.given) ? (q.given as Record<string, string>) : {};
     const key = q.key && !Array.isArray(q.key) ? q.key : null;
     const rightText = (id: string | undefined) => parts.right.find((r) => r.id === id)?.text ?? "";

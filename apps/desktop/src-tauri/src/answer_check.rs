@@ -7,7 +7,7 @@ const EPS: f64 = 1e-9;
 
 /// Невидимые знаки, которые приносят клавиатуры и копирование.
 fn invisible(c: char) -> bool {
-    matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// Один и тот же видимый текст — одна и та же строка: «й» одним знаком, без невидимых знаков.
@@ -17,11 +17,16 @@ pub fn visible_text(s: &str) -> String {
 }
 
 /// Разные начертания апострофа, кавычек и тире — один знак.
-fn plain_punctuation(s: &str) -> String {
+pub fn plain_punctuation(s: &str) -> String {
+    // Готовые дроби: «1½» — это «1 1/2».
+    let s = [('½', " 1/2"), ('⅓', " 1/3"), ('⅔', " 2/3"), ('¼', " 1/4"), ('¾', " 3/4")]
+        .iter()
+        .fold(s.to_string(), |s, (c, plain)| if s.contains(*c) { s.replace(*c, plain) } else { s });
     s.chars()
         .map(|c| match c {
             '’' | '‘' | 'ʼ' | 'ʹ' | '′' | '`' | '´' => '\'',
             '«' | '»' | '“' | '”' | '„' | '‟' | '″' => '"',
+            '⁄' | '∕' => '/',
             '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' => '-',
             _ => c,
         })
@@ -32,7 +37,9 @@ fn plain_punctuation(s: &str) -> String {
 pub fn normalize_text(s: &str) -> String {
     let lower = plain_punctuation(&visible_text(s)).to_lowercase().replace('ё', "е");
     let collapsed = lower.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.trim_end_matches('.').trim_end().to_string()
+    let text = collapsed.trim_end_matches('.').trim_end();
+    // Ответ из одних точек — сам по себе ответ.
+    if text.is_empty() { collapsed } else { text.to_string() }
 }
 
 /// Число из записи ученика: «0,5», «0.5», «,5», «+5», «-3», «−3», «1/2», «1 1/2», «1 000,5», «0,5.».
@@ -106,16 +113,46 @@ pub fn text_answer_matches(given: &str, accepted: &[String], numeric: bool, tole
     if given_text.is_empty() {
         return false;
     }
+    let given_digits = whole_number(given);
     accepted.iter().filter(|a| !a.trim().is_empty()).any(|a| match (given_number, parse_number(a)) {
+        // Длинные целые в дробных числах неотличимы: 2^64 и 2^64 − 1.
+        (Some(_), Some(_)) if tolerance.is_none_or(|t| t == 0.0) && given_digits.is_some() && whole_number(a).is_some() => {
+            given_digits == whole_number(a)
+        }
         (Some(g), Some(x)) => numbers_equal(g, x, tolerance),
         _ if numeric => false,
         _ => given_text == normalize_text(a),
     })
 }
 
+/// Целое без дробной части: знак и цифры без ведущих нулей.
+fn whole_number(s: &str) -> Option<(bool, String)> {
+    let written = exact_number(s)?;
+    let (negative, digits) = match written.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, written.strip_prefix('+').unwrap_or(&written)),
+    };
+    if !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0').to_string();
+    Some((negative && !digits.is_empty(), digits))
+}
+
+/// Число, как записано, но без различий, которых не видно: пробелы внутри, запятая, точка в конце.
+fn exact_number(s: &str) -> Option<String> {
+    parse_number(s)?;
+    let s = normalize_text(s).replace(',', ".");
+    let s = s.split('/').map(str::trim).collect::<Vec<_>>().join("/");
+    let (sign, body) = s.split_at(usize::from(s.starts_with(['-', '+'])));
+    // «1 1/2» — смешанное число, пробел в нём значим; «1 000» — разряды.
+    let body = if body.contains('/') { body.trim_start().to_string() } else { body.split_whitespace().collect() };
+    Some(format!("{sign}{body}"))
+}
+
 /// «Только точная запись»: 2/4 — не 1/2, 1.1 — не 1.10. Запятая и точка в числе равны.
 pub fn exact_answer_matches(given: &str, accepted: &[String]) -> bool {
-    let key = |s: &str| normalize_text(s).replace(',', ".");
+    let key = |s: &str| exact_number(s).unwrap_or_else(|| normalize_text(s));
     let given = key(given);
     !given.is_empty() && accepted.iter().any(|a| key(a) == given)
 }
@@ -235,10 +272,10 @@ mod tests {
 
     #[test]
     fn exact_notation() {
-        for (given, right) in [("1/2", "1/2"), ("0.5", "0,5"), (" 1.10. ", "1.10"), ("Май", "май")] {
+        for (given, right) in [("1/2", "1/2"), ("0.5", "0,5"), (" 1.10. ", "1.10"), ("Май", "май"), ("1 / 2", "1/2"), ("1/2", "1 / 2"), ("1 000", "1000"), ("− 3", "-3"), ("½", "1/2"), ("...", "...")] {
             assert!(exact_answer_matches(given, &s(&[right])), "{given:?} = {right:?}");
         }
-        for (given, right) in [("2/4", "1/2"), ("0,5", "1/2"), ("1.1", "1.10"), ("", "")] {
+        for (given, right) in [("2/4", "1/2"), ("0,5", "1/2"), ("1.1", "1.10"), ("", ""), ("1, 2", "1. 2"), ("11/2", "1 1/2"), ("4/2", "2")] {
             assert!(!exact_answer_matches(given, &s(&[right])), "{given:?} ≠ {right:?}");
         }
     }
@@ -249,6 +286,12 @@ mod tests {
         assert!(!numbers_equal(1e12, 1e12 + 1.0, None));
         assert!(numbers_equal(0.1 + 0.2, 0.3, None));
         assert!(numbers_equal(3.2, 3.1, Some(0.1)));
+        let same = |a: &str, b: &str| text_answer_matches(a, &s(&[b]), true, None);
+        assert!(!same("18446744073709551615", "18446744073709551616"));
+        assert!(!same("-9007199254740993", "-9007199254740992"));
+        assert!(same("18 446 744 073 709 551 616", "18446744073709551616"));
+        assert!(same("007", "7") && same("-0", "0") && same("7,0", "7") && same("+7", "7"));
+        assert!(same("½", "0,5") && same("1½", "1,5") && same("1⁄2", "1/2"));
     }
 
     #[test]

@@ -548,10 +548,10 @@ fn late_answer_decide(
     work_id: String,
     participant_id: String,
     question_id: String,
-    old_phone: bool,
+    sender_id: String,
     accept: bool,
 ) -> AppResult<()> {
-    j.decide_late(&work_id, &participant_id, &question_id, old_phone, accept)?;
+    j.decide_late(&work_id, &participant_id, &question_id, &sender_id, accept)?;
     room.broadcast(room::RoomEvent::ResultsReleased);
     room.notify_teacher();
     Ok(())

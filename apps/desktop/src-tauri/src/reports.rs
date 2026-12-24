@@ -6,8 +6,7 @@ use crate::error::AppResult;
 use crate::journal::{sort_key, Journal};
 use crate::scores::{check, Checked};
 use crate::test_file::Question;
-use crate::works::{
-    attempt_max, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
+use crate::works::{matching_outcome, attempt_max, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
     Review, ShortData, Work,
 };
 use serde::Serialize;
@@ -105,6 +104,8 @@ pub struct LateReport {
     pub after_class_report: bool,
     /// С телефона, с которого ученика сбросили.
     pub old_phone: bool,
+    /// Какой телефон прислал: по нему учитель решает, если ответов на вопрос несколько.
+    pub sender_id: String,
     /// Через сколько после конца попытки пришёл ответ.
     pub delay_ms: u64,
     /// None — учитель ещё не решил.
@@ -180,7 +181,14 @@ fn question_report(
         (Some(r), "essay") => r.score.min(q.points),
         _ => checked.earned,
     };
-    let key = if reveal_correct { answer_key(q) } else { None };
+    let mut key = if reveal_correct { answer_key(q) } else { None };
+    if let (Some(k), "matching", Some(a)) = (&mut key, q.kind.as_str(), &given) {
+        let (results, right) = matching_outcome(&MatchingData::of(q), a);
+        // Старые попытки проверены по id — для них верная часть своя у каждой пары.
+        if results == checked.parts {
+            *k = serde_json::json!(right);
+        }
+    }
     let order = attempt.option_order.get(&q.id);
     let options = match order {
         Some(ids) => ids.iter().filter_map(|id| q.options.iter().find(|o| &o.id == id)).collect(),
@@ -203,7 +211,7 @@ fn question_report(
         parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze").then(|| {
             let mut parts = public_data(q, &attempt.option_order);
             // Какие пропуски и пары верны — только если учитель показывает правильные ответы.
-            if reveal_correct && q.kind != "ordering" {
+            if reveal_correct && q.kind != "ordering" && (given.is_none() || !checked.parts.is_empty()) {
                 let results: serde_json::Map<String, serde_json::Value> = match q.kind.as_str() {
                     "matching" => MatchingData::of(q).pairs.into_iter().map(|p| p.id).collect::<Vec<_>>(),
                     _ => ClozeData::of(q).ordered().into_iter().map(|g| g.id.clone()).collect(),
@@ -250,6 +258,7 @@ pub fn late_reports(journal: &Journal, work: &Work, attempt: &Attempt) -> AppRes
                 after_report: late.after_report,
                 after_class_report: late.after_class_report,
                 old_phone: late.old_phone,
+                sender_id: late.sender_id,
                 delay_ms: late.received_at.saturating_sub(attempt.submitted_at.unwrap_or(late.received_at)),
                 accepted: late.accepted,
             })
@@ -456,7 +465,8 @@ fn wrong_answers(q: &Question, answers: &[(&Answer, &Checked)]) -> Vec<WrongAnsw
                             continue;
                         }
                         if let Some(r) = rights.iter().find(|r| r.id == chosen) {
-                            add(format!("{}→{}", p.id, r.id), format!("{} → {}", p.left, r.text));
+                            // Одинаковые на вид пары — одна ошибка.
+                            add(format!("{:?}→{:?}", (&p.left, &p.left_image_id), (&r.text, &r.image_id)), format!("{} → {}", p.left, r.text));
                         }
                     }
                 }
@@ -769,5 +779,34 @@ mod tests {
 
         let stats = question_stats(&j, &w).unwrap();
         assert_eq!((stats[0].reviewed, stats[0].correct, stats[0].avg_score), (1, 1, Some(3.0)));
+    }
+
+    #[test]
+    fn matching_with_equal_right_parts_is_reported_by_content() {
+        let j = Journal::in_memory().unwrap();
+        let mut doc = crate::works::tests::sample_doc();
+        doc.questions.truncate(1);
+        let q = &mut doc.questions[0];
+        (q.kind, q.options) = ("matching".into(), Vec::new());
+        q.data = serde_json::json!({ "pairs": [
+            { "id": "1", "left": "2", "right": "чётное" }, { "id": "2", "left": "4", "right": "чётное" }, { "id": "3", "left": "5", "right": "нечётное" }
+        ] });
+        let l = j.start_lesson(crate::lessons::LessonMode::Open, None, None, 1_000).unwrap();
+        let w = j.start_work(&l.id, &doc, None, &WorkSettings::default(), None, 2_000).unwrap();
+        // Второй ученик ошибся так же, но другим «чётным».
+        for (name, given) in [("Иванов Иван", ["2", "3", "1"]), ("Петров Пётр", ["1", "3", "2"])] {
+            let req = crate::lessons::JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) };
+            let p = j.join_lesson(&req, 1_000).unwrap().participant;
+            let a = j.open_attempt(&w, &p.id, 3_000).unwrap();
+            let answer = Answer::Map(["1", "2", "3"].iter().zip(given).map(|(l, r)| (l.to_string(), r.to_string())).collect());
+            j.save_answer(&w, &a, "q1", &answer, 4_000).unwrap();
+            j.submit_attempt(&w, &a, 5_000).unwrap();
+            let a = j.attempt(&w.id, &p.id).unwrap().unwrap();
+            let r = attempt_report(&j, &w, &a, name, true).unwrap();
+            assert_eq!(r.questions[0].parts.as_ref().unwrap()["results"], serde_json::json!({ "1": true, "2": false, "3": false }));
+            assert_eq!(r.questions[0].key.as_ref().unwrap()["1"], given[0], "верная часть — та, что названа");
+        }
+        let stats = question_stats(&j, &w).unwrap();
+        assert_eq!(stats[0].wrong_answers.iter().map(|w| w.count).collect::<Vec<_>>(), [2, 2], "ошибки одни и те же");
     }
 }

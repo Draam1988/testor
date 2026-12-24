@@ -4,7 +4,7 @@ use crate::error::{AppError, AppResult};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Метка файла Тестора в заголовке SQLite (PRAGMA application_id): "TSTR".
@@ -53,6 +53,35 @@ pub struct Variant {
 }
 
 impl TestDoc {
+    /// Один и тот же рисунок, загруженный дважды, получает один id: ученик их не различит.
+    pub fn unify_images(&mut self) {
+        let mut first: HashMap<&str, &String> = HashMap::new();
+        let mut same: HashMap<String, String> = HashMap::new();
+        for (id, asset) in &self.assets {
+            match first.get(asset.data.as_str()) {
+                Some(known) => {
+                    same.insert(id.clone(), (*known).clone());
+                }
+                None => {
+                    first.insert(&asset.data, id);
+                }
+            }
+        }
+        if same.is_empty() {
+            return;
+        }
+        let rename = |id: &mut Option<String>| {
+            if let Some(known) = id.as_ref().and_then(|id| same.get(id)) {
+                *id = Some(known.clone());
+            }
+        };
+        for q in &mut self.questions {
+            rename(&mut q.image_id);
+            q.options.iter_mut().for_each(|o| rename(&mut o.image_id));
+            rename_image_ids(&mut q.data, &same);
+        }
+    }
+
     /// Вопросы варианта в его порядке; если вариантов нет — все вопросы.
     pub fn variant_questions(&self, variant_id: Option<&str>) -> Vec<&Question> {
         match (variant_id, self.variants.is_empty()) {
@@ -140,6 +169,26 @@ CREATE TABLE options (
 );
 CREATE TABLE assets (id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL);
 ";
+
+/// Подменяет id картинок в настройках типа.
+fn rename_image_ids(v: &mut serde_json::Value, same: &HashMap<String, String>) {
+    match v {
+        serde_json::Value::Object(map) => {
+            for (k, x) in map.iter_mut() {
+                match x {
+                    serde_json::Value::String(id) if k.ends_with("imageId") || k.ends_with("ImageId") => {
+                        if let Some(first) = same.get(id.as_str()) {
+                            *id = first.clone();
+                        }
+                    }
+                    _ => rename_image_ids(x, same),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|x| rename_image_ids(x, same)),
+        _ => {}
+    }
+}
 
 /// Картинки в настройках типа: любые строковые поля, имя которых оканчивается на `imageId`.
 fn collect_image_ids(v: &serde_json::Value, out: &mut HashSet<String>) {
@@ -547,5 +596,22 @@ mod tests {
         save(&plain, &sample(), 1).unwrap();
         assert!(load(&plain).unwrap().variants.is_empty());
         assert_eq!(read_meta(&plain).unwrap().variant_count, 1);
+    }
+
+    #[test]
+    fn same_picture_uploaded_twice_is_one_picture() {
+        let picture = |data: &str| Asset { mime: "image/png".into(), data: data.into() };
+        let mut doc: TestDoc = serde_json::from_value(serde_json::json!({
+            "title": "Т", "assets": {},
+            "questions": [{ "id": "q", "type": "matching", "text": "?", "points": 1, "options": [], "imageId": "c",
+                "data": { "pairs": [{ "id": "1", "leftImageId": "b", "rightImageId": "a" }, { "id": "2", "rightImageId": "c" }] } }]
+        }))
+        .unwrap();
+        doc.assets = [("a", "AAAA"), ("b", "BBBB"), ("c", "AAAA")].map(|(id, data)| (id.to_string(), picture(data))).into();
+        doc.unify_images();
+        let q = &doc.questions[0];
+        assert_eq!(q.image_id.as_deref(), Some("a"));
+        assert_eq!(q.data["pairs"][0]["leftImageId"], "b");
+        assert_eq!(q.data["pairs"][1]["rightImageId"], "a");
     }
 }

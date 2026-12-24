@@ -11,6 +11,7 @@ use crate::lessons::{Lesson, Participant};
 use crate::test_file::{Question, TestDoc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -334,6 +335,12 @@ pub const QUESTION_KINDS: &[&str] = &["single", "multiple", "truefalse", "short"
 /// Самый длинный текстовый ответ (символов).
 const MAX_TEXT_ANSWER: usize = 200;
 
+/// Включено только настоящим `true`, как в `shortData` на стороне TypeScript: посторонний тип
+/// не должен отбросить остальные настройки вопроса.
+fn only_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
+}
+
 /// Настройки краткого ответа (`data` вопроса типа "short").
 #[derive(Deserialize, Default, Debug, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -341,10 +348,12 @@ pub struct ShortData {
     /// Верные записи ответа: «0,5», «1/2», «половина».
     pub answers: Vec<String>,
     /// Ответ обязан быть числом.
+    #[serde(deserialize_with = "only_true")]
     pub numeric: bool,
     /// Допуск для числа: |ответ − верный| ≤ tolerance.
     pub tolerance: Option<f64>,
     /// Только точная запись: 2/4 — не 1/2. Числовой режим и допуск не действуют.
+    #[serde(deserialize_with = "only_true")]
     pub exact: bool,
 }
 
@@ -494,24 +503,36 @@ fn looks_like(i: &Item) -> (String, Option<String>) {
 
 /// Какие пары «соответствия» составлены верно: id пары → верно ли. Сравнивается содержимое,
 /// а не id: «2 — чётное» и «4 — чётное» — ученик не может знать, какое «чётное» чьё.
-pub fn matching_results(d: &MatchingData, answer: &Answer) -> std::collections::BTreeMap<String, bool> {
-    let Answer::Map(given) = answer else { return Default::default() };
+pub fn matching_results(d: &MatchingData, answer: &Answer) -> BTreeMap<String, bool> {
+    matching_outcome(d, answer).0
+}
+
+/// То же и верная правая часть для каждой пары. У одинаковых левых это та, что ещё не названа.
+pub fn matching_outcome(d: &MatchingData, answer: &Answer) -> (BTreeMap<String, bool>, BTreeMap<String, String>) {
+    let given = |id: &str| if let Answer::Map(m) = answer { m.get(id) } else { None };
     let rights = d.rights();
     let left_of = |p: &Pair| looks_like(&Item { id: String::new(), text: p.left.clone(), image_id: p.left_image_id.clone() });
     let right_of = |id: &str| rights.iter().find(|i| i.id == id).map(looks_like);
     // Верные правые части для каждой левой; у одинаковых левых они общие.
-    let mut expected: Vec<_> = d.pairs.iter().map(|p| (left_of(p), right_of(&p.id))).collect();
-    d.pairs
-        .iter()
-        .map(|p| {
-            let chosen = given.get(&p.id).and_then(|id| right_of(id));
-            let found = chosen.and_then(|c| expected.iter().position(|(l, r)| *l == left_of(p) && r.as_ref() == Some(&c)));
-            if let Some(i) = found {
-                expected.remove(i);
+    let mut expected: Vec<_> = d.pairs.iter().map(|p| (left_of(p), p.id.as_str())).collect();
+    let mut key = BTreeMap::new();
+    for p in &d.pairs {
+        let Some(chosen) = given(&p.id) else { continue };
+        let look = right_of(chosen);
+        if let Some(i) = expected.iter().position(|(l, id)| look.is_some() && *l == left_of(p) && right_of(id) == look) {
+            expected.remove(i);
+            key.insert(p.id.clone(), chosen.clone());
+        }
+    }
+    let results = d.pairs.iter().map(|p| (p.id.clone(), key.contains_key(&p.id))).collect();
+    for p in &d.pairs {
+        if !key.contains_key(&p.id) {
+            if let Some(i) = expected.iter().position(|(l, _)| *l == left_of(p)) {
+                key.insert(p.id.clone(), expected.remove(i).1.to_string());
             }
-            (p.id.clone(), found.is_some())
-        })
-        .collect()
+        }
+    }
+    (results, key)
 }
 
 /// Ключ порядка вариантов пропуска с выбором в `option_order` попытки.
@@ -568,16 +589,16 @@ fn shown_order(q: &Question, shuffle_options: bool) -> Vec<String> {
             ids
         }
         "ordering" => {
-            let correct: Vec<String> = OrderingData::of(q).items.into_iter().map(|i| i.id).collect();
-            let mut ids = correct.clone();
-            // Перемешать так, чтобы порядок не совпал с правильным.
+            let items = OrderingData::of(q).items;
+            let mut shown = items.clone();
+            // Перемешать так, чтобы порядок не совпал с правильным на вид.
             for _ in 0..10 {
-                fastrand::shuffle(&mut ids);
-                if ids != correct {
+                fastrand::shuffle(&mut shown);
+                if !shown.iter().map(looks_like).eq(items.iter().map(looks_like)) {
                     break;
                 }
             }
-            ids
+            shown.into_iter().map(|i| i.id).collect()
         }
         _ => {
             let mut ids: Vec<String> = q.options.iter().map(|o| o.id.clone()).collect();
@@ -1041,7 +1062,9 @@ impl Journal {
             params![work_id],
             |r| r.get(0),
         )?;
-        let doc = Arc::new(serde_json::from_str::<TestDoc>(&json)?);
+        let mut doc = serde_json::from_str::<TestDoc>(&json)?;
+        doc.unify_images();
+        let doc = Arc::new(doc);
         let mut cache = self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= 8 {
             cache.clear();
@@ -2322,5 +2345,49 @@ pub(crate) mod tests {
         // Разные картинки с одинаковой подписью — разные элементы.
         o.data = serde_json::json!({ "items": [{ "id": "1", "text": "", "imageId": "i1" }, { "id": "2", "text": "", "imageId": "i2" }] });
         assert_eq!(grade_question(&o, &pick(&["2", "1"])), 0.0);
+    }
+
+    #[test]
+    fn exact_notation_is_graded() {
+        let mut q = matching_question();
+        q.kind = "short".into();
+        q.data = serde_json::json!({ "answers": ["1/2"], "numeric": true, "tolerance": 1.0, "exact": true });
+        let grade = |q: &Question, s: &str| grade_question(q, &Answer::Text(s.into()));
+        assert_eq!((grade(&q, "1 / 2"), grade(&q, "2/4"), grade(&q, "0,5")), (q.points, 0.0, 0.0));
+        assert_eq!(public_data(&q, &HashMap::new())["numeric"], false, "цифровая клавиатура не навязывается");
+        q.data["answers"] = serde_json::json!(["1 мая"]);
+        assert_eq!(question_problem(&q), None, "запись не обязана быть числом");
+        // Посторонний тип не отбрасывает ответы.
+        q.data = serde_json::json!({ "answers": ["1/2"], "exact": "да" });
+        assert_eq!(grade(&q, "2/4"), q.points);
+    }
+
+    #[test]
+    fn threshold_is_reached_exactly() {
+        let scale = GradeScale { five: 90.0, four: 58.0, three: 40.0 };
+        assert_eq!(scale.grade(100.0 * 14.5 / 25.0), 4);
+        assert_eq!(scale.grade(57.99), 3);
+    }
+
+    #[test]
+    fn matching_key_names_the_right_part_not_used_yet() {
+        let d: MatchingData = serde_json::from_value(serde_json::json!({
+            "pairs": [{ "id": "a", "left": "корень", "right": "2" }, { "id": "b", "left": "корень", "right": "−2" }],
+            "extras": [{ "id": "x", "text": "5" }]
+        }))
+        .unwrap();
+        let (results, key) = matching_outcome(&d, &map(&[("a", "b"), ("b", "x")]));
+        assert_eq!(results.into_values().collect::<Vec<_>>(), [true, false]);
+        assert_eq!(key.into_values().collect::<Vec<_>>(), ["b", "a"]);
+    }
+
+    #[test]
+    fn ordering_is_never_shown_already_solved() {
+        let mut q = matching_question();
+        q.kind = "ordering".into();
+        q.data = serde_json::json!({ "items": [{ "id": "1", "text": "ма" }, { "id": "2", "text": "ма" }, { "id": "3", "text": "!" }] });
+        for _ in 0..300 {
+            assert_eq!(grade_question(&q, &Answer::Choice(shown_order(&q, true))), 0.0);
+        }
     }
 }

@@ -12,8 +12,14 @@ pub struct ActivityEvent { pub id: String, pub at: u64, pub hidden: bool }
 pub struct ActivitySummary { pub count: u32, pub hidden_ms: u64, pub hidden: bool }
 
 impl Journal {
-    /// `Ok` — судьба каждого события решена, повторять пакет не нужно. Ошибка — не записано ничего.
+    #[cfg(test)]
     pub fn record_activity(&self, attempt: &Attempt, _work: &Work, events: &[ActivityEvent], now: u64) -> AppResult<()> {
+        self.record_activity_until(attempt, events, None, now)
+    }
+
+    /// `Ok` — судьба каждого события решена, повторять пакет не нужно. Ошибка — не записано ничего.
+    /// `until` — граница для погашенной подписи: события после сброса не принимаются.
+    pub fn record_activity_until(&self, attempt: &Attempt, events: &[ActivityEvent], until: Option<u64>, now: u64) -> AppResult<()> {
         self.atomic(|| {
             if events.len() > 100 { return Err(AppError::new("Слишком много событий в запросе")); }
             let tx = self.conn();
@@ -25,6 +31,7 @@ impl Journal {
                     |r| r.get::<_, Option<i64>>(0),
                 )?
                 .map(|t| t as u64);
+            let end = [ended, until].into_iter().flatten().min();
             let count: u32 = tx.query_row("SELECT COUNT(*) FROM activity_events WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
             let mut added = 0;
             for event in events {
@@ -32,21 +39,30 @@ impl Journal {
                 if event.id.is_empty() || event.id.len() > 100 { continue; }
                 let existing: Option<(u64, bool)> = tx.query_row("SELECT COALESCE(reported_at, at), hidden FROM activity_events WHERE attempt_id = ?1 AND event_id = ?2", params![attempt.id, event.id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))).optional()?;
                 if let Some((at, hidden)) = existing {
-                    if at != event.at || hidden != event.hidden { return Err(AppError::new("Событие уже сохранено с другими данными")); }
+                    if at != event.at.min(i64::MAX as u64) || hidden != event.hidden { return Err(AppError::new("Событие уже сохранено с другими данными")); }
                     continue;
                 }
                 if count + added >= 10_000 { continue; }
-                // Часы телефона перевели во время работы: событие было, но верить его времени нельзя.
-                let at = if event.at > now.saturating_add(5_000) {
-                    now
-                } else if event.at.saturating_add(5_000) < attempt.started_at {
-                    attempt.started_at
+                let named = i64::try_from(event.at).unwrap_or(i64::MAX);
+                let clock_is_wrong = event.at > now.saturating_add(5_000) || event.at.saturating_add(5_000) < attempt.started_at;
+                let at = if clock_is_wrong {
+                    // Событие было, но когда — неизвестно: берётся время получения. Если попытка уже
+                    // закончена — её конец: иначе уход пропал бы молча.
+                    now.min(end.unwrap_or(now))
                 } else {
-                    event.at
+                    event.at.min(now).max(attempt.started_at)
                 };
-                let reported = (at != event.at).then_some(i64::try_from(event.at).unwrap_or(i64::MAX));
                 // A late retry is allowed, but a finished attempt cannot accrue new time.
-                if ended.is_some_and(|end| at > end) { continue; }
+                if end.is_some_and(|end| at > end) { continue; }
+                // Сдвинутое событие не должно обогнать те, что телефон назвал позже: иначе возврат
+                // окажется раньше ухода.
+                let moved: Option<i64> = tx.query_row(
+                    "SELECT MAX(at) FROM activity_events WHERE attempt_id = ?1 AND reported_at < ?2",
+                    params![attempt.id, named],
+                    |r| r.get(0),
+                )?;
+                let at = at.max(moved.unwrap_or(0) as u64);
+                let reported = (at as i64 != named).then_some(named);
                 tx.execute("INSERT INTO activity_events (attempt_id, event_id, at, hidden, reported_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![attempt.id, event.id, at as i64, event.hidden, reported])?;
                 added += 1;
             }
@@ -57,21 +73,30 @@ impl Journal {
     pub fn activity_summary(&self, attempt: &Attempt, work: &Work, now: u64) -> AppResult<ActivitySummary> {
         let end = now.min(attempt.submitted_at.unwrap_or(now)).min(work.ended_at.unwrap_or(now));
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT at, hidden FROM activity_events WHERE attempt_id = ?1 ORDER BY at, COALESCE(reported_at, at), event_id")?;
-        let events = stmt.query_map([&attempt.id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, bool>(1)?)))?;
+        let mut stmt = conn.prepare("SELECT at, hidden, reported_at FROM activity_events WHERE attempt_id = ?1 ORDER BY at, COALESCE(reported_at, at), event_id")?;
+        let events = stmt.query_map([&attempt.id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, bool>(1)?, r.get::<_, Option<i64>>(2)?)))?;
         let mut result = ActivitySummary::default();
-        let mut since = None;
+        let mut since: Option<(u64, Option<i64>, u64)> = None;
+        let mut previous = attempt.started_at;
         for event in events {
-            let (at, hidden) = event?;
+            let (at, hidden, reported) = event?;
             if at > end { continue; }
             let at = at.max(attempt.started_at);
             match (hidden, since) {
-                (true, None) => { result.count += 1; since = Some(at); }
-                (false, Some(start)) => { result.hidden_ms += at.saturating_sub(start); since = None; }
+                (true, None) => { result.count += 1; since = Some((at, reported, previous)); }
+                (false, Some((start, left, before))) => {
+                    result.hidden_ms += match (left, reported) {
+                        // Часы сбиты у обоих событий: разность верна и тогда, но не длиннее, чем могло быть.
+                        (Some(left), Some(back)) => (back.saturating_sub(left).max(0) as u64).min(at.saturating_sub(before)),
+                        _ => at.saturating_sub(start),
+                    };
+                    since = None;
+                }
                 _ => {}
             }
+            previous = at;
         }
-        if let Some(start) = since { result.hidden_ms += end.saturating_sub(start); }
+        if let Some((start, ..)) = since { result.hidden_ms += end.saturating_sub(start); }
         result.hidden = since.is_some() && attempt.status == AttemptStatus::InProgress && work.ended_at.is_none();
         Ok(result)
     }
@@ -136,12 +161,41 @@ mod tests {
         // Повтор не задваивает и не считается конфликтом; негодный id не мешает соседям.
         j.record_activity(&attempt, &work, &[hide, event("", 44_000, true), show, event("3", 45_000, true)], 46_000).unwrap();
         assert_eq!(summary(46_000), ActivitySummary { count: 2, hidden_ms: 4000, hidden: true });
-        // Оба события пришли одним пакетом: порядок сохраняется, длительность неизвестна.
+        // Оба события пришли одним пакетом: порядок и длительность сохраняются.
         j.record_activity(&attempt, &work, &[event("4", 46_000, false), event("6", 700_000, true), event("5", 700_500, false)], 47_000).unwrap();
-        assert_eq!(summary(48_000), ActivitySummary { count: 3, hidden_ms: 4000, hidden: false });
-        // Время раньше начала работы.
+        assert_eq!(summary(48_000), ActivitySummary { count: 3, hidden_ms: 4500, hidden: false });
+        // Время раньше начала работы: уход не растягивается на всю работу.
         j.record_activity(&attempt, &work, &[event("0", 5, true)], 48_000).unwrap();
-        assert_eq!(summary(48_000).count, 3, "первый уход сдвинулся к началу работы");
+        assert_eq!(summary(49_000), ActivitySummary { count: 4, hidden_ms: 5500, hidden: true });
+        // Повтор события с невозможным временем — не конфликт.
+        let absurd = [event("max", u64::MAX, false)];
+        j.record_activity(&attempt, &work, &absurd, 50_000).unwrap();
+        j.record_activity(&attempt, &work, &absurd, 51_000).unwrap();
+        // Уход без связи дошёл после сдачи: он виден, хотя часы врут.
+        j.submit_attempt(&work, &attempt, 60_000).unwrap();
+        j.record_activity(&attempt, &work, &[event("7", 900_000, true), event("8", 903_000, false)], 70_000).unwrap();
+        let attempt = j.attempt(&work.id, &participant.id).unwrap().unwrap();
+        let total = j.activity_summary(&attempt, &work, 80_000).unwrap();
+        assert_eq!((total.count, total.hidden), (5, false));
+    }
+
+    /// Одно событие пакета попадает в допуск, другое — нет: возврат не должен стать раньше ухода.
+    #[test]
+    fn moved_events_keep_their_order() {
+        for (hidden, shown, now) in [(110_000, 113_000, 106_000), (24_000, 26_000, 50_000), (24_000, 35_000, 41_000)] {
+            let j = Journal::in_memory().unwrap();
+            let lesson = j.start_lesson(LessonMode::Open, None, None, 1000).unwrap();
+            let req = JoinRequest { lesson_id: lesson.id.clone(), student_id: None, name: Some("Тест Событий".into()), code: Some(lesson.join_code) };
+            let participant = j.join_lesson(&req, 1000).unwrap().participant;
+            let work = j.start_work(&lesson.id, &crate::works::tests::sample_doc(), None, &Default::default(), None, 2000).unwrap();
+            let attempt = j.open_attempt(&work, &participant.id, 30_000).unwrap();
+            let events = [ActivityEvent { id: "ушёл".into(), at: hidden, hidden: true }, ActivityEvent { id: "вернулся".into(), at: shown, hidden: false }];
+            j.record_activity(&attempt, &work, &events[..1], now).unwrap();
+            j.record_activity(&attempt, &work, &events, now + 1).unwrap();
+            let s = j.activity_summary(&attempt, &work, 600_000).unwrap();
+            assert_eq!((s.count, s.hidden), (1, false), "{hidden} {shown}");
+            assert!(s.hidden_ms <= 11_000, "{s:?}");
+        }
     }
 
     #[test]

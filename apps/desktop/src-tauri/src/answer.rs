@@ -17,13 +17,18 @@ pub enum Answer {
     Map(BTreeMap<String, String>),
 }
 
+/// Ни одного видимого знака.
+fn blank(s: &str) -> bool {
+    crate::answer_check::visible_text(s).trim().is_empty()
+}
+
 impl Answer {
     /// Ответ снят: ничего не выбрано, пустой текст, все пропуски пустые.
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Choice(ids) => ids.is_empty(),
-            Self::Text(t) => t.trim().is_empty(),
-            Self::Map(m) => m.values().all(|v| v.trim().is_empty()),
+            Self::Text(t) => blank(t),
+            Self::Map(m) => m.values().all(|v| blank(v)),
         }
     }
 

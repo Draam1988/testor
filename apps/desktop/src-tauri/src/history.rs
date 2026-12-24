@@ -211,7 +211,7 @@ pub struct ClassJournal {
 }
 
 /// Строки журнала: список класса по алфавиту или уникальные имена открытых уроков.
-fn journal_rows(journal: &Journal, class_id: Option<&str>, names: &[String]) -> AppResult<Vec<JournalStudent>> {
+fn journal_rows(journal: &Journal, class_id: Option<&str>, named: &[(String, String)]) -> AppResult<Vec<JournalStudent>> {
     match class_id {
         Some(id) => {
             let mut rows: Vec<JournalStudent> = journal
@@ -224,10 +224,9 @@ fn journal_rows(journal: &Journal, class_id: Option<&str>, names: &[String]) -> 
         }
         None => {
             let mut seen: Vec<JournalStudent> = Vec::new();
-            for name in names {
-                let key = sort_key(name);
-                if !seen.iter().any(|s| sort_key(&s.name) == key) {
-                    seen.push(JournalStudent { id: format!("имя:{key}"), name: name.clone() });
+            for (id, name) in named {
+                if !seen.iter().any(|s| &s.id == id) {
+                    seen.push(JournalStudent { id: id.clone(), name: name.clone() });
                 }
             }
             seen.sort_by_key(|s| sort_key(&s.name));
@@ -262,15 +261,22 @@ pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<Cla
     };
 
     let mut cells = Vec::new();
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<(String, String)> = Vec::new();
     let mut columns = Vec::with_capacity(work_ids.len());
     for work_id in work_ids {
         let results = work_results(journal, &work_id)?;
+        let mut in_work: HashMap<String, u32> = HashMap::new();
         for row in &results.rows {
-            names.push(row.name.clone());
             let row_id = match (&row.student_id, class_id) {
                 (Some(sid), Some(_)) => sid.clone(),
-                _ => format!("имя:{}", sort_key(&row.name)),
+                _ => {
+                    let id = format!("имя:{}", sort_key(&row.name));
+                    // Два участника одной работы под одним на вид именем — две строки: иначе одна оценка пропадёт.
+                    let n = in_work.entry(id.clone()).and_modify(|n| *n += 1).or_insert(1);
+                    let id = if *n > 1 { format!("{id}#{n}") } else { id };
+                    names.push((id.clone(), row.name.clone()));
+                    id
+                }
             };
             cells.push(JournalCell {
                 row_id,
@@ -966,5 +972,22 @@ mod tests {
         assert_eq!(m.columns.len(), 2);
         let row_id = &m.rows[0].id;
         assert_eq!(m.cells.iter().filter(|c| c.row_id == *row_id).count(), 2, "обе работы в строке");
+    }
+
+    /// В старом журнале в одной работе бывают двое с неотличимыми именами: обе оценки видны.
+    #[test]
+    fn two_pupils_with_look_alike_names_keep_their_rows() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1_000).unwrap();
+        let w = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 100).unwrap();
+        for name in ["Петров Пётр", "Иванов Иван"] {
+            let req = JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some(name.into()), code: Some(l.join_code.clone()) };
+            let p = j.join_lesson(&req, 10).unwrap().participant;
+            j.open_attempt(&w, &p.id, 110).unwrap();
+        }
+        j.conn().execute("UPDATE participants SET name = 'Иванoв Иван' WHERE name LIKE 'Петров%'", []).unwrap();
+        let m = class_journal(&j, None).unwrap();
+        assert_eq!((m.rows.len(), m.cells.len()), (2, 2));
+        assert!(m.rows.iter().all(|r| m.cells.iter().filter(|c| c.row_id == r.id).count() == 1));
     }
 }

@@ -13,6 +13,8 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, PartialEq)]
 pub struct LateAnswer {
     pub question_id: String,
+    /// Подпись телефона, который прислал ответ.
+    pub sender_id: String,
     pub answer: Answer,
     pub received_at: u64,
     /// К этому моменту ученик уже открывал разбор с верными ответами.
@@ -42,17 +44,17 @@ impl Journal {
         answers: &HashMap<String, Answer>,
         now: u64,
     ) -> AppResult<LateOutcome> {
-        self.store_late_answers(participant, work_id, answers, false, now)
+        self.store_late_answers(participant, work_id, answers, (&participant.id, false), now)
     }
 
     /// Принимает неотправленные ответы закрытой попытки. Повтор безопасен: первый присланный
-    /// ответ на вопрос остаётся, поэтому подменить его позже нельзя.
+    /// телефоном ответ на вопрос остаётся, поэтому подменить его позже нельзя.
     pub(crate) fn store_late_answers(
         &self,
         participant: &Participant,
         work_id: &str,
         answers: &HashMap<String, Answer>,
-        old_phone: bool,
+        (sender_id, old_phone): (&str, bool),
         now: u64,
     ) -> AppResult<LateOutcome> {
         self.atomic(|| {
@@ -65,6 +67,9 @@ impl Journal {
             let saved = self.answers(&attempt.id)?;
             let report_seen: bool =
                 self.conn().query_row("SELECT report_seen_at IS NOT NULL FROM attempts WHERE id = ?1", [&attempt.id], |r| r.get(0))?;
+            // Засчитанный учителем поздний ответ — не «данный вовремя»: ответ другого телефона учитель тоже увидит.
+            let accepted: Vec<String> =
+                self.late_answers(&attempt.id)?.into_iter().filter(|l| l.accepted == Some(true)).map(|l| l.question_id).collect();
             for (qid, answer) in answers {
                 let Some(q) = doc.questions.iter().find(|q| &q.id == qid && attempt.question_order.contains(qid)) else { continue };
                 let answer = if q.kind == "matching" {
@@ -81,14 +86,14 @@ impl Journal {
                     || check_answer(q, &answer).is_err()
                     // Потерялось только подтверждение: ответ дошёл вовремя.
                     || on_time == Some(&answer)
-                    || (work.settings.lock_answers && on_time.is_some())
+                    || (work.settings.lock_answers && on_time.is_some() && !accepted.contains(qid))
                 {
                     continue;
                 }
                 self.conn().execute(
-                    "INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report, old_phone)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
-                    params![attempt.id, qid, serde_json::to_string(&answer)?, now as i64, report_seen, old_phone],
+                    "INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report, old_phone, sender_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+                    params![attempt.id, qid, serde_json::to_string(&answer)?, now as i64, report_seen, old_phone, sender_id],
                 )?;
             }
             Ok(LateOutcome::Stored(self.late_not_counted(&attempt.id)?))
@@ -101,16 +106,17 @@ impl Journal {
             "SELECT question_id, option_ids, received_at, after_report, accepted,
                     received_at >= (SELECT MIN(o.report_seen_at) FROM attempts o
                                     JOIN attempts mine ON mine.work_id = o.work_id WHERE mine.id = attempt_id),
-                    old_phone
-             FROM late_answers WHERE attempt_id = ?1",
+                    old_phone, sender_id
+             FROM late_answers WHERE attempt_id = ?1 ORDER BY received_at, sender_id",
         )?;
         let rows = stmt.query_map([attempt_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?, r.get::<_, Option<bool>>(5)?, r.get(6)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?, r.get::<_, Option<bool>>(5)?, r.get(6)?, r.get(7)?))
         })?;
         rows.map(|row| {
-            let (question_id, json, received_at, after_report, accepted, after_class, old_phone) = row?;
+            let (question_id, json, received_at, after_report, accepted, after_class, old_phone, sender_id) = row?;
             Ok(LateAnswer {
                 question_id,
+                sender_id,
                 answer: serde_json::from_str(&json)?,
                 received_at: received_at as u64,
                 after_report,
@@ -131,10 +137,11 @@ impl Journal {
         )?)
     }
 
-    /// Поздние ответы, не вошедшие в балл: и нерешённые, и отклонённые.
+    /// Вопросы, поздний ответ на которые не вошёл в балл: не решён или отклонён.
     pub fn late_not_counted(&self, attempt_id: &str) -> AppResult<u32> {
         Ok(self.conn().query_row(
-            "SELECT COUNT(*) FROM late_answers WHERE attempt_id = ?1 AND accepted IS NOT 1",
+            "SELECT COUNT(*) FROM (SELECT 1 FROM late_answers WHERE attempt_id = ?1
+                                   GROUP BY question_id HAVING MAX(COALESCE(accepted, 0)) = 0)",
             [attempt_id],
             |r| r.get(0),
         )?)
@@ -143,29 +150,29 @@ impl Journal {
     /// Решение учителя по одному позднему ответу. Только по тому, что он видел: пока открыта
     /// работа ученика, могли прийти новые. Засчитанный заменяет прежний ответ на вопрос, балл
     /// пересчитывается; отклонённый можно засчитать позже, обратно — нельзя.
-    /// `old_phone` — какой из двух ответов на вопрос: прежнего телефона или нынешнего.
-    pub fn decide_late(&self, work_id: &str, participant_id: &str, question_id: &str, old_phone: bool, accept: bool) -> AppResult<()> {
+    /// `sender_id` — ответ какого телефона: на один вопрос их может быть несколько, засчитан — один.
+    pub fn decide_late(&self, work_id: &str, participant_id: &str, question_id: &str, sender_id: &str, accept: bool) -> AppResult<()> {
         self.atomic(|| {
             let attempt = self.attempt(work_id, participant_id)?.ok_or_else(|| AppError::new("У ученика нет работы"))?;
             let changed = self.conn().execute(
                 "UPDATE late_answers SET accepted = ?4
-                 WHERE attempt_id = ?1 AND question_id = ?2 AND old_phone = ?3 AND accepted IS NOT 1",
-                params![attempt.id, question_id, old_phone, accept],
+                 WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id = ?3 AND accepted IS NOT 1",
+                params![attempt.id, question_id, sender_id, accept],
             )?;
             if accept && changed > 0 {
                 // Прежняя оценка учителя относилась к прежнему тексту ответа.
                 self.conn().execute(
                     "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at)
                      SELECT attempt_id, question_id, option_ids, received_at FROM late_answers
-                     WHERE attempt_id = ?1 AND question_id = ?2 AND old_phone = ?3
+                     WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id = ?3
                      ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = excluded.option_ids,
                        answered_at = excluded.answered_at, manual_score = NULL, comment = NULL, reviewed_at = NULL",
-                    params![attempt.id, question_id, old_phone],
+                    params![attempt.id, question_id, sender_id],
                 )?;
-                // Засчитан один из двух: прежде засчитанный ответ другого телефона заменён.
+                // По вопросу решено: ответы других телефонов на него не засчитаны.
                 self.conn().execute(
-                    "UPDATE late_answers SET accepted = 0 WHERE attempt_id = ?1 AND question_id = ?2 AND old_phone <> ?3 AND accepted = 1",
-                    params![attempt.id, question_id, old_phone],
+                    "UPDATE late_answers SET accepted = 0 WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id <> ?3",
+                    params![attempt.id, question_id, sender_id],
                 )?;
                 self.store_scores(&*self.work_doc(work_id)?, &attempt.id, Some(question_id))?;
             }
@@ -175,7 +182,9 @@ impl Journal {
 
     #[cfg(test)]
     pub fn decide_late_answer(&self, work_id: &str, participant_id: &str, question_id: &str, accept: bool) -> AppResult<()> {
-        self.decide_late(work_id, participant_id, question_id, false, accept)
+        let attempt = self.attempt(work_id, participant_id)?.unwrap();
+        let sender = self.late_answers(&attempt.id)?.into_iter().find(|l| l.question_id == question_id).map(|l| l.sender_id);
+        self.decide_late(work_id, participant_id, question_id, &sender.unwrap_or_default(), accept)
     }
 
     #[cfg(test)]

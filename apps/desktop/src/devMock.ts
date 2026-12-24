@@ -198,8 +198,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       reviewed: 0,
       avgScore: null,
     })),
-  late_answer_decide: ({ questionId, accept }) => {
-    lateDecisions[questionId] = accept;
+  late_answer_decide: ({ questionId, senderId, accept }) => {
+    lateDecisions[questionId + senderId] = accept;
   },
   attempt_detail: ({ participantId }) => {
     const p = participants.find((p) => p.id === participantId);
@@ -220,7 +220,8 @@ const handlers: Record<string, (args: any) => unknown> = {
         afterReport: i === 0,
         afterClassReport: true,
         oldPhone: true,
-        accepted: lateDecisions[q.id] ?? null,
+        senderId: "old",
+        accepted: lateDecisions[q.id + "old"] ?? null,
         question: {
           number: i + 1, id: q.id, type: q.type, text: q.text, imageId: null, points: q.points, earned: 0, answered: true,
           isCorrect: false, review: null, pending: false, parts: null, given: null, key: null,
