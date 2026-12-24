@@ -225,13 +225,24 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
       });
       if (ok !== "delete") return;
     }
-    const rest = doc.questions.filter((q) => q.id !== question.id);
-    const questions = rest.length ? rest : [newQuestion()];
-    update((d) => ({ ...d, questions }));
+    // Пока спрашивали, тест мог измениться (дошла картинка): убираем вопрос из нынешнего.
+    let questions: Question[] = [];
+    update((d) => {
+      const rest = d.questions.filter((q) => q.id !== question.id);
+      questions = rest.length ? rest : [newQuestion()];
+      return { ...d, questions };
+    });
     setSelectedId(questions[Math.min(index, questions.length - 1)].id);
   };
 
-  const addImage = async (questionId: string, file: File, attach: Parameters<AddImage>[1]) => {
+  /** Картинки, которые ещё сжимаются: сохранение и уход их дожидаются. */
+  const images = useRef(new Set<Promise<void>>());
+  const imagesReady = () => Promise.all(images.current);
+  const addImage = (questionId: string, file: File, attach: Parameters<AddImage>[1]) => {
+    const adding = placeImage(questionId, file, attach).finally(() => images.current.delete(adding));
+    images.current.add(adding);
+  };
+  const placeImage = async (questionId: string, file: File, attach: Parameters<AddImage>[1]) => {
     try {
       const asset = await imageToAsset(file);
       // Пока картинка сжималась, могли сменить вопрос или вариант: правится весь тест, какой он сейчас.
@@ -251,9 +262,11 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
 
   const save = useCallback(
     async (asNew = false): Promise<boolean> => {
+      await imagesReady();
       if (!docRef.current.title.trim()) {
         setError("Введите название теста — по нему тест ищут в библиотеке и узнают ученики.");
-        titleRef.current?.focus();
+        // Окно «Сохранить?» ещё закрывается, поля под ним пока недоступны.
+        setTimeout(() => titleRef.current?.focus());
         return false;
       }
       let target = path;
@@ -304,6 +317,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
 
   /** Спрашивает о несохранённых изменениях. true — можно уходить. */
   const confirmLeave = useCallback(async () => {
+    await imagesReady();
     if (revRef.current === savedRevRef.current) return true;
     const choice = await ask(
       path
@@ -352,9 +366,11 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
   // Горячие клавиши: Cmd/Ctrl+S — сохранить, +Shift — сохранить как; Cmd/Ctrl+Z — отмена, +Shift / Ctrl+Y — повтор.
   const travelRef = useRef(travel);
   travelRef.current = travel;
-  // Поверх редактора открыто окно: сочетания клавиш относятся к нему, а не к тесту под ним.
+  // Поверх редактора открыто окно: сочетания клавиш относятся к нему, а не к тесту под ним. Сам редактор
+  // на это время недоступен (inert): стек отмены у браузера один на страницу и достал бы до его полей.
+  const isCovered = !!dialog || distributing || quickInput || printing || preview;
   const covered = useRef(false);
-  covered.current = !!dialog || distributing || quickInput || printing || preview;
+  covered.current = isCovered;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
@@ -367,8 +383,8 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         const target = e.target as HTMLElement | null;
         if (target?.closest?.(".formula-pop")) return;
         if (covered.current) {
-          // В полях окна — своя отмена; вне их — никакой, иначе она достанется полям под окном.
-          if (!target?.matches?.("input, textarea")) e.preventDefault();
+          // В текстовых полях окна — своя отмена; вне их — никакой, иначе она достанется полям под окном.
+          if (!target?.matches?.("textarea, input:not([type=checkbox], [type=radio])")) e.preventDefault();
           return;
         }
         // Перехватываем и в полях ввода: иначе отмена поля и история теста разойдутся.
@@ -433,7 +449,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
   useEffect(() => {
     const win = getCurrentWindow();
     const unlisten = win.onCloseRequested(async (e) => {
-      if (revRef.current === savedRevRef.current) return;
+      if (revRef.current === savedRevRef.current && !images.current.size) return;
       e.preventDefault();
       if (await confirmLeave()) await win.destroy();
     });
@@ -450,6 +466,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
 
   /** «Раздать»: несохранённые изменения раздаются как есть, но сначала предлагаем сохранить. */
   const distribute = async () => {
+    await imagesReady();
     if (revRef.current !== savedRevRef.current) {
       const choice = await ask({
         title: "Сохранить тест перед раздачей?",
@@ -498,7 +515,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
 
   return (
     <div className="editor">
-      <header className="editor-head">
+      <header className="editor-head" inert={isCovered}>
         <button className="btn btn-ghost ink" onClick={back} title="К библиотеке тестов">
           <Icon name="back" /> Тесты
         </button>
@@ -543,7 +560,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         </div>
       </header>
 
-      <div className="editor-meta">
+      <div className="editor-meta" inert={isCovered}>
         <label className="meta-field">
           <span className="label">Предмет</span>
           <input
@@ -617,17 +634,19 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         </div>
       )}
 
-      <VariantBar
-        variants={fullDoc.variants}
-        activeId={activeVariant}
-        onSelect={goVariant}
-        onAdd={addNewVariant}
-        onDuplicate={duplicateCurrentVariant}
-        onRename={(id, name) => commit(renameVariant(docRef.current, id, name), `variant.${id}`)}
-        onDelete={removeVariant}
-      />
+      <div inert={isCovered}>
+        <VariantBar
+          variants={fullDoc.variants}
+          activeId={activeVariant}
+          onSelect={goVariant}
+          onAdd={addNewVariant}
+          onDuplicate={duplicateCurrentVariant}
+          onRename={(id, name) => commit(renameVariant(docRef.current, id, name), `variant.${id}`)}
+          onDelete={removeVariant}
+        />
+      </div>
 
-      <div className="editor-body">
+      <div className="editor-body" inert={isCovered}>
         <QuestionList
           questions={doc.questions}
           selectedId={question?.id ?? ""}
