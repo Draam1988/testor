@@ -56,11 +56,22 @@ pub struct Room {
     contacts: Mutex<HashMap<String, u64>>,
     /// Подтвердили, что телефон подготовлен. Живёт в памяти: после перезапуска телефон повторит.
     ready: Mutex<HashSet<String>>,
-    app: Option<AppHandle>,
+    /// Сообщить окну учителя, что в комнате что-то изменилось.
+    tell_teacher: Option<TellTeacher>,
 }
+
+type TellTeacher = Box<dyn Fn() + Send + Sync>;
 
 impl Room {
     pub fn new(app: Option<AppHandle>) -> Arc<Self> {
+        Self::with_teacher(app.map(|app| -> TellTeacher {
+            Box::new(move || {
+                let _ = app.emit(TEACHER_EVENT, ());
+            })
+        }))
+    }
+
+    pub(crate) fn with_teacher(tell_teacher: Option<TellTeacher>) -> Arc<Self> {
         let (tx, _) = broadcast::channel(64);
         Arc::new(Self {
             tx,
@@ -68,7 +79,7 @@ impl Room {
             polled: Mutex::new(HashMap::new()),
             contacts: Mutex::new(HashMap::new()),
             ready: Mutex::new(HashSet::new()),
-            app,
+            tell_teacher,
         })
     }
 
@@ -88,8 +99,8 @@ impl Room {
     }
 
     pub fn notify_teacher(&self) {
-        if let Some(app) = &self.app {
-            let _ = app.emit(TEACHER_EVENT, ());
+        if let Some(tell) = &self.tell_teacher {
+            tell();
         }
     }
 

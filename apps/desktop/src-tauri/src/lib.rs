@@ -16,6 +16,8 @@ mod lessons;
 mod library;
 mod net;
 #[cfg(test)]
+mod load_tests;
+#[cfg(test)]
 mod race_tests;
 mod recent;
 mod reports;
