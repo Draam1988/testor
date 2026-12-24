@@ -41,18 +41,20 @@ export function History() {
   }, [copiesOpen, restoring]);
   const [dialog, ask] = useDialog();
 
-  const load = () =>
+  const load = () => {
     historyOverview()
       .then(setLessons)
       .catch((e) => setError(String(e)));
-
-  useEffect(() => {
+    // Удалённый класс исчезает из списка вместе со своей последней работой.
     historyClasses()
       .then((list) => {
         setClasses(list);
-        setClassId((cur) => cur === undefined ? list[0]?.id ?? null : cur);
+        setClassId((cur) => (cur === null || list.some((c) => c.id === cur) ? (cur as string | null) : list[0]?.id ?? null));
       })
       .catch((e) => setError(String(e)));
+  };
+
+  useEffect(() => {
     load();
   }, [workId]);
 
@@ -131,6 +133,7 @@ export function History() {
               key={classId ?? "open"}
               classId={classId}
               classLabel={selectedClass?.name ?? "Без класса"}
+              removed={selectedClass?.removed}
               subject={subject}
               onSubjectChange={setSubject}
               onOpenWork={setWorkId}

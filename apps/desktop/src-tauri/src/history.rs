@@ -557,6 +557,13 @@ pub fn export_class_xlsx(
         })
         .collect::<AppResult<Vec<_>>>()?;
 
+    // Удалённый без оценок в выбранных работах — строка из одних прочерков, её нет и в окне.
+    let rows: Vec<_> = matrix
+        .rows
+        .iter()
+        .filter(|s| !s.removed || selected.iter().any(|(c, _)| cells.contains_key(&(s.id.as_str(), c.work_id.as_str()))))
+        .collect();
+
     let title = Format::new().set_bold().set_font_size(15);
     let hint = Format::new().set_font_color(0x605d5d).set_align(FormatAlign::VerticalCenter);
     let grid = Format::new().set_border(FormatBorder::Thin).set_border_color(0xe1ded7).set_align(FormatAlign::VerticalCenter);
@@ -596,7 +603,7 @@ pub fn export_class_xlsx(
             sheet.write_string_with_format(3, col, &work.title, &work_header)?;
             sheet.write_string_with_format(4, col, subject, &header)?;
 
-            for (i, student) in matrix.rows.iter().enumerate() {
+            for (i, student) in rows.iter().enumerate() {
                 let row = FIRST_STUDENT_ROW + i as u32;
                 match cells.get(&(student.id.as_str(), work.work_id.as_str())) {
                     None => sheet.write_string_with_format(row, col, "—", &missing)?,
@@ -614,7 +621,7 @@ pub fn export_class_xlsx(
             col += 1;
         }
     }
-    for (i, student) in matrix.rows.iter().enumerate() {
+    for (i, student) in rows.iter().enumerate() {
         let label = if student.removed { format!("{} (удалён из класса)", student.name) } else { student.name.clone() };
         sheet.write_string_with_format(FIRST_STUDENT_ROW + i as u32, 0, label, &name)?;
     }

@@ -23,12 +23,15 @@ interface Detail {
 export function ClassMatrix({
   classId,
   classLabel,
+  removed = false,
   subject,
   onSubjectChange,
   onOpenWork,
 }: {
   classId: string | null;
   classLabel: string;
+  /** Класс удалён: в имени файла это видно, чтобы не спутать с новым тёзкой. */
+  removed?: boolean;
   subject: string;
   onSubjectChange: (subject: string) => void;
   onOpenWork: (workId: string) => void;
@@ -80,7 +83,7 @@ export function ClassMatrix({
     setExportError(null);
     setNotice(null);
     try {
-      const path = await chooseResultsPath(`Журнал — ${classLabel} — ${label}`);
+      const path = await chooseResultsPath(`Журнал — ${classLabel}${removed ? " (удалён)" : ""} — ${label}`);
       if (!path) return;
       const works = columns.map(({ workId, startedAt }) => ({
         workId,
@@ -101,6 +104,8 @@ export function ClassMatrix({
     return percents.length ? Math.round(percents.reduce((a, b) => a + b, 0) / percents.length) : null;
   };
 
+  // Удалённый, у которого в выбранных работах ничего нет, — строка из одних прочерков.
+  const rows = (data?.rows ?? []).filter((row) => !row.removed || columns.some((c) => cellFor(row.id, c.workId)));
   const waitingOf = (workId: string) => (data?.cells ?? []).filter((c) => c.workId === workId && c.pendingReview).length;
 
   if (error) return <div className="alert">{error}</div>;
@@ -150,7 +155,7 @@ export function ClassMatrix({
             </tr>
           </thead>
           <tbody>
-            {data.rows.map((row, i) => (
+            {rows.map((row, i) => (
               <tr key={row.id}>
                 <td className="jm-name">
                   <span className="muted num jm-n">{i + 1}</span> {row.name}
