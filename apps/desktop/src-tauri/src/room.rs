@@ -6,7 +6,7 @@ use crate::journal::Journal;
 use crate::lessons::{Lesson, LessonMode, Participant};
 use crate::works::{AttemptProgress, AttemptStatus, CodeTarget, Work};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -54,6 +54,8 @@ pub struct Room {
     polled: Mutex<HashMap<String, Instant>>,
     /// Когда программа последний раз слышала телефон (часы программы) — для журнала связи.
     contacts: Mutex<HashMap<String, u64>>,
+    /// Подтвердили, что телефон подготовлен. Живёт в памяти: после перезапуска телефон повторит.
+    ready: Mutex<HashSet<String>>,
     app: Option<AppHandle>,
 }
 
@@ -65,6 +67,7 @@ impl Room {
             online: Mutex::new(HashMap::new()),
             polled: Mutex::new(HashMap::new()),
             contacts: Mutex::new(HashMap::new()),
+            ready: Mutex::new(HashSet::new()),
             app,
         })
     }
@@ -92,6 +95,16 @@ impl Room {
     /// Телефон отозвался: сообщением, ответом на ping или запросом.
     pub fn heard(&self, participant_id: &str) {
         self.contacts.lock().unwrap_or_else(|e| e.into_inner()).insert(participant_id.to_string(), crate::now_ms());
+    }
+
+    pub fn set_ready(&self, participant_id: &str) {
+        if self.ready.lock().unwrap_or_else(|e| e.into_inner()).insert(participant_id.to_string()) {
+            self.notify_teacher();
+        }
+    }
+
+    pub fn is_ready(&self, participant_id: &str) -> bool {
+        self.ready.lock().unwrap_or_else(|e| e.into_inner()).contains(participant_id)
     }
 
     pub fn contacts(&self) -> HashMap<String, u64> {
@@ -167,6 +180,8 @@ pub struct RosterEntry {
     pub progress: Option<AttemptProgress>,
     /// Сколько раз учитель напоминал ученику («Проснись!») за урок.
     pub warnings: u32,
+    /// Ученик подтвердил, что телефон подготовлен к работе.
+    pub ready: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -228,6 +243,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         work_id: work_of.get(&p.id).cloned(),
         progress: progress_of(&p.id),
         warnings: p.warnings,
+        ready: room.is_ready(&p.id),
     };
 
     let entries = match (lesson.mode, lesson.class_id.as_deref()) {
@@ -250,6 +266,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
                         presence: Presence::Absent,
                         progress: None,
                         warnings: 0,
+                        ready: false,
                     },
                 })
                 .collect();

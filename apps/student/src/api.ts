@@ -42,6 +42,7 @@ export const getState = (token: string | null, code: string | null) => request<S
 export const join = (req: JoinRequest) =>
   request<JoinResponse>("/api/join", { method: "POST", body: JSON.stringify(req) });
 export const leave = (token: string) => request<null>("/api/leave", { method: "POST" }, token);
+export const ready = (token: string) => request<null>("/api/ready", { method: "POST" }, token);
 export const ping = () => request<unknown>("/api/ping");
 
 // Работа

@@ -215,6 +215,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .checklist div { display: flex; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--divider); font-size: 14px; line-height: 1.5; }
 .checklist b { font-family: var(--font-heading); font-size: 20px; font-weight: 600; color: var(--accent-700); width: 14px; flex: none; line-height: 1.1; }
 
+.readiness { display: flex; flex-direction: column; gap: 12px; width: 100%; text-align: left; }
+.ready-done { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--ok); font-size: 15px; }
+
 .center-text { text-align: center; }
 .icon-accent { color: var(--accent); }
 .opt.locked { cursor: default; }

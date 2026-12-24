@@ -344,6 +344,11 @@ function ActiveLesson({
               <span className="sdot offline" /> нет связи <b className="num">{n("offline")}</b>
             </span>
           )}
+          {running.length === 0 && entries.length > 0 && (
+            <span title="Ученик сам подтверждает на телефоне: авиарежим и Wi‑Fi включены, экран не гаснет. Программа проверить это не может.">
+              готовы <b className="num">{entries.filter((e) => e.ready && e.presence === "online").length}</b>
+            </span>
+          )}
           {lesson.mode === "named" && (
             <span>
               <span className="sdot" /> не подключились <b className="num">{n("absent")}</b>
@@ -401,7 +406,7 @@ function ActiveLesson({
                   <ActivityIndicator watch={e.progress?.watch} offline={e.presence === "offline" && !isDone(e)} />
                 </span>
                 <span className="roster-status">
-                  {work && e.progress ? <Progress work={work} entry={e} /> : PRESENCE_LABEL[e.presence]}
+                  {work && e.progress ? <Progress work={work} entry={e} /> : `${PRESENCE_LABEL[e.presence]}${e.ready && e.presence === "online" ? " · всё готово" : ""}`}
                   {e.participantId && (
                     <button
                       className={`btn btn-icon roster-reset${e.warnings > 0 ? " warned" : ""}`}

@@ -70,6 +70,7 @@ pub fn router(ctx: ServerCtx) -> Router {
         .route("/api/state", get(state))
         .route("/api/join", post(join))
         .route("/api/leave", post(leave))
+        .route("/api/ready", post(ready))
         .route("/api/work/open", post(work_open))
         .route("/api/work/answer", post(work_answer))
         .route("/api/work/submit", post(work_submit))
@@ -209,6 +210,18 @@ async fn join(State(ctx): State<ServerCtx>, Json(req): Json<JoinRequest>) -> Api
         }
     }
     Ok(Json(JoinResponse { token: joined.token, participant_id: joined.participant.id }))
+}
+
+/// Ученик подготовил телефон и ждёт работы.
+async fn ready(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
+    let participant = token(&headers)
+        .map(|t| ctx.journal.participant_by_token(t))
+        .transpose()?
+        .flatten()
+        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+    ctx.room.heard(&participant.id);
+    ctx.room.set_ready(&participant.id);
+    Ok(Json(()))
 }
 
 /// «Это не я»: ученик сам отказывается от выбранного имени.
@@ -852,6 +865,20 @@ mod tests {
         s.journal.warn_participant(&participant_id).unwrap();
         let view = serde_json::to_value(lesson_view(&s.journal, &s.room).unwrap()).unwrap();
         assert_eq!(view["entries"][0]["warnings"], 2);
+    }
+
+    #[tokio::test]
+    async fn teacher_sees_who_is_ready() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let join = |name: &str| serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": name });
+        let (_, body) = s.join(join("Белова Дарья")).await;
+        s.join(join("Сидоров Олег")).await;
+        assert_eq!(s.post("/api/ready", "чужой", serde_json::json!({})).await.0, 401);
+        assert_eq!(s.post("/api/ready", body["token"].as_str().unwrap(), serde_json::json!({})).await.0, 200);
+        let view = lesson_view(&s.journal, &s.room).unwrap().unwrap();
+        let ready: Vec<_> = view.entries.iter().map(|e| (e.name.as_str(), e.ready)).collect();
+        assert_eq!(ready, [("Белова Дарья", true), ("Сидоров Олег", false)]);
     }
 
     #[tokio::test]

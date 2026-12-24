@@ -345,6 +345,8 @@ export interface RosterEntry {
   progress: AttemptProgress | null;
   /** Сколько раз учитель напоминал («Проснись!») за урок. */
   warnings: number;
+  /** Ученик подтвердил, что телефон подготовлен. */
+  ready: boolean;
 }
 
 /** Состояние урока для окна учителя (команда `lesson_view`). */

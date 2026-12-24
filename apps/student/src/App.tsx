@@ -9,6 +9,7 @@ import { useLateAnswers } from "./useLateAnswers";
 import { Finished } from "./Finished";
 import { LateNote } from "./LateNote";
 import { WorkScreen } from "./WorkScreen";
+import { Readiness } from "./Readiness";
 import { WakeUp } from "./WakeUp";
 
 type Roster = NonNullable<StudentState["roster"]>;
@@ -124,13 +125,15 @@ export function App() {
       return <Finished key={work.id} work={work} name={state.me.name} token={token} revision={revision} waiting={late.waiting} />;
     }
 
-    if (state.me) {
+    if (state.me && token) {
       return (
         <Waiting
+          token={token}
+          online={online}
           name={state.me.name}
           className={state.lesson.className}
           onNotMe={async () => {
-            if (token) await leave(token).catch(() => {});
+            await leave(token).catch(() => {});
             setToken(null);
           }}
         />
@@ -352,7 +355,7 @@ function EnterName({ lessonId, onJoined }: { lessonId: string; onJoined: (token:
 }
 
 /** S05: комната ожидания. */
-function Waiting({ name, className, onNotMe }: { name: string; className: string | null; onNotMe: () => void }) {
+function Waiting({ token, online, name, className, onNotMe }: { token: string; online: boolean; name: string; className: string | null; onNotMe: () => void }) {
   const [confirm, setConfirm] = useState(false);
   return (
     <div class="state center">
@@ -369,6 +372,7 @@ function Waiting({ name, className, onNotMe }: { name: string; className: string
         <br />
         Она откроется на этом экране сама.
       </p>
+      <Readiness token={token} online={online} />
       {confirm ? (
         <div class="buttons">
           <p class="note">Вернуться к выбору имени?</p>

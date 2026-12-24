@@ -141,10 +141,10 @@ const handlers: Record<string, (args: any) => unknown> = {
         .sort((a, b) => key(a.name).localeCompare(key(b.name)))
         .map((s) => {
           const p = participants.find((p) => p.studentId === s.id);
-          return { studentId: s.id, participantId: p?.id ?? null, name: s.name, presence: p?.presence ?? "absent", warnings: p?.warnings ?? 0 };
+          return { studentId: s.id, participantId: p?.id ?? null, name: s.name, presence: p?.presence ?? "absent", warnings: p?.warnings ?? 0, ready: p?.presence === "online" };
         });
     } else {
-      entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence, warnings: p.warnings }));
+      entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence, warnings: p.warnings, ready: true }));
     }
     // имитация прогресса: первый сдал, второй отвечает
     const workOf = (e: any) =>

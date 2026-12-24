@@ -511,3 +511,31 @@ with sync_playwright() as playwright:
         api("/dev/end")
     browser.close()
 print("PASS internet on the phone is noticed after return, nothing is asked outside without an address")
+
+# ── Подготовка телефона: ученик подтверждает, учитель видит, перезагрузка не сбрасывает ──
+api("/dev/end")
+api("/dev/start?mode=open")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(join("Готовый Телефон")) + ")")
+    ready = lambda: api("/dev/view")["entries"][0]["ready"]
+    page.goto(BASE)
+    expect(page.get_by_text("Включите авиарежим")).to_be_visible()
+    assert not ready()
+    # Нажал без связи — дойдёт, когда связь вернётся.
+    page.route("**/api/ready", lambda route: route.abort())
+    page.get_by_role("button", name="Всё готово").click()
+    expect(page.get_by_text("Телефон готов")).to_be_visible()
+    page.wait_for_timeout(300)
+    assert not ready()
+    page.unroute("**/api/ready")
+    eventually(page, ready)
+    page.reload()
+    expect(page.get_by_text("Телефон готов")).to_be_visible()
+    # Работа открывается сама и у готовых, и у неготовых.
+    api("/dev/work")
+    expect(page.get_by_text("Телефон готов")).to_have_count(0)
+    browser.close()
+api("/dev/end")
+print("PASS phone readiness is confirmed by the pupil and seen by the teacher")

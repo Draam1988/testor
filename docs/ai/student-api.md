@@ -10,6 +10,7 @@
 | `GET /api/state` | необязателен | всё состояние экрана: урок, «я», список имён, работа (в идущей — `probeUrl`, адрес проверки интернета или null), `needCode`, `serverNow` |
 | `POST /api/join` | — | `{lessonId, studentId \| name, code}` → `{token, participantId}` |
 | `POST /api/leave` | да | «Это не я» |
+| `POST /api/ready` | да | телефон подготовлен; хранится в памяти программы, телефон повторяет после обрыва |
 | `POST /api/work/open` | да | создаёт или продолжает попытку, отдаёт вопросы и сохранённые ответы |
 | `POST /api/work/answer` | да | `{workId, questionId, answer}` |
 | `POST /api/work/submit` | да | `{workId}`; повторная сдача не ошибка |
