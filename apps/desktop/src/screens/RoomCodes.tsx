@@ -10,7 +10,8 @@ import { QrPosterPrint } from "../print/QrPosterPrint";
 
 /** Коды кабинетов: постоянные QR-плакаты, которыми начинают уроки (см. README). */
 export function RoomCodes() {
-  const [codes, setCodes] = useState<RoomCode[]>([]);
+  const [loaded, setCodes] = useState<RoomCode[] | null>(null);
+  const codes = loaded ?? [];
   const address = useNetwork().address?.url ?? null;
   const [error, setError] = useState<string | null>(null);
   // Отдельно от ошибок действий: перечитывание списка не должно их стирать.
@@ -90,7 +91,7 @@ export function RoomCodes() {
         )}
       </div>
 
-      <LoadError error={loadError} onRetry={load} stale={codes.length > 0} />
+      <LoadError error={loadError} onRetry={load} stale={loaded !== null} />
       {error && (
         <div className="alert" onClick={() => setError(null)}>
           {error}
@@ -130,7 +131,7 @@ export function RoomCodes() {
         </button>
       </div>
 
-      {codes.length === 0 ? (
+      {!loaded ? null : codes.length === 0 ? (
         <p className="empty-note">
           Кодов пока нет. Создайте код для каждого кабинета, где будут проходить уроки, распечатайте плакаты и
           повесьте их. В начале урока вы просто выбираете код кабинета — ученики сканируют плакат, не подходя к

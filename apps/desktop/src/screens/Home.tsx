@@ -30,6 +30,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
   const [folder, setFolder] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [draftsError, setDraftsError] = useState<string | null>(null);
   const [distribute, setDistribute] = useState<{ doc: TestDoc; path: string } | null>(null);
   const [printDoc, setPrintDoc] = useState<TestDoc | null>(null);
 
@@ -43,8 +44,11 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
 
   const loadDrafts = () =>
     draftsNew()
-      .then(setDrafts)
-      .catch(() => {});
+      .then((list) => {
+        setDrafts(list);
+        setDraftsError(null);
+      })
+      .catch((e) => setDraftsError(`черновики: ${e}`));
 
   useEffect(() => {
     load();
@@ -166,6 +170,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
       </div>
 
       <LoadError error={loadError} onRetry={load} stale={items !== null} />
+      <LoadError error={draftsError} onRetry={loadDrafts} stale={drafts.length > 0} />
       {error && (
         <div className="alert" onClick={() => setError(null)}>
           {error}

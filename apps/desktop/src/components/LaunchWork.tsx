@@ -78,15 +78,14 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   const [loadError, setLoadError] = useState<string | null>(null);
   const load = () => {
     setLoadError(null);
-    const failed = (e: unknown) => setLoadError(String(e));
-    lessonView().then(setLesson).catch(failed);
-    classesList()
-      .then((list) => {
+    Promise.all([lessonView(), classesList(), roomCodesList()])
+      .then(([lesson, list, codes]) => {
         setClasses(list);
         setClassId(list.find((c) => c.studentCount > 0)?.id ?? "");
+        setCodes(codes);
+        setLesson(lesson);
       })
-      .catch(failed);
-    roomCodesList().then(setCodes).catch(failed);
+      .catch((e) => setLoadError(String(e)));
   };
   useEffect(load, []);
 

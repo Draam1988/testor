@@ -136,7 +136,7 @@ export function History() {
               Без класса
             </button>
           </div>
-          {classId !== undefined && classes.length === 0 && (
+          {lessons !== null && classId !== undefined && classes.length === 0 && (
             <p className="empty-note">Классов пока нет — создайте их в разделе «Классы». Открытые уроки без класса попадут на вкладку «Без класса».</p>
           )}
           {classId !== undefined && (
@@ -614,5 +614,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
 
 /** Колонка отметок по вопросам растёт с их числом. */
 const gridStyle = (questions: number) => ({
+  // Одна на все строки: каждая — своя сетка, и ширина «по содержимому» сдвинула бы колонки длинного имени.
+  minWidth: 496 + Math.max(90, questions * 23),
   gridTemplateColumns: `36px minmax(140px, 1fr) 120px 80px 50px 70px ${Math.max(90, questions * 23)}px`,
 });

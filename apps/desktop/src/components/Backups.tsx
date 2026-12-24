@@ -1,4 +1,5 @@
 // Копии журнала: список и возврат к одной из них. Нужен и в журнале, и на экране сбоя.
+import { LoadError } from "./LoadError";
 import { useEffect, useState } from "react";
 import { backupRestore, backupsList, type JournalCopies, type JournalCopy, type StartupProblem } from "../api";
 import { CLASSES, count, LESSONS } from "../text";
@@ -32,9 +33,12 @@ export function Backups({ damaged = false, disabled = false, onBusy, onDone }: P
   const busy = restoring || disabled;
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    backupsList().then(setCopies).catch((e) => setError(String(e)));
-  }, []);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = () => {
+    setLoadError(null);
+    backupsList().then(setCopies).catch((e) => setLoadError(String(e)));
+  };
+  useEffect(load, []);
 
   const restore = async (name: string) => {
     setRestoring(true);
@@ -95,6 +99,7 @@ export function Backups({ damaged = false, disabled = false, onBusy, onDone }: P
       ))}
       </div>
       {!!copies?.unreadable && <p className="small muted">Не открываются: {copies.unreadable} — повреждены или созданы более новой программой.</p>}
+      <LoadError error={loadError} onRetry={load} />
       {error && <p className="error-text" role="alert">{error}</p>}
     </>
   );

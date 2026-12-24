@@ -104,22 +104,26 @@ function StartLesson({
   errorBox: React.ReactNode;
 }) {
   const [mode, setMode] = useState<LessonMode>("named");
-  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [classes, setClasses] = useState<SchoolClass[] | null>(null);
   const [classId, setClassId] = useState<string>("");
-  const [codes, setCodes] = useState<RoomCode[]>([]);
+  const [codes, setCodes] = useState<RoomCode[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [roomCodeId, setRoomCodeId] = useState<string>("");
 
+  const load = async () => {
+    try {
+      const [list, codes] = await Promise.all([classesList(), roomCodesList()]);
+      setClasses(list);
+      setCodes(codes);
+      setLoadError(null);
+      setClassId(list.find((c) => c.studentCount > 0)?.id ?? "");
+      if (!list.some((c) => c.studentCount > 0)) setMode("open");
+    } catch (e) {
+      setLoadError(String(e));
+    }
+  };
   useEffect(() => {
-    classesList()
-      .then((list) => {
-        setClasses(list);
-        setClassId(list.find((c) => c.studentCount > 0)?.id ?? "");
-        if (!list.some((c) => c.studentCount > 0)) setMode("open");
-      })
-      .catch((e) => onError(String(e)));
-    roomCodesList()
-      .then(setCodes)
-      .catch((e) => onError(`Не удалось загрузить коды кабинетов: ${e}`));
+    load();
   }, []);
 
   const start = async () => {
@@ -153,11 +157,12 @@ function StartLesson({
         провести несколько работ.
       </p>
       {errorBox}
+      <LoadError error={loadError} onRetry={load} />
       <div className="mode-cards" role="radiogroup" aria-label="Режим урока">
         {card("named", "Именной", "Ученик выбирает себя из списка класса. Видно, кто ещё не подключился.")}
         {card("open", "Открытый", "Ученик сам вводит фамилию и имя. Список класса не нужен.")}
       </div>
-      {mode === "named" &&
+      {mode === "named" && classes &&
         (classes.length === 0 ? (
           <p className="muted">
             Классов пока нет.{" "}
@@ -180,8 +185,8 @@ function StartLesson({
             </select>
           </label>
         ))}
-      <div className="hr" />
-      {codes.length > 0 ? (
+      {codes && <div className="hr" />}
+      {!codes ? null : codes.length > 0 ? (
         <label className="class-pick">
           <span className="label">Код подключения</span>
           <select className="select" value={roomCodeId} onChange={(e) => setRoomCodeId(e.target.value)}>

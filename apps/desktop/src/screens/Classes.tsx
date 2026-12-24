@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SchoolClass, Student } from "@testor/shared";
 import {
   classCreate,
@@ -19,12 +19,15 @@ import { count, STUDENTS } from "../text";
 
 /** Классы и списки учеников (общие для всех тестов). */
 export function Classes() {
-  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [loaded, setClasses] = useState<SchoolClass[] | null>(null);
+  const classes = loaded ?? [];
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [students, setStudents] = useState<Student[]>([]);
+  // Вместе с классом: список одного класса под именем другого показывать нельзя.
+  const [roster, setRoster] = useState<{ classId: string; list: Student[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Отдельно от ошибок действий: перечитывание списка не должно их стирать.
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [classesError, setClassesError] = useState<string | null>(null);
+  const [rosterError, setRosterError] = useState<{ classId: string; error: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [newClass, setNewClass] = useState("");
   const [newStudent, setNewStudent] = useState("");
@@ -33,6 +36,7 @@ export function Classes() {
   const [dialog, ask] = useDialog();
 
   const selected = classes.find((c) => c.id === selectedId) ?? null;
+  const students = roster && roster.classId === selectedId ? roster.list : null;
 
   /** Обёртка для команд: ошибку показываем пользователю. */
   const run = async <T,>(action: () => Promise<T>): Promise<T | undefined> => {
@@ -45,23 +49,30 @@ export function Classes() {
     }
   };
 
-  const load = async (action: () => Promise<void>) => {
+  const loadClasses = async () => {
     try {
-      await action();
-      setLoadError(null);
-    } catch (e) {
-      setLoadError(String(e));
-    }
-  };
-
-  const loadClasses = () =>
-    load(async () => {
       const list = await classesList();
       setClasses(list);
       setSelectedId((id) => (id && list.some((c) => c.id === id) ? id : (list[0]?.id ?? null)));
-    });
+      setClassesError(null);
+    } catch (e) {
+      setClassesError(String(e));
+    }
+  };
 
-  const loadStudents = (classId: string) => load(async () => setStudents(await studentsList(classId)));
+  // Ответы могут прийти не по порядку: берётся только последний запрошенный.
+  const asked = useRef(0);
+  const loadStudents = async (classId: string) => {
+    const mine = ++asked.current;
+    try {
+      const list = await studentsList(classId);
+      if (mine !== asked.current) return;
+      setRoster({ classId, list });
+      setRosterError(null);
+    } catch (e) {
+      if (mine === asked.current) setRosterError({ classId, error: String(e) });
+    }
+  };
 
   useEffect(() => {
     loadClasses();
@@ -70,7 +81,6 @@ export function Classes() {
   useEffect(() => {
     setNotice(null);
     if (selectedId) loadStudents(selectedId);
-    else setStudents([]);
   }, [selectedId]);
 
   /** После изменения учеников обновляем и список, и счётчики классов. */
@@ -136,7 +146,7 @@ export function Classes() {
   return (
     <div className="classes">
       <aside className="side-list">
-        <div className="kicker side-kicker">Классы · {classes.length}</div>
+        <div className="kicker side-kicker">Классы{loaded && ` · ${classes.length}`}</div>
         <div className="side-items">
           {classes.map((c) =>
             editing === c.id ? (
@@ -180,14 +190,15 @@ export function Classes() {
       </aside>
 
       <main className="class-main">
-        <LoadError error={loadError} onRetry={refresh} stale={classes.length > 0} />
+        <LoadError error={classesError} onRetry={loadClasses} stale={loaded !== null} />
+        <LoadError error={rosterError?.classId === selectedId ? (rosterError?.error ?? null) : null} onRetry={() => selectedId && loadStudents(selectedId)} stale={students !== null} />
         {error && (
           <div className="alert" onClick={() => setError(null)}>
             {error}
           </div>
         )}
 
-        {!selected && loadError ? null : !selected ? (
+        {!loaded ? null : !selected ? (
           <div className="title-block">
             <div className="kicker">Классы</div>
             <h1 className="page-title">Классов пока нет</h1>
@@ -201,7 +212,7 @@ export function Classes() {
             <div className="page-head">
               <div className="class-title">
                 <h1>{selected.name}</h1>
-                <span className="italic muted">{students.length ? count(students.length, STUDENTS) : "нет учеников"}</span>
+                <span className="italic muted">{students && (students.length ? count(students.length, STUDENTS) : "нет учеников")}</span>
               </div>
               <div className="page-actions">
                 <button className="btn btn-ghost ink" onClick={() => setEditing(selected.id)}>
@@ -238,7 +249,7 @@ export function Classes() {
               </div>
             )}
 
-            {students.length === 0 ? (
+            {!students ? null : students.length === 0 ? (
               <p className="empty-note">В классе пока нет учеников.</p>
             ) : (
               <div className="class-roster">
@@ -281,8 +292,9 @@ export function Classes() {
           className={selected.name}
           onClose={() => setPasteOpen(false)}
           onAdd={async (names) => {
-            setPasteOpen(false);
-            await addNames(names);
+            const ok = await addNames(names);
+            if (ok) setPasteOpen(false);
+            return ok;
           }}
         />
       )}
@@ -298,11 +310,21 @@ function PasteRoster({
   onClose,
 }: {
   className: string;
-  onAdd: (names: string[]) => void;
+  /** false — не добавились: вставленное остаётся в окне. */
+  onAdd: (names: string[]) => Promise<boolean>;
   onClose: () => void;
 }) {
   const [text, setText] = useState("");
   const names = useMemo(() => parseRoster(text), [text]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const add = async () => {
+    setBusy(true);
+    setFailed(false);
+    if (await onAdd(names)) return;
+    setBusy(false);
+    setFailed(true);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -347,11 +369,12 @@ function PasteRoster({
             </div>
           </div>
         </div>
+        {failed && <p className="error-text" role="alert">Ученики не добавились. Список остался здесь — попробуйте ещё раз.</p>}
         <div className="sheet-foot">
           <button className="btn btn-secondary btn-tall" onClick={onClose}>
             Отмена
           </button>
-          <button className="btn btn-primary btn-tall" disabled={!names.length} onClick={() => onAdd(names)}>
+          <button className="btn btn-primary btn-tall" disabled={!names.length || busy} onClick={add}>
             {names.length ? `Добавить ${count(names.length, STUDENTS)}` : "Добавить"}
           </button>
         </div>
