@@ -5,7 +5,7 @@ import type { Answers } from "./pending";
 const PREFIX = "testor.drafts.v1.";
 const draftsKey = (workId: string, token: string) => `${PREFIX}${encodeURIComponent(token)}.${encodeURIComponent(workId)}`;
 
-/** Черновики этой работы. Черновики прошлых работ и подписей стираются. */
+/** Черновики этой работы. Черновики прошлых работ и подписей стираются — поэтому вызывается при открытии любой. */
 export function loadDrafts(workId: string, token: string, storage?: Storage): Answers {
   const key = draftsKey(workId, token);
   try {

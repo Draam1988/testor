@@ -398,7 +398,7 @@ async fn work_answer(
 ) -> ApiResult<()> {
     let (participant, work) = current_work(&ctx, &headers)?;
     if req.work_id.as_ref().is_some_and(|id| id != &work.id) {
-        return Err(ApiError::closed("Работа уже завершена — обновите страницу"));
+        return Err(ApiError::closed("Эта работа уже завершена"));
     }
     let attempt = ctx
         .journal
@@ -420,7 +420,7 @@ struct SubmitRequest { work_id: Option<String> }
 async fn work_submit(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<SubmitRequest>) -> ApiResult<()> {
     let (participant, work) = current_work(&ctx, &headers)?;
     if req.work_id.as_ref().is_some_and(|id| id != &work.id) {
-        return Err(ApiError::closed("Работа уже завершена — обновите страницу"));
+        return Err(ApiError::closed("Эта работа уже завершена"));
     }
     let attempt = ctx
         .journal
@@ -1243,13 +1243,18 @@ mod tests {
         assert!(state(lesson.join_code.clone()).await["work"].is_null());
         assert_eq!(state(w.join_code.clone()).await["work"]["id"], w.id.as_str());
         assert_eq!(s.journal.work(&w.id).unwrap().unwrap().assignees.unwrap().len(), 1);
-        // Повтор ничего не добавляет, код прежней работы не уводит с начатой.
+        // Повтор ничего не добавляет, код другой работы не уводит с начатой — и со сданной, пока она идёт.
         state(w.join_code.clone()).await;
         assert_eq!(s.journal.work(&w.id).unwrap().unwrap().assignees.unwrap().len(), 1);
         s.post("/api/work/open", &token, serde_json::json!({})).await;
         let other = s.journal.start_work(&lesson.id, &doc, None, &Default::default(), Some(&[]), now_ms()).unwrap();
         assert_eq!(state(other.join_code.clone()).await["work"]["id"], w.id.as_str());
+        s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        assert_eq!(state(other.join_code.clone()).await["work"]["id"], w.id.as_str());
         assert_eq!(s.journal.work(&other.id).unwrap().unwrap().assignees.unwrap().len(), 0);
+        // Прежняя закончилась — можно писать следующую.
+        s.journal.end_work(&w.id, now_ms()).unwrap();
+        assert_eq!(state(other.join_code.clone()).await["work"]["id"], other.id.as_str());
     }
 
     #[tokio::test]

@@ -21,6 +21,7 @@ import { useQuestionGuard, watermark } from "./questionGuard";
 /** Работа не открылась: повторяем сами, всё реже. */
 const OPEN_MIN_MS = 1000;
 const OPEN_MAX_MS = 5000;
+const SLOW_MS = 1500;
 /** Как часто повторять отправку неотправленных ответов. */
 const FLUSH_MS = 2000;
 
@@ -43,6 +44,7 @@ interface Props {
 export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, online, onOpened, onFinished }: Props) {
   const [work, setWork] = useState<WorkPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [slow, setSlow] = useState(false);
   const [answers, setAnswers] = useState<Answers>({});
   // Запрет перевыбора: выбор — черновик, «Ответить» закрепляет его в answers.
   const [drafts, setDrafts] = useState<Answers>({});
@@ -77,7 +79,8 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
         setPendingCount(Object.keys(pending.current).length);
         // Неотправленные ответы новее сохранённых на сервере.
         setAnswers({ ...w.answers, ...pending.current });
-        if (w.lockAnswers) setDrafts(loadDrafts(w.workId, token, safeStorage()));
+        const saved = loadDrafts(w.workId, token, safeStorage());
+        if (w.lockAnswers) setDrafts(saved);
         workRef.current = w;
         setWork(w);
         onOpened(w.workId); // Учёт уходов начинается сразу: ответ о состоянии может и не дойти.
@@ -87,13 +90,16 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
       .catch((e) => {
         if (!alive.current) return;
         // Работа уже сдана или завершена — пусть экран урока покажет актуальное состояние.
-        if (e instanceof ApiError && e.closed) onFinished();
-        setLoadError(e instanceof Error ? e.message : String(e));
+        const closed = e instanceof ApiError && e.closed;
+        if (closed) onFinished();
+        setLoadError(closed ? null : e instanceof Error ? e.message : String(e));
         timer = window.setTimeout(open, delay);
         delay = Math.min(delay * 2, OPEN_MAX_MS);
       });
     open();
-    return () => { alive.current = false; clearTimeout(timer); controller.current?.abort(); workRef.current = null; };
+    // Молчащая сеть отвечает ошибкой не скоро — пустым экран столько не держим.
+    const slowTimer = window.setTimeout(() => setSlow(true), SLOW_MS);
+    return () => { alive.current = false; clearTimeout(timer); clearTimeout(slowTimer); controller.current?.abort(); workRef.current = null; };
   }, [token]);
 
   // Учитель увидит, с какого вопроса ученик ушёл.
@@ -173,10 +179,10 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
   useQuestionGuard(questionRef, !!work);
 
   if (!work) {
-    return loadError ? (
+    return loadError || slow ? (
       <div class="state" role="status">
-        <div class="kicker bad">{loadError}</div>
-        <h1>Работа пока не открылась</h1>
+        <div class={loadError ? "kicker bad" : "kicker"}>{loadError ?? "Ждём ответа"}</div>
+        <h1>{loadError ? "Работа пока не открылась" : "Открываем работу"}</h1>
         <p class="lead">Не закрывайте страницу: телефон пробует снова сам, и вопросы появятся, как только получится.</p>
         <div class="dots" aria-hidden="true">
           <span />
@@ -270,9 +276,9 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
 
   const image = (id: string | null) => (id ? <img class="q-img" src={assetUrl(work.workId, id)} alt="" loading="lazy" /> : null);
 
-  const unanswered = work.questions.map((x, i) => (!answerIsEmpty(answers[x.id]) ? 0 : i + 1)).filter(Boolean);
   /** Выбрано, но «Ответить» не нажато: учителю такой ответ не уходит. */
   const isDraft = (qid: string) => locked && !isCommitted(qid) && !answerIsEmpty(drafts[qid]);
+  const unanswered = work.questions.map((x, i) => (!answerIsEmpty(answers[x.id]) || isDraft(x.id) ? 0 : i + 1)).filter(Boolean);
   const undecided = work.questions.map((x, i) => (isDraft(x.id) ? i + 1 : 0)).filter(Boolean);
   const isLast = index === total - 1;
 
@@ -335,7 +341,11 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
       )}
 
       {isDraft(q.id) && !answerErrors[q.id] && (
-        <div class="note small center-text">Чтобы ответ засчитался, нажмите «Ответить». Потом изменить его нельзя.</div>
+        <div class="note small center-text">
+          {canCommit(q)
+            ? "Чтобы ответ засчитался, нажмите «Ответить». Потом изменить его нельзя."
+            : `Чтобы ответ засчитался, заполните все ${q.type === "matching" ? "строки" : "пропуски"} и нажмите «Ответить».`}
+        </div>
       )}
 
       <div class="work-foot">
@@ -346,9 +356,11 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
             "Есть непринятые ответы — проверьте отмеченные вопросы"
           ) : pendingCount ? (
             "Сохраняю…"
+          ) : isDraft(q.id) ? (
+            "Этот ответ ещё не отправлен"
           ) : (
             <>
-              <Icon name="check" size={13} stroke={1.6} /> Ответы сохраняются сами
+              <Icon name="check" size={13} stroke={1.6} /> {locked ? "Отправленные ответы сохранены" : "Ответы сохраняются сами"}
             </>
           )}
         </div>

@@ -2,12 +2,12 @@
 
 Источник истины: HTTP и WebSocket между телефоном и программой. Код: `server.rs`, `room.rs`; клиент — `apps/student/src/{api,useRoom}.ts`; типы — `packages/shared/src/index.ts`.
 
-Только `http://`, без шифрования. Слушает `0.0.0.0` ([network.md](network.md)). Токен — заголовок `x-testor-token`, код из адреса — `x-testor-code`. Ошибка — `{ "error": "русский текст", "code": "closed" }`; текст — только для показа, решения страница принимает по статусу и `code`.
+Только `http://`, без шифрования. Слушает `0.0.0.0` ([network.md](network.md)). Токен — заголовок `x-testor-token`, код из адреса — `x-testor-code`. Ошибка — `{ "error": "русский текст" }`, у «приём закончился» ещё `"code": "closed"`; текст — только для показа, решения страница принимает по статусу и `code`.
 
 | Метод и путь | Токен | Назначение |
 |---|---|---|
 | `GET /api/ping` | — | связь, версия, время; окну учителя — событие `device-connected` |
-| `GET /api/state` | необязателен | всё состояние экрана: урок, «я», список имён, работа (в идущей — `probeUrl`, адрес проверки интернета или null), `needCode`, `serverNow` |
+| `GET /api/state` | необязателен | всё состояние экрана: урок, «я», список имён, работа (в идущей — `probeUrl`, адрес проверки интернета или null), `needCode`, `serverNow`; токен вместе с кодом работы — просьба выдать её ученику ([lessons-works.md](lessons-works.md#коды)) |
 | `POST /api/join` | — | `{lessonId, studentId \| name, code}` → `{token, participantId}` |
 | `POST /api/leave` | да | «Это не я»; работа уже открыта — 409 |
 | `POST /api/wake-shown` | да | «Проснись!» показано на экране |

@@ -1016,7 +1016,8 @@ impl Journal {
     }
 
     /// Уже подписанный ученик пришёл по QR работы: она выдаётся ему по тем же правилам, что и новому.
-    /// Начатую работу код не прерывает. false — ничего не изменилось.
+    /// Пишут одну работу за раз: пока идёт начатая — даже если ученик её сдал — вторую он не получит,
+    /// иначе сдал бы пустую, увидел результат и писал заново. false — ничего не изменилось.
     pub fn enter_work_by_code(&self, token: &str, code: &str) -> AppResult<bool> {
         self.atomic(|| {
             let Some(p) = self.participant_by_token(token)? else { return Ok(false) };
@@ -1025,13 +1026,14 @@ impl Journal {
             if work.assignees.is_none() || work.lists(&p) {
                 return Ok(false);
             }
-            let writing: bool = self.conn().query_row(
-                "SELECT EXISTS (SELECT 1 FROM attempts WHERE participant_id = ?1 AND status = 'in_progress')",
+            let busy: bool = self.conn().query_row(
+                "SELECT EXISTS (SELECT 1 FROM attempts a JOIN works w ON w.id = a.work_id
+                                WHERE a.participant_id = ?1 AND a.discarded = 0 AND w.ended_at IS NULL)",
                 [&p.id],
                 |r| r.get(0),
             )?;
             let key = p.student_id.as_deref().unwrap_or(&p.id);
-            if writing || !self.work_open_to(&work, key)? {
+            if busy || !self.work_open_to(&work, key)? {
                 return Ok(false);
             }
             self.assign_to_work(&work, key)?;
@@ -1245,7 +1247,7 @@ impl Journal {
             }
             // Пока запрос шёл, учитель мог выдать ученику другую работу: пишут одну за раз.
             if self.work_for(&participant)?.is_none_or(|(w, _)| w.id != work.id) {
-                return Err(AppError::closed("Работа уже завершена — обновите страницу"));
+                return Err(AppError::closed("Эта работа уже завершена"));
             }
             let doc = self.work_doc(&work.id)?;
             // Вариант теста: по кругу в порядке входа или случайно.

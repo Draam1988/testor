@@ -66,8 +66,11 @@ export function hasPendingAnswers(): boolean {
 // страницы без кода в адресе (например, из истории браузера) он всё равно отправится.
 const CODE_KEY = "testor.code";
 
+/** Код, по которому страницу открыли сейчас, без запомненного. */
+export const addressCode = (): string | null => codeFromAddress(location.pathname, location.search);
+
 export function loadCode(): string | null {
-  const fromUrl = codeFromAddress(location.pathname, location.search);
+  const fromUrl = addressCode();
   try {
     if (fromUrl) localStorage.setItem(CODE_KEY, fromUrl);
     return fromUrl ?? localStorage.getItem(CODE_KEY);

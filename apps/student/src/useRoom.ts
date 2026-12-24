@@ -2,10 +2,16 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { StudentState } from "@testor/shared";
 import { ApiError, getState } from "./api";
-import { loadCode, loadToken, saveToken } from "./token";
+import { addressCode, loadCode, loadToken, saveToken } from "./token";
 
 /** Код урока из адреса страницы — один раз при загрузке. */
 export const lessonCode = loadCode();
+
+/**
+ * Подписанный ученик показывает код один раз — тот, с которым открыл страницу: по QR работы ему её выдадут.
+ * Повторять нельзя: QR, случайно открытый посреди работы, сработал бы сам, когда она кончится.
+ */
+let scanned = addressCode();
 
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 5000;
@@ -52,7 +58,8 @@ export function useRoom() {
     const sentAt = Date.now();
     pending.current++;
     try {
-      const s = await getState(sentWith, lessonCode);
+      const s = await getState(sentWith, sentWith ? scanned : lessonCode);
+      if (sentWith && s.me) scanned = null;
       if (id !== refreshId.current || sentWith !== tokenRef.current) return;
       // Середина запроса — лучшая оценка момента, когда сервер прочитал часы.
       setClockOffset(s.serverNow - Math.round((sentAt + Date.now()) / 2));
@@ -60,6 +67,8 @@ export function useRoom() {
       if (sentWith !== tokenRef.current) return;
       // Токен больше не действует (урок завершён или учитель сбросил подпись).
       if (sentWith && !s.me) setToken(null);
+      // Подпись погасла, а код с запросом не ушёл: «нужен код» — не ответ, следующий запрос пойдёт с кодом.
+      if (sentWith && s.needCode && lessonCode) return;
       setState(s);
       // Урок или работа кончились, подпись сброшена: отложенное «Проснись!» больше не нужно.
       if (!s.me || (working(stateRef.current) && !working(s))) setWakeAt(0);
