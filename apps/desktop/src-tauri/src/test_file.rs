@@ -209,6 +209,18 @@ fn collect_image_ids(v: &serde_json::Value, out: &mut HashSet<String>) {
     }
 }
 
+fn question_images(q: &Question, out: &mut HashSet<String>) {
+    out.extend(q.image_id.clone());
+    out.extend(q.options.iter().filter_map(|o| o.image_id.clone()));
+    collect_image_ids(&q.data, out);
+}
+
+fn uses_image(q: &Question, id: &str) -> bool {
+    let mut used = HashSet::new();
+    question_images(q, &mut used);
+    used.contains(id)
+}
+
 /// Сохраняет тест. Пишет во временный файл рядом и атомарно переименовывает,
 /// чтобы сбой посреди записи не испортил существующий файл.
 pub fn save(path: &Path, doc: &TestDoc, now: u64) -> AppResult<TestDoc> {
@@ -220,16 +232,13 @@ pub fn save(path: &Path, doc: &TestDoc, now: u64) -> AppResult<TestDoc> {
     doc.updated_at = now;
 
     let mut used: HashSet<String> = HashSet::new();
-    for q in &doc.questions {
-        used.extend(q.image_id.clone());
-        used.extend(q.options.iter().filter_map(|o| o.image_id.clone()));
-        collect_image_ids(&q.data, &mut used);
-    }
+    doc.questions.iter().for_each(|q| question_images(q, &mut used));
     doc.assets.retain(|id, _| used.contains(id));
 
     let tmp = tmp_path(path);
     let _ = std::fs::remove_file(&tmp);
-    let result = write_db(&tmp, &doc).and_then(|_| Ok(std::fs::rename(&tmp, path)?));
+    // Записанное сначала читается: тест, который потом не откроется, не должен заменить прежний файл.
+    let result = write_db(&tmp, &doc).and_then(|_| load(&tmp)).and_then(|_| Ok(std::fs::rename(&tmp, path)?));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -303,15 +312,13 @@ pub fn load(path: &Path) -> AppResult<TestDoc> {
         return Err(AppError::new("Файл не найден"));
     }
     let conn = foreign::open(path)?;
-    let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(foreign::broken)?;
-    if version > SCHEMA_VERSION {
-        return Err(AppError::new(
-            "Тест создан в более новой версии Тестора — обновите программу",
-        ));
-    }
     let (mut doc, pictures) = read(&conn).map_err(foreign::broken)?;
     for (id, mime, bytes) in pictures {
-        doc.assets.insert(id, foreign::image(&mime, &bytes)?);
+        let asset = foreign::image(&mime, &bytes).map_err(|e| {
+            let place = doc.questions.iter().position(|q| uses_image(q, &id)).map_or("Картинка теста".into(), |i| format!("Вопрос {}", i + 1));
+            AppError::new(format!("{place}: {}", e.0))
+        })?;
+        doc.assets.insert(id, asset);
     }
     doc.normalize_variants();
     Ok(doc)

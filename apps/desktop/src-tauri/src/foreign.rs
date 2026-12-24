@@ -2,14 +2,19 @@
 //! открывает всё, что лежит в папке, поэтому вредный или битый файл должен отклоняться сразу.
 
 use crate::error::{AppError, AppResult};
-use crate::test_file::{Asset, APPLICATION_ID};
+use crate::test_file::{Asset, APPLICATION_ID, SCHEMA_VERSION};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use rusqlite::{limits::Limit, Connection, OpenFlags};
 use std::path::Path;
 
 /// С запасом: самый большой школьный тест — сотни вопросов и десятки картинок до 1 МБ.
 const MAX_FILE: u64 = 200 << 20;
-const MAX_ROWS: [(&str, u32); 4] = [("meta", 200), ("questions", 2_000), ("options", 40_000), ("assets", 4_000)];
+const MAX_ROWS: [(&str, u32, &str); 4] = [
+    ("meta", 200, "больше 200 полей"),
+    ("questions", 2_000, "больше 2000 вопросов"),
+    ("options", 40_000, "больше 40 000 ответов"),
+    ("assets", 4_000, "больше 4000 картинок"),
+];
 const MAX_TEXT: u64 = 20 << 20;
 const MAX_IMAGE: usize = 20 << 20;
 /// Маленький файл может развернуться в гигабайты уже на телефоне.
@@ -19,14 +24,19 @@ pub fn not_test() -> AppError {
     AppError::new("Это не файл теста Тестора")
 }
 
-fn too_big() -> AppError {
-    AppError::new("Файл теста слишком большой")
+fn too_big(what: &str) -> AppError {
+    AppError::new(format!("Тест слишком большой: {what}"))
 }
 
-/// Сбой чтения чужого файла — его беда, а не программы.
+/// Не открылся: испорчен сам файл или до него сейчас не добраться. Второе — не повод его удалять.
 pub fn broken(e: rusqlite::Error) -> AppError {
+    use rusqlite::ErrorCode::{CannotOpen, DatabaseBusy, DatabaseLocked, PermissionDenied, SystemIoFailure};
     eprintln!("файл теста не читается: {e}");
-    AppError::new("Файл теста повреждён")
+    match e.sqlite_error_code() {
+        Some(DatabaseBusy | DatabaseLocked) => AppError::internal("Файл теста занят другой программой. Попробуйте ещё раз"),
+        Some(CannotOpen | PermissionDenied | SystemIoFailure) => AppError::internal("Файл теста не читается. Проверьте, доступны ли диск и папка"),
+        _ => AppError::new("Файл теста повреждён"),
+    }
 }
 
 /// Открывает файл теста для чтения: это файл Тестора, в нём обычные таблицы, и размер в пределах.
@@ -36,12 +46,22 @@ pub fn open(path: &Path) -> AppResult<Connection> {
         return Err(not_test());
     }
     if info.len() > MAX_FILE {
-        return Err(too_big());
+        return Err(too_big("файл больше 200 МБ"));
     }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let app_id: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0)).map_err(|_| not_test())?;
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(broken)?;
+    // Библиотека читает все файлы подряд: занятый файл не должен её задерживать.
+    conn.busy_timeout(std::time::Duration::from_millis(500)).map_err(broken)?;
+    let app_id: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0)).map_err(|e| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::NotADatabase) => not_test(),
+        _ => broken(e),
+    })?;
     if app_id != APPLICATION_ID {
         return Err(not_test());
+    }
+    // Раньше остального: у новой версии могут быть другие таблицы и пределы.
+    let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(broken)?;
+    if version > SCHEMA_VERSION {
+        return Err(AppError::new("Тест создан в более новой версии Тестора — обновите программу"));
     }
     check(&conn).map_err(|e| e.unwrap_or_else(broken))?;
     Ok(conn)
@@ -70,7 +90,7 @@ impl From<rusqlite::Error> for Refused {
 fn check(conn: &Connection) -> Checked<()> {
     conn.pragma_update(None, "trusted_schema", false)?;
     conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_IMAGE as i32)?;
-    for (table, max) in MAX_ROWS {
+    for (table, max, what) in MAX_ROWS {
         // Под именем таблицы может стоять представление с бесконечным запросом, виртуальная таблица
         // или вычисляемое поле. Читаются только обычные.
         let plain: bool = conn.query_row(
@@ -85,7 +105,7 @@ fn check(conn: &Connection) -> Checked<()> {
         // Счёт с пределом: в испорченном файле строки могут повторяться без конца.
         let rows: u32 = conn.query_row(&format!("SELECT COUNT(*) FROM (SELECT 1 FROM {table} NOT INDEXED LIMIT {})", max + 1), [], |r| r.get(0))?;
         if rows > max {
-            return Err(Refused::Said(too_big()));
+            return Err(Refused::Said(too_big(what)));
         }
     }
     // Размеры берутся из заголовков записей — содержимое ради этого не читается.
@@ -93,8 +113,11 @@ fn check(conn: &Connection) -> Checked<()> {
     let text = sum("SELECT SUM(octet_length(value)) FROM meta")?
         + sum("SELECT SUM(octet_length(text) + octet_length(data)) FROM questions")?
         + sum("SELECT SUM(octet_length(text)) FROM options")?;
-    if text > MAX_TEXT || sum("SELECT SUM(octet_length(data)) FROM assets")? > MAX_FILE {
-        return Err(Refused::Said(too_big()));
+    if text > MAX_TEXT {
+        return Err(Refused::Said(too_big("тексты больше 20 МБ")));
+    }
+    if sum("SELECT SUM(octet_length(data)) FROM assets")? > MAX_FILE {
+        return Err(Refused::Said(too_big("картинки больше 200 МБ")));
     }
     Ok(())
 }
@@ -117,14 +140,15 @@ pub fn served_mime(declared: &str, bytes: &[u8]) -> &'static str {
     image_mime(bytes).or_else(|| MIMES.into_iter().find(|m| *m == declared)).unwrap_or("application/octet-stream")
 }
 
-/// Картинка чужого файла: вид исправляется по содержимому, не картинка и слишком большая — отказ.
+/// Картинка чужого файла: вид исправляется по содержимому, не картинка и слишком большая — отказ
+/// (фраза продолжает «Вопрос 3: …»).
 pub fn image(declared: &str, bytes: &[u8]) -> AppResult<Asset> {
     let mime = served_mime(declared, bytes);
     if !MIMES.contains(&mime) {
-        return Err(AppError::new("В тесте вместо картинки другой файл"));
+        return Err(AppError::new("вместо картинки другой файл"));
     }
-    if bytes.len() > MAX_IMAGE || imagesize::blob_size(bytes).is_ok_and(|s| s.width.saturating_mul(s.height) > MAX_PIXELS) {
-        return Err(AppError::new("В тесте слишком большая картинка"));
+    if bytes.len() > MAX_IMAGE || (image_mime(bytes).is_some() && imagesize::blob_size(bytes).is_ok_and(|s| s.width.saturating_mul(s.height) > MAX_PIXELS)) {
+        return Err(AppError::new("слишком большая картинка"));
     }
     Ok(Asset { mime: mime.into(), data: B64.encode(bytes) })
 }
@@ -172,9 +196,9 @@ mod tests {
         let all = format!("{META}{QUESTIONS}{OPTIONS}{ASSETS}");
         let many = "INSERT INTO questions SELECT value, value, 'single', '', NULL, 1, '{}' FROM generate_series(1, 5000);";
         let many = many.replace("generate_series(1, 5000)", "(WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n LIMIT 5000) SELECT value FROM n)");
-        assert_eq!(refused(&format!("{all}{many}")), too_big().0);
+        assert!(refused(&format!("{all}{many}")).contains("больше 2000 вопросов"));
         let long = "INSERT INTO meta VALUES ('title', printf('%.*c', 15000000, 'x')), ('subject', printf('%.*c', 15000000, 'x'));";
-        assert_eq!(refused(&format!("{all}{long}")), too_big().0);
+        assert!(refused(&format!("{all}{long}")).contains("тексты больше 20 МБ"));
     }
 
     #[test]
@@ -190,7 +214,28 @@ mod tests {
         assert_eq!(served_mime("image/png", b"<script>"), "image/png");
         let mut huge = png.clone();
         huge[16..24].copy_from_slice(&[0, 0, 0xc3, 0x50, 0, 0, 0xc3, 0x50]); // 50 000 × 50 000
-        assert_eq!(image("image/png", &huge).unwrap_err().0, "В тесте слишком большая картинка");
+        assert_eq!(image("image/png", &huge).unwrap_err().0, "слишком большая картинка");
+    }
+
+    /// Что программа не сможет открыть, она и не сохранит: прежний файл остаётся.
+    #[test]
+    fn unreadable_test_is_not_saved_over_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.test");
+        let doc = |n: usize| -> crate::test_file::TestDoc {
+            let questions: Vec<_> = (0..n).map(|i| serde_json::json!({ "id": format!("q{i}"), "type": "essay", "text": "?", "points": 1, "options": [] })).collect();
+            serde_json::from_value(serde_json::json!({ "title": "Т", "questions": questions })).unwrap()
+        };
+        crate::test_file::save(&path, &doc(2_000), 1).unwrap();
+        assert!(crate::test_file::save(&path, &doc(2_001), 2).unwrap_err().0.contains("больше 2000 вопросов"));
+        assert_eq!(load(&path).unwrap().questions.len(), 2_000);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn newer_version_asks_to_update() {
+        let text = refused("PRAGMA user_version = 2; CREATE TABLE other (x);");
+        assert!(text.contains("обновите программу"), "{text}");
     }
 
     /// Любой испорченный байт — отказ или прочитанный тест, но не зависание и не падение.
