@@ -384,3 +384,17 @@ for over in (False, True):
         browser.close()
     api("/dev/end")
 print("PASS reset: continued work keeps answers and unsent leaves, started over is clean")
+
+# Код кабинета бывает от 3 до 10 знаков: плакат с любым открывает урок.
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    for label, code in (("3", "302"), ("2", "KABINET30"), ("1", "KABINET302")):  # урок берёт первый по названию
+        room = api("/dev/room?label=" + label + "&code=" + code)
+        assert not room.startswith("Err"), room
+        api("/dev/start?mode=open&room=1&code=1")
+        page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+        page.goto(f"{BASE}/{code}")
+        eventually(page, lambda: page.locator("#student-name").count() > 0)
+        api("/dev/end")
+    browser.close()
+print("PASS room codes of 3, 9 and 10 characters open the lesson")

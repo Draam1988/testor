@@ -774,3 +774,11 @@ export interface LibraryItem {
 export * from "./math";
 export * from "./review";
 export * from "./cloze";
+
+/** Код урока, работы или кабинета из адреса страницы. То же правило — `clean_room_code` в `lessons.rs`. */
+export function codeFromAddress(pathname: string, search: string): string | null {
+  const isCode = (s: string | null) => !!s && /^[A-Za-z0-9]{3,10}$/.test(s);
+  const path = pathname.replace(/^\/+|\/+$/g, "");
+  const query = new URLSearchParams(search).get("k");
+  return isCode(path) ? path : isCode(query) ? query : null;
+}

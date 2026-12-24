@@ -1,3 +1,4 @@
+import { codeFromAddress } from "@testor/shared";
 import { storedPending } from "./pending";
 
 // Токен телефона в уроке. localStorage может быть недоступен (приватный режим) —
@@ -66,9 +67,7 @@ export function hasPendingAnswers(): boolean {
 const CODE_KEY = "testor.code";
 
 export function loadCode(): string | null {
-  const fromPath = location.pathname.replace(/^\/+|\/+$/g, "");
-  const fromQuery = new URLSearchParams(location.search).get("k");
-  const fromUrl = /^[A-Za-z0-9]{4,8}$/.test(fromPath) ? fromPath : fromQuery;
+  const fromUrl = codeFromAddress(location.pathname, location.search);
   try {
     if (fromUrl) localStorage.setItem(CODE_KEY, fromUrl);
     return fromUrl ?? localStorage.getItem(CODE_KEY);
