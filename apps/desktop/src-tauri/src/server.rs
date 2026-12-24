@@ -81,7 +81,20 @@ pub fn router(ctx: ServerCtx) -> Router {
         .route("/api/work/{work_id}/asset/{asset_id}", get(work_asset))
         .route("/ws", get(ws))
         .fallback(static_file)
+        .layer(axum::middleware::map_response(protect))
         .with_state(ctx)
+}
+
+/// Защитные заголовки всех ответов. Содержимое тестов приходит от чужих людей.
+async fn protect(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    let mut set = |name, value| {
+        headers.entry(name).or_insert(axum::http::HeaderValue::from_static(value));
+    };
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(header::REFERRER_POLICY, "no-referrer");
+    set(header::CONTENT_SECURITY_POLICY, "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    response
 }
 
 /// Таймер работы: время выходит на стороне программы, а не телефона.
@@ -562,8 +575,10 @@ async fn work_asset(
     };
     (
         [
-            (header::CONTENT_TYPE, asset.mime),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable".to_string()),
+            (header::CONTENT_TYPE, crate::foreign::served_mime(&asset.mime, &bytes)),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            // Открыли картинку по прямой ссылке — она остаётся картинкой, а не страницей этого сайта.
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox"),
         ],
         bytes,
     )
@@ -989,6 +1004,31 @@ mod tests {
                 .unwrap();
             let code = res.status().as_u16();
             (code, res.json().await.unwrap_or(serde_json::Value::Null))
+        }
+    }
+
+    /// В журнале уже может лежать картинка из чужого теста, записанная как страница.
+    #[tokio::test]
+    async fn page_stored_as_a_picture_is_not_served_as_a_page() {
+        use crate::works::{tests::sample_doc, WorkSettings};
+        use base64::{engine::general_purpose::STANDARD as B64, Engine};
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let mut doc = sample_doc();
+        let page = crate::test_file::Asset { mime: "text/html".into(), data: B64.encode("<script>alert(1)</script>") };
+        doc.assets.insert("img".into(), page);
+        doc.questions[0].image_id = Some("img".into());
+        let work = s.journal.start_work(&lesson.id, &doc, None, &WorkSettings::default(), None, now_ms()).unwrap();
+        let get = |path: String| s.http.get(format!("http://{}{path}", s.base)).send();
+
+        let img = get(format!("/api/work/{}/asset/img", work.id)).await.unwrap();
+        assert_eq!(img.headers()["content-type"], "application/octet-stream");
+        assert_eq!(img.headers()["x-content-type-options"], "nosniff");
+        assert!(img.headers()["content-security-policy"].to_str().unwrap().contains("sandbox"));
+        for path in ["/", "/api/state"] {
+            let res = get(path.into()).await.unwrap();
+            assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+            assert!(res.headers()["content-security-policy"].to_str().unwrap().contains("script-src 'self'"));
         }
     }
 

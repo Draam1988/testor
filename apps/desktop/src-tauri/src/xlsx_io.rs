@@ -485,12 +485,16 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
     let mut image_ids: HashMap<String, String> = HashMap::new();
     for (name, (mime, chunks)) in parts {
         let data: String = chunks.into_values().collect();
-        if B64.decode(&data).is_err() {
+        let Ok(bytes) = B64.decode(&data) else {
             warnings.push(format!("Картинка {name}: повреждены данные — пропущена"));
             continue;
-        }
+        };
+        let Ok(asset) = crate::foreign::image(&mime, &bytes) else {
+            warnings.push(format!("Картинка {name}: это не картинка или она слишком большая — пропущена"));
+            continue;
+        };
         let id = new_id();
-        assets.insert(id.clone(), Asset { mime, data });
+        assets.insert(id.clone(), asset);
         image_ids.insert(name, id);
     }
     // Заголовки «Заданий».

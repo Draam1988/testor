@@ -1,8 +1,9 @@
 //! Файл теста `*.test` — база SQLite с содержимым одного теста (без результатов).
 
 use crate::error::{AppError, AppResult};
+use crate::foreign;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -301,22 +302,26 @@ pub fn load(path: &Path) -> AppResult<TestDoc> {
     if !path.exists() {
         return Err(AppError::new("Файл не найден"));
     }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let not_test = || AppError::new("Это не файл теста Тестора");
-
-    let app_id: i32 = conn
-        .pragma_query_value(None, "application_id", |r| r.get(0))
-        .map_err(|_| not_test())?;
-    if app_id != APPLICATION_ID {
-        return Err(not_test());
-    }
-    let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let conn = foreign::open(path)?;
+    let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(foreign::broken)?;
     if version > SCHEMA_VERSION {
         return Err(AppError::new(
             "Тест создан в более новой версии Тестора — обновите программу",
         ));
     }
+    let (mut doc, pictures) = read(&conn).map_err(foreign::broken)?;
+    for (id, mime, bytes) in pictures {
+        doc.assets.insert(id, foreign::image(&mime, &bytes)?);
+    }
+    doc.normalize_variants();
+    Ok(doc)
+}
 
+/// Картинка в файле: id, записанный вид, байты.
+type Picture = (String, String, Vec<u8>);
+
+/// Содержимое файла; картинки — отдельно, они ещё не проверены.
+fn read(conn: &Connection) -> rusqlite::Result<(TestDoc, Vec<Picture>)> {
     let meta: BTreeMap<String, String> = conn
         .prepare("SELECT key, value FROM meta")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -355,27 +360,16 @@ pub fn load(path: &Path) -> AppResult<TestDoc> {
                 kind: r.get(1)?,
                 text: r.get(2)?,
                 image_id: r.get(3)?,
-                points: r.get(4)?,
+                points: Some(r.get::<_, f64>(4)?).filter(|p| p.is_finite()).unwrap_or(0.0),
                 data: serde_json::from_str(&data).unwrap_or_else(|_| empty_object()),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut a_stmt = conn.prepare("SELECT id, mime, data FROM assets")?;
-    let assets = a_stmt
-        .query_map([], |r| {
-            let bytes: Vec<u8> = r.get(2)?;
-            Ok((
-                r.get::<_, String>(0)?,
-                Asset {
-                    mime: r.get(1)?,
-                    data: B64.encode(bytes),
-                },
-            ))
-        })?
-        .collect::<Result<_, _>>()?;
+    let pictures = a_stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
 
-    let mut doc = TestDoc {
+    let doc = TestDoc {
         title: get("title"),
         subject: get("subject"),
         author: get("author"),
@@ -386,10 +380,9 @@ pub fn load(path: &Path) -> AppResult<TestDoc> {
         settings: serde_json::from_str(&get("settings")).unwrap_or_else(|_| empty_object()),
         questions,
         variants: serde_json::from_str(&get("variants")).unwrap_or_default(),
-        assets,
+        assets: BTreeMap::new(),
     };
-    doc.normalize_variants();
-    Ok(doc)
+    Ok((doc, pictures))
 }
 
 /// Карточка теста для библиотеки — без вопросов и картинок, читается быстро.
@@ -408,13 +401,11 @@ pub struct TestMeta {
 }
 
 pub fn read_meta(path: &Path) -> AppResult<TestMeta> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let app_id: i32 = conn
-        .pragma_query_value(None, "application_id", |r| r.get(0))
-        .map_err(|_| AppError::new("Это не файл теста Тестора"))?;
-    if app_id != APPLICATION_ID {
-        return Err(AppError::new("Это не файл теста Тестора"));
-    }
+    let conn = foreign::open(path)?;
+    read_card(&conn).map_err(foreign::broken)
+}
+
+fn read_card(conn: &Connection) -> rusqlite::Result<TestMeta> {
     let meta: BTreeMap<String, String> = conn
         .prepare("SELECT key, value FROM meta")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?

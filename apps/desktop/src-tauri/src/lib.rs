@@ -7,6 +7,7 @@ mod connection;
 mod drafts;
 mod episodes;
 mod error;
+mod foreign;
 mod grading_v1;
 mod history;
 mod journal;
