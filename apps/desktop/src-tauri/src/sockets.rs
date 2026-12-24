@@ -18,6 +18,9 @@ use tokio::time::{Instant, Sleep};
 const FILES: u64 = 4096;
 /// До стольких соединений отказов нет: класс за одним роутером может прийти с одного адреса.
 const CROWD: usize = FILES as usize / 4;
+/// Наплыв с нескольких адресов: когда соединений втрое больше `CROWD`, каждому адресу — не больше стольких.
+/// Одной странице нужно до 7.
+const FEW: usize = 32;
 /// WebSocket молчать не может: программа опрашивает его каждые 3 секунды.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -41,7 +44,7 @@ impl Seats {
     fn take(&self, ip: IpAddr) -> Option<Seat> {
         let mut counts = self.counts();
         let own = counts.by_ip.get(&ip).copied().unwrap_or(0);
-        if counts.all >= self.crowd && own * 4 >= counts.all {
+        if (counts.all >= self.crowd && own * 4 >= counts.all) || (counts.all >= self.crowd * 3 && own >= FEW) {
             return None;
         }
         counts.all += 1;
@@ -204,6 +207,15 @@ mod tests {
         assert!(seats.take(ip(1)).is_some());
         drop((greedy, honest));
         assert!(seats.counts().all == 0 && seats.counts().by_ip.is_empty());
+    }
+
+    #[test]
+    fn several_greedy_phones_leave_room_for_others() {
+        let seats = Seats { counts: Arc::default(), crowd: 500 };
+        let ip = |n: usize| IpAddr::from([192, 168, 0, n as u8]);
+        let greedy: Vec<Seat> = (0..10_000).filter_map(|n| seats.take(ip(n % 10))).collect();
+        assert_eq!(greedy.len(), 1500);
+        assert!((0..40).all(|n| (0..7).all(|_| seats.take(ip(50 + n)).map(std::mem::forget).is_some())));
     }
 
     #[tokio::test]
