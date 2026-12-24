@@ -185,6 +185,12 @@ INSERT INTO late_answers_new (attempt_id, question_id, sender_id, option_ids, re
     FROM late_answers l JOIN attempts a ON a.id = l.attempt_id;
 DROP TABLE late_answers;
 ALTER TABLE late_answers_new RENAME TO late_answers;
+", "
+-- Загрузка страницы и её монотонный счётчик, вопрос на экране, время получения. NULL — прежняя версия страницы.
+ALTER TABLE activity_events ADD COLUMN load_id TEXT;
+ALTER TABLE activity_events ADD COLUMN mono INTEGER;
+ALTER TABLE activity_events ADD COLUMN question_id TEXT;
+ALTER TABLE activity_events ADD COLUMN received_at INTEGER;
 "];
 
 pub struct Journal {
@@ -874,6 +880,8 @@ mod tests {
         let event: (i64, bool, Option<i64>) =
             conn.query_row("SELECT at, hidden, reported_at FROM activity_events", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!(event, (5, true, None));
+        let details: (Option<String>, Option<i64>) = conn.query_row("SELECT load_id, received_at FROM activity_events", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(details, (None, None));
         let attempt: (f64, Option<String>) =
             conn.query_row("SELECT score, scored FROM attempts", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(attempt, (2.5, None));

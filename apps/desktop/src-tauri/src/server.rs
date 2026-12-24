@@ -414,7 +414,9 @@ async fn work_late(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): 
 #[serde(rename_all = "camelCase")]
 struct ActivityRequest {
     work_id: String,
-    events: Vec<crate::activity::ActivityEvent>,
+    events: Vec<crate::activity::PhoneEvent>,
+    #[serde(flatten)]
+    page: crate::activity::PageClock,
 }
 async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<ActivityRequest>) -> ApiResult<()> {
     // На 401 и 403 телефон события больше не хранит: принять их некуда.
@@ -423,7 +425,7 @@ async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(re
         .participant_for_late_answers(token)?
         .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
     ctx.journal
-        .accept_activity(token, &req.work_id, &req.events, now_ms())?
+        .accept_activity_from(token, &req.work_id, &req.events, &req.page, now_ms())?
         .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Вы не участвовали в этой работе".into()))?;
     ctx.room.notify_teacher();
     Ok(Json(()))

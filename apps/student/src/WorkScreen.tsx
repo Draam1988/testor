@@ -9,10 +9,11 @@ import {
   type WorkPayload,
 } from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
-import { loadPending, updatePending, type Answers } from "./pending";
+import { loadPending, stillPending, updatePending, type Answers } from "./pending";
 import { safeStorage } from "./token";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
+import { setActivityQuestion } from "./useActivity";
 import { QuestionInput } from "./QuestionInput";
 
 /** Как часто повторять отправку неотправленных ответов. */
@@ -78,6 +79,13 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
     return () => { alive.current = false; controller.current?.abort(); workRef.current = null; };
   }, [token]);
 
+  // Учитель увидит, с какого вопроса ученик ушёл.
+  const shownQuestion = work?.questions[index]?.id;
+  useEffect(() => {
+    setActivityQuestion(shownQuestion);
+    return () => setActivityQuestion(undefined);
+  }, [shownQuestion]);
+
   /** Отправить очередь ответов. Повторные вызовы во время отправки не теряются. */
   const flush = (): Promise<void> => {
     const w = workRef.current;
@@ -94,6 +102,11 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         for (const [qid, ans] of Object.entries(pending.current)) {
           if (!alive.current) return;
           if (rejected.current.has(qid)) continue;
+          if (!stillPending(w.workId, token, qid, ans, safeStorage())) {
+            if (pending.current[qid] === ans) delete pending.current[qid];
+            setPendingCount(Object.keys(pending.current).length);
+            continue;
+          }
           try {
             await workAnswer(token, qid, ans, w.workId, controller.current?.signal);
           } catch (e) {
@@ -223,7 +236,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
       onFinished();
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : String(e));
-    } finally {
+      // После удачной сдачи ответы остаются закрытыми, пока экран не сменится.
       setSubmitting(false);
     }
   };

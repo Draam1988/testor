@@ -4,7 +4,7 @@
 //! вошедшему под тем же именем, запоздавшие запросы старого телефона идут туда же.
 //! «Начать заново» — под именем писал другой: попытка исключена, цепочка обрывается.
 
-use crate::activity::ActivityEvent;
+use crate::activity::{PageClock, PhoneEvent};
 use crate::answer::Answer;
 use crate::error::{AppError, AppResult};
 use crate::journal::{sort_key, Journal};
@@ -136,7 +136,7 @@ impl Journal {
     }
 
     /// События ухода: у погашенной подписи — только случившиеся до сброса. None — подпись неизвестна.
-    pub fn accept_activity(&self, token: &str, work_id: &str, events: &[ActivityEvent], now: u64) -> AppResult<Option<()>> {
+    pub fn accept_activity_from(&self, token: &str, work_id: &str, events: &[PhoneEvent], page: &PageClock, now: u64) -> AppResult<Option<()>> {
         self.atomic(|| {
             let Some(sender) = self.late_sender(token)? else { return Ok(None) };
             if self.work(work_id)?.is_none_or(|w| w.lesson_id != sender.owner.lesson_id) {
@@ -147,14 +147,21 @@ impl Journal {
             if sender.removed_at.is_some_and(|at| attempt.started_at > at) {
                 return Ok(None);
             }
-            self.record_activity_until(&attempt, events, sender.removed_at, now).map(Some)
+            self.record_activity_until(&attempt, events, page, sender.removed_at, now).map(Some)
         })
+    }
+
+    #[cfg(test)]
+    pub fn accept_activity(&self, token: &str, work_id: &str, events: &[crate::activity::ActivityEvent], now: u64) -> AppResult<Option<()>> {
+        let events: Vec<PhoneEvent> = events.iter().cloned().map(Into::into).collect();
+        self.accept_activity_from(token, work_id, &events, &PageClock::default(), now)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::activity::ActivityEvent;
     use crate::lessons::{JoinRequest, Lesson, LessonMode};
 
     /// Урок с начатой работой: ученик ответил верно, ушёл со страницы и получил предупреждение.

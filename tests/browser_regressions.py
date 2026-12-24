@@ -398,3 +398,36 @@ with sync_playwright() as playwright:
         api("/dev/end")
     browser.close()
 print("PASS room codes of 3, 9 and 10 characters open the lesson")
+
+# Две вкладки одной работы: старый ответ не вытесняет новый, скрытая вкладка — не уход.
+api("/dev/start?mode=open")
+api("/dev/work")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    name = "Две Вкладки"
+    token = join(name)
+    context.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ')')
+    first, second = context.new_page(), context.new_page()
+    for tab in (first, second):
+        tab.goto(BASE)
+        expect(tab.locator(".work")).to_be_visible()
+    first.route("**/api/work/answer", lambda route: route.abort())
+    first.get_by_role("radio").nth(0).click()
+    second.get_by_role("radio").nth(1).click()
+    saved = lambda: api("/api/work/open", {}, token)["answers"].get("q1")
+    eventually(second, lambda: saved() is not None)
+    newer = saved()
+    first.unroute("**/api/work/answer")
+    first.wait_for_timeout(2500)
+    assert saved() == newer, (saved(), newer)
+    before = activity(name)["count"]
+    visibility(second, False)
+    visibility(first, True)
+    second.wait_for_timeout(500)
+    assert activity(name)["count"] == before
+    visibility(second, True)
+    eventually(second, lambda: activity(name)["count"] == before + 1)
+    browser.close()
+api("/dev/end")
+print("PASS two tabs: older answer does not replace newer, hidden tab is not a leave")

@@ -1,5 +1,7 @@
-export interface VisibilityEvent { id: string; at: number; hidden: boolean }
-interface State { events: VisibilityEvent[]; lastHidden?: boolean; lastAt: number }
+/** Загрузка страницы, её монотонный счётчик и вопрос на экране: по ним сервер не зависит от часов телефона. */
+export interface PageMoment { load: string; mono: number; question?: string }
+export interface VisibilityEvent extends Partial<PageMoment> { id: string; at: number; hidden: boolean }
+interface State { events: VisibilityEvent[]; lastHidden?: boolean; lastLoad?: string; lastAt: number }
 type Store = Pick<Storage, "getItem" | "setItem">;
 const PREFIX = "testor.visibility.v1.";
 const keyPart = (value: string) => encodeURIComponent(value).replace(/\./g, "%2E");
@@ -37,18 +39,20 @@ export class VisibilityQueue {
         const merged = new Map<string, VisibilityEvent>();
         for (const e of [...raw.events, ...this.state.events]) if (valid(e) && !this.acknowledged.has(e.id)) merged.set(e.id, e);
         const latest = raw.lastAt > this.state.lastAt ? raw : this.state;
-        this.state = { events: [...merged.values()].sort((a, b) => a.at - b.at), lastAt: latest.lastAt, lastHidden: latest.lastHidden };
+        this.state = { events: [...merged.values()].sort((a, b) => a.at - b.at), lastAt: latest.lastAt, lastHidden: latest.lastHidden, lastLoad: latest.lastLoad };
       }
     } catch { /* memory fallback */ }
   }
   private persist() { try { this.storage?.setItem(this.key, JSON.stringify(this.state)); } catch { /* memory fallback */ } }
-  record(hidden: boolean, now: number) {
+  record(hidden: boolean, now: number, page?: PageMoment) {
     this.read();
-    if (this.state.lastHidden === hidden) return;
+    // У другой вкладки своё состояние: сервер сам решает, какую из них ученик видит.
+    if (this.state.lastHidden === hidden && this.state.lastLoad === page?.load) return;
     const at = Math.max(Math.round(now), this.state.lastAt + 1);
-    this.state.events.push({ id: `${at}-${Math.random().toString(36).slice(2)}`, at, hidden });
+    this.state.events.push({ id: `${at}-${Math.random().toString(36).slice(2)}`, at, hidden, ...page });
     this.state.lastAt = at;
     this.state.lastHidden = hidden;
+    this.state.lastLoad = page?.load;
     this.persist();
   }
   batch() { this.read(); return this.state.events.slice(0, 100); }
