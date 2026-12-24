@@ -63,12 +63,12 @@ export function ShortAnswerEditor({ question: q, onChange }: { question: Questio
           <Icon name="plus" /> Ещё запись ответа
         </button>
         <span className="small muted">
-          Регистр, ё/е, лишние пробелы, запятая или точка — не важны{!d.exact && ". Числа сравниваются по величине: 2/4 = 1/2"}
+          Регистр, ё/е, лишние пробелы, запятая или точка — не важны{!d.exact && ". Числа сравниваются по величине: 0,5 = 1/2. Несокращённую дробь (2/4) программа не засчитает, если её нет среди записей"}
         </span>
       </div>
       <div className="short-numeric">
         <Check checked={!!d.exact} onChange={(exact) => set(exact ? { exact, numeric: false, tolerance: null } : { exact: undefined })}>
-          Только точная запись <span className="hint">— 2/4 вместо 1/2 или 1.1 вместо 1.10 не засчитать</span>
+          Только точная запись <span className="hint">— 0,5 вместо 1/2 или 1.1 вместо 1.10 не засчитать</span>
         </Check>
         {!d.exact && (
           <Check checked={d.numeric} onChange={(numeric) => set({ numeric })}>

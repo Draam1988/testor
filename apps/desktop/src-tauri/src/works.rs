@@ -377,7 +377,7 @@ pub struct ShortData {
     pub numeric: bool,
     /// Допуск для числа: |ответ − верный| ≤ tolerance.
     pub tolerance: Option<f64>,
-    /// Только точная запись: 2/4 — не 1/2. Числовой режим и допуск не действуют.
+    /// Только точная запись: 0,5 — не 1/2. Числовой режим и допуск не действуют.
     #[serde(deserialize_with = "only_true")]
     pub exact: bool,
 }
@@ -2540,7 +2540,7 @@ pub(crate) mod tests {
         assert_eq!(question_problem(&q), None, "запись не обязана быть числом");
         // Посторонний тип не отбрасывает ответы.
         q.data = serde_json::json!({ "answers": ["1/2"], "exact": "да" });
-        assert_eq!(grade(&q, "2/4"), q.points);
+        assert_eq!((grade(&q, "0,5"), grade(&q, "2/4")), (q.points, 0.0));
     }
 
     #[test]

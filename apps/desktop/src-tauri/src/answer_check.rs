@@ -135,7 +135,8 @@ pub fn numbers_equal(a: f64, b: f64, tolerance: Option<f64>) -> bool {
 }
 
 /// Подходит ли ответ ученика к одной из верных записей учителя.
-/// Если обе записи — числа, сравниваются числа; иначе (кроме `numeric`) — нормализованный текст.
+/// Если обе записи — числа, сравниваются числа, но несокращённая дробь годится, только если
+/// так записал учитель: 2/4 — не 1/2. Иначе (кроме `numeric`) — нормализованный текст.
 pub fn text_answer_matches(given: &str, accepted: &[String], numeric: bool, tolerance: Option<f64>) -> bool {
     let given_number = parse_number(given);
     let given_text = normalize_text(given);
@@ -143,7 +144,9 @@ pub fn text_answer_matches(given: &str, accepted: &[String], numeric: bool, tole
         return false;
     }
     let given_digits = whole_number(given);
+    let unreduced = is_unreduced_fraction(given);
     accepted.iter().filter(|a| !a.trim().is_empty()).any(|a| match (given_number, parse_number(a)) {
+        (Some(_), Some(_)) if unreduced => exact_number(given) == exact_number(a),
         // Длинные целые в дробных числах неотличимы: 2^64 и 2^64 − 1.
         (Some(_), Some(_)) if tolerance.is_none_or(|t| t == 0.0) && given_digits.is_some() && whole_number(a).is_some() => {
             given_digits == whole_number(a)
@@ -152,6 +155,17 @@ pub fn text_answer_matches(given: &str, accepted: &[String], numeric: bool, tole
         _ if numeric => false,
         _ => given_text == normalize_text(a),
     })
+}
+
+/// «2/4», «4/2», «1 2/4»: числитель и знаменатель — целые с общим делителем.
+fn is_unreduced_fraction(s: &str) -> bool {
+    let Some(written) = exact_number(s) else { return false };
+    let Some((a, b)) = written.rsplit([' ', '-', '+']).next().and_then(|f| f.split_once('/')) else { return false };
+    let (Ok(mut a), Ok(mut b)) = (a.parse::<u128>(), b.parse::<u128>()) else { return false };
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a > 1
 }
 
 /// Целое без дробной части: знак и цифры без ведущих нулей.
@@ -179,7 +193,7 @@ fn exact_number(s: &str) -> Option<String> {
     Some(format!("{sign}{body}"))
 }
 
-/// «Только точная запись»: 2/4 — не 1/2, 1.1 — не 1.10. Запятая и точка в числе равны.
+/// «Только точная запись»: 0,5 — не 1/2, 1.1 — не 1.10. Запятая и точка в числе равны.
 pub fn exact_answer_matches(given: &str, accepted: &[String]) -> bool {
     let key = |s: &str| exact_number(s).unwrap_or_else(|| normalize_text(s));
     let given = key(given);
@@ -297,6 +311,18 @@ mod tests {
         for (given, right) in [("и", "й"), ("+-5", "-5"), ("1 00,5", "100,5"), ("5", "-5"), ("кто то", "кто-то")] {
             assert!(!text_answer_matches(given, &s(&[right]), false, None), "{given:?} ≠ {right:?}");
         }
+    }
+
+    #[test]
+    fn unreduced_fraction_is_wrong() {
+        for (given, right) in [("2/4", "1/2"), ("2 / 4", "0,5"), ("-2/4", "-1/2"), ("−2/4", "-0,5"), ("1 2/4", "1,5"), ("4/2", "2"), ("10/20", "1/2"), ("02/4", "1/2")] {
+            assert!(!text_answer_matches(given, &s(&[right]), false, None), "{given:?} ≠ {right:?}");
+            assert!(!text_answer_matches(given, &s(&[right]), true, Some(0.1)), "{given:?} ≠ {right:?} с допуском");
+        }
+        for (given, right) in [("2/4", "2/4"), ("2 / 4", "2/4"), ("1/2", "2/4"), ("0,5", "1/2"), ("3/2", "1 1/2"), ("1 1/2", "3/2"), ("5/1", "5"), ("½", "0,5")] {
+            assert!(text_answer_matches(given, &s(&[right]), true, None), "{given:?} = {right:?}");
+        }
+        assert!(text_answer_matches("2/4", &s(&["1/2", "2/4"]), false, None));
     }
 
     #[test]
