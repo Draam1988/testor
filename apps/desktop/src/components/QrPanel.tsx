@@ -1,38 +1,26 @@
 import { useEffect, useState } from "react";
 import type { NetAddress, ServerInfo } from "@testor/shared";
-import { qrSvg, serverInfo } from "../api";
+import { qrSvg } from "../api";
+import { selectNetwork, useNetwork } from "../network";
 import { Icon } from "./Icon";
 
-/**
- * Адрес сервера для телефонов. Сеть компьютера может смениться — адреса перечитываются
- * каждые 3 секунды. Выбранный адрес хранится по URL, чтобы пережить обновление списка.
- */
+/** Адрес для телефонов и его QR; сеть выбрана одна на все QR (network.ts). */
 export function useConnection(joinCode = "") {
-  const [info, setInfo] = useState<ServerInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [selectedUrl, setSelectedUrl] = useState<string | null>(null);
+  const { info, error, address } = useNetwork();
   const [qr, setQr] = useState("");
-
-  useEffect(() => {
-    const refresh = () =>
-      serverInfo()
-        .then(setInfo)
-        .catch((e) => setError(String(e)));
-    refresh();
-    const timer = setInterval(refresh, 3000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const address = info?.addresses.find((a) => a.url === selectedUrl) ?? info?.addresses[0] ?? null;
   // Адрес урока: http://ip:port/КОД — код пускает в урок (см. «Новый QR»).
   const url = address ? (joinCode ? `${address.url}/${joinCode}` : address.url) : "";
 
   useEffect(() => {
-    if (url) qrSvg(url).then(setQr);
-    else setQr("");
+    let alive = true;
+    setQr("");
+    if (url) qrSvg(url).then((svg) => alive && setQr(svg)).catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, [url]);
 
-  return { info, error, address, url, qr, select: setSelectedUrl };
+  return { info, error, address, url, qr };
 }
 
 /** «192.168.1.73:8765/K7QX2» — порт приглушён, код урока выделен. */
@@ -60,10 +48,13 @@ function NetProblem({ error }: { error: string | null }) {
 }
 
 /** Выбор сети, если у компьютера их несколько. */
-function NetSelect({ info, address, select }: { info: ServerInfo; address: NetAddress; select: (url: string) => void }) {
+function NetSelect({ info, address }: { info: ServerInfo; address: NetAddress }) {
   if (info.addresses.length < 2) return null;
   return (
-    <select className="select" value={address.url} onChange={(e) => select(e.target.value)} title="Сеть">
+    <select className="select" value={address.url} onChange={(e) => {
+        const chosen = info.addresses.find((a) => a.url === e.target.value);
+        if (chosen) selectNetwork(chosen);
+      }} title="Сеть">
       {info.addresses.map((a) => (
         <option key={a.url} value={a.url}>
           {a.label} · {a.ip}
@@ -75,14 +66,14 @@ function NetSelect({ info, address, select }: { info: ServerInfo; address: NetAd
 
 /** T09: блок «Подключение» — QR, адрес, на весь экран, новый QR, подсказки. */
 export function ConnectBlock({ kicker, joinCode, onNewCode }: { kicker: string; joinCode: string; onNewCode: () => void }) {
-  const { info, error, address, url, qr, select } = useConnection(joinCode);
+  const { info, error, address, url, qr } = useConnection(joinCode);
   const [zoomed, setZoomed] = useState(false);
   const [help, setHelp] = useState(false);
 
   return (
     <div className="connect-block">
       <div className="kicker">Подключение</div>
-      {!info ? null : !address ? (
+      {!info && !error ? null : !info || !address ? (
         <NetProblem error={error} />
       ) : (
         <>
@@ -91,7 +82,7 @@ export function ConnectBlock({ kicker, joinCode, onNewCode }: { kicker: string; 
             <div className="connect-info">
               <span className="muted">Камерой телефона или по адресу</span>
               <Address address={address} code={joinCode} />
-              <NetSelect info={info} address={address} select={select} />
+              <NetSelect info={info} address={address} />
               <div className="connect-buttons">
                 <button className="btn btn-secondary" onClick={() => setZoomed(true)}>
                   <Icon name="max" /> QR на весь экран
@@ -136,15 +127,15 @@ export function ConnectLine({ kicker, joinCode, onNewCode }: { kicker: string; j
 
 /** T18: QR и адрес для «Проверки связи». */
 export function ConnectCheck() {
-  const { info, error, address, url, qr, select } = useConnection();
+  const { info, error, address, url, qr } = useConnection();
   const [zoomed, setZoomed] = useState(false);
-  if (!info) return null;
-  if (!address) return <NetProblem error={error} />;
+  if (!info && !error) return null;
+  if (!info || !address) return <NetProblem error={error} />;
   return (
     <>
       <button className="qr-frame large" title="Показать QR на весь экран" onClick={() => setZoomed(true)} dangerouslySetInnerHTML={{ __html: qr }} />
       <Address address={address} large />
-      <NetSelect info={info} address={address} select={select} />
+      <NetSelect info={info} address={address} />
       <button className="btn btn-secondary" style={{ alignSelf: "flex-start" }} onClick={() => setZoomed(true)}>
         <Icon name="max" /> QR на весь экран
       </button>
