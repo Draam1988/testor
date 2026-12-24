@@ -5,12 +5,13 @@ import { useDragReorder } from "../useDragReorder";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
+import type { AddImage } from "./QuestionEditor";
 
 interface Props {
   question: Question;
   assets: Record<string, Asset>;
   onChange: (q: Question) => void;
-  addImage: (file: File) => Promise<string | null>;
+  addImage: AddImage;
 }
 
 /** «Порядок»: элементы в правильном порядке; ученик получит их перемешанными. */
@@ -27,10 +28,12 @@ export function OrderingEditor({ question: q, assets, onChange, addImage }: Prop
   }, [focus]);
 
   const patch = (id: string, p: Partial<PartItem>) => set(items.map((x) => (x.id === id ? { ...x, ...p } : x)));
-  const pick = async (file: File, apply: (id: string) => void) => {
-    const id = await addImage(file);
-    if (id) apply(id);
-  };
+  const pick = (file: File, id: string) =>
+    addImage(file, (now, imageId) => {
+      if (now.type !== "ordering") return now;
+      const data: OrderingData = { items: orderingData(now).items.map((x) => (x.id === id ? { ...x, imageId } : x)) };
+      return { ...now, data: data as unknown as Record<string, unknown> };
+    });
   const addAfter = (i: number) => {
     const x = newPartItem();
     const next = items.slice();
@@ -63,7 +66,7 @@ export function OrderingEditor({ question: q, assets, onChange, addImage }: Prop
                 placeholder={`Элемент ${i + 1}`}
                 value={x.text}
                 onChange={(text) => patch(x.id, { text })}
-                onPasteImage={(file) => pick(file, (imageId) => patch(x.id, { imageId }))}
+                onPasteImage={(file) => pick(file, x.id)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     const next = items[i + 1];
@@ -76,11 +79,11 @@ export function OrderingEditor({ question: q, assets, onChange, addImage }: Prop
                 }}
               />
               {x.imageId && (
-                <ImageSlot compact asset={assets[x.imageId]} onPick={(file) => pick(file, (imageId) => patch(x.id, { imageId }))} onRemove={() => patch(x.id, { imageId: null })} />
+                <ImageSlot compact asset={assets[x.imageId]} onPick={(file) => pick(file, x.id)} onRemove={() => patch(x.id, { imageId: null })} />
               )}
             </div>
             <div className="option-tools">
-              {!x.imageId && <ImageSlot compact asset={undefined} onPick={(file) => pick(file, (imageId) => patch(x.id, { imageId }))} onRemove={() => {}} />}
+              {!x.imageId && <ImageSlot compact asset={undefined} onPick={(file) => pick(file, x.id)} onRemove={() => {}} />}
               <button className="btn btn-icon" title="Выше" disabled={i === 0} onClick={() => set(move(items, i, i - 1))}>
                 <Icon name="up" />
               </button>

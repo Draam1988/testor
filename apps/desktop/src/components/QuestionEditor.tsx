@@ -12,14 +12,19 @@ import { MatchingEditor } from "./MatchingEditor";
 import { OrderingEditor } from "./OrderingEditor";
 import { ShortAnswerEditor } from "./ShortAnswerEditor";
 
+/**
+ * Сжимает картинку и ставит её в вопрос. `attach` получает вопрос таким, какой он стал к концу сжатия:
+ * набранное за это время не откатывается.
+ */
+export type AddImage = (file: File, attach: (q: Question, imageId: string) => Question) => void;
+
 interface Props {
   question: Question;
   index: number;
   total: number;
   assets: Record<string, Asset>;
   onChange: (q: Question) => void;
-  /** Добавляет картинку в тест и возвращает её id (или null при ошибке). */
-  addImage: (file: File) => Promise<string | null>;
+  addImage: AddImage;
   onDuplicate: () => void;
   onDelete: () => void;
   /** Поставить курсор в текст вопроса (для только что добавленного вопроса). */
@@ -60,10 +65,9 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
     if (prev) setFocusOption(prev.id);
   };
 
-  const pickImage = async (file: File, apply: (id: string) => void) => {
-    const id = await addImage(file);
-    if (id) apply(id);
-  };
+  const pickOptionImage = (file: File, id: string) =>
+    addImage(file, (now, imageId) => ({ ...now, options: now.options.map((o) => (o.id === id ? { ...o, imageId } : o)) }));
+  const pickQuestionImage = (file: File) => addImage(file, (now, imageId) => ({ ...now, imageId }));
 
   const choiceBody = () => (
     <>
@@ -99,7 +103,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
                   placeholder={`Ответ ${i + 1}`}
                   value={o.text}
                   onChange={(text) => patchOption(o.id, { text })}
-                  onPasteImage={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onPasteImage={(file) => pickOptionImage(file, o.id)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -117,7 +121,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
                 <ImageSlot
                   compact
                   asset={assets[o.imageId]}
-                  onPick={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onPick={(file) => pickOptionImage(file, o.id)}
                   onRemove={() => patchOption(o.id, { imageId: null })}
                 />
               )}
@@ -129,7 +133,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
                 <ImageSlot
                   compact
                   asset={undefined}
-                  onPick={(file) => pickImage(file, (imageId) => patchOption(o.id, { imageId }))}
+                  onPick={(file) => pickOptionImage(file, o.id)}
                   onRemove={() => {}}
                 />
               )}
@@ -224,7 +228,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
           value={q.text}
           autoFocus={autoFocus}
           onChange={(text) => onChange({ ...q, text })}
-          onPasteImage={(file) => pickImage(file, (imageId) => onChange({ ...q, imageId }))}
+          onPasteImage={pickQuestionImage}
         >
           <button className="btn btn-ghost sigma" title="Вставить формулу (Alt+=)">
             ∑
@@ -235,7 +239,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
 
       <ImageSlot
         asset={q.imageId ? assets[q.imageId] : undefined}
-        onPick={(file) => pickImage(file, (imageId) => onChange({ ...q, imageId }))}
+        onPick={pickQuestionImage}
         onRemove={() => onChange({ ...q, imageId: null })}
       />
 

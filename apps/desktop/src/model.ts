@@ -270,6 +270,22 @@ export function mergeVariantView(full: TestDoc, variantId: string | null, view: 
   return { ...view, variants, questions };
 }
 
+/**
+ * Ставит картинку в вопрос текущего теста одной правкой. Вопроса уже нет или `attach` его не изменил —
+ * тест прежний: лишняя картинка в файл не попадёт.
+ */
+export function attachImage(doc: TestDoc, questionId: string, asset: Asset, attach: (q: Question, imageId: string) => Question): TestDoc {
+  const question = doc.questions.find((q) => q.id === questionId);
+  const id = uid();
+  const next = question && attach(question, id);
+  if (!next || next === question || !JSON.stringify(next).includes(id)) return doc;
+  return { ...doc, assets: { ...doc.assets, [id]: asset }, questions: doc.questions.map((q) => (q.id === questionId ? next : q)) };
+}
+
+/** Буква сочетания клавиш в любой раскладке: в русской на клавише Z — «я». */
+export const shortcutLetter = (e: { key: string; code: string }) =>
+  /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.replace(/^Key/, "").toLowerCase();
+
 const variantName = (n: number) => `Вариант ${n}`;
 
 /** Разворачивает тест без вариантов в один именованный вариант (перед добавлением второго). */

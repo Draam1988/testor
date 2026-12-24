@@ -5,12 +5,13 @@ import { useDragReorder } from "../useDragReorder";
 import { Icon } from "./Icon";
 import { ImageSlot } from "./ImageSlot";
 import { MathTextInput } from "./MathTextInput";
+import type { AddImage } from "./QuestionEditor";
 
 interface Props {
   question: Question;
   assets: Record<string, Asset>;
   onChange: (q: Question) => void;
-  addImage: (file: File) => Promise<string | null>;
+  addImage: AddImage;
 }
 
 /** «Соответствие»: пары «слева — справа» и лишние варианты справа. */
@@ -31,10 +32,16 @@ export function MatchingEditor({ question: q, assets, onChange, addImage }: Prop
     set({ pairs: d.pairs.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
   const patchExtra = (id: string, patch: Partial<PartItem>) =>
     set({ extras: d.extras.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
-  const pick = async (file: File, apply: (id: string) => void) => {
-    const id = await addImage(file);
-    if (id) apply(id);
-  };
+  const pick = (file: File, attach: (d: MatchingData, imageId: string) => Partial<MatchingData>) =>
+    addImage(file, (now, imageId) => {
+      if (now.type !== "matching") return now;
+      const data = matchingData(now);
+      return { ...now, data: { ...data, ...attach(data, imageId) } as unknown as Record<string, unknown> };
+    });
+  const pickPair = (file: File, id: string, field: "leftImageId" | "rightImageId") =>
+    pick(file, (now, imageId) => ({ pairs: now.pairs.map((p) => (p.id === id ? { ...p, [field]: imageId } : p)) }));
+  const pickExtra = (file: File, id: string) =>
+    pick(file, (now, imageId) => ({ extras: now.extras.map((x) => (x.id === id ? { ...x, imageId } : x)) }));
   const removePair = (i: number) => {
     const prev = d.pairs[i - 1] ?? d.pairs[i + 1];
     set({ pairs: d.pairs.filter((_, j) => j !== i) });
@@ -54,7 +61,8 @@ export function MatchingEditor({ question: q, assets, onChange, addImage }: Prop
     part: string,
     placeholder: string,
     onText: (t: string) => void,
-    onImage: (id: string | null) => void,
+    onFile: (file: File) => void,
+    onRemoveImage: () => void,
     onKeyDown?: (e: React.KeyboardEvent) => void,
   ) => (
     <div className="pair-side">
@@ -65,10 +73,10 @@ export function MatchingEditor({ question: q, assets, onChange, addImage }: Prop
         value={value}
         onChange={onText}
         onKeyDown={onKeyDown}
-        onPasteImage={(file) => pick(file, (id) => onImage(id))}
+        onPasteImage={onFile}
       />
       {imageId && (
-        <ImageSlot compact asset={assets[imageId]} onPick={(file) => pick(file, (id) => onImage(id))} onRemove={() => onImage(null)} />
+        <ImageSlot compact asset={assets[imageId]} onPick={onFile} onRemove={onRemoveImage} />
       )}
     </div>
   );
@@ -85,14 +93,14 @@ export function MatchingEditor({ question: q, assets, onChange, addImage }: Prop
             <span className="pair-num drag-handle" title="Перетащить" {...dragPairs.handleProps(i)}>
               {i + 1}
             </span>
-            {side(p.left, p.leftImageId, `${p.id}-l`, "Слева", (left) => patchPair(p.id, { left }), (leftImageId) => patchPair(p.id, { leftImageId }), (e) => {
+            {side(p.left, p.leftImageId, `${p.id}-l`, "Слева", (left) => patchPair(p.id, { left }), (file) => pickPair(file, p.id, "leftImageId"), () => patchPair(p.id, { leftImageId: null }), (e) => {
               if (e.key === "Backspace" && !p.left && !p.leftImageId && !p.right && !p.rightImageId && d.pairs.length > 1) {
                 e.preventDefault();
                 removePair(i);
               } else if (e.key === "Enter") setFocus(`${p.id}-r`);
             })}
             <span className="pair-arrow">→</span>
-            {side(p.right, p.rightImageId, `${p.id}-r`, "Справа", (right) => patchPair(p.id, { right }), (rightImageId) => patchPair(p.id, { rightImageId }), (e) => {
+            {side(p.right, p.rightImageId, `${p.id}-r`, "Справа", (right) => patchPair(p.id, { right }), (file) => pickPair(file, p.id, "rightImageId"), () => patchPair(p.id, { rightImageId: null }), (e) => {
               if (e.key === "Enter") {
                 const next = d.pairs[i + 1];
                 if (next) setFocus(`${next.id}-l`);
@@ -101,7 +109,7 @@ export function MatchingEditor({ question: q, assets, onChange, addImage }: Prop
             })}
             <div className="option-tools">
               {!p.leftImageId && (
-                <ImageSlot compact asset={undefined} onPick={(file) => pick(file, (leftImageId) => patchPair(p.id, { leftImageId }))} onRemove={() => {}} />
+                <ImageSlot compact asset={undefined} onPick={(file) => pickPair(file, p.id, "leftImageId")} onRemove={() => {}} />
               )}
               <button className="btn btn-icon" title="Выше" disabled={i === 0} onClick={() => set({ pairs: move(d.pairs, i, i - 1) })}>
                 <Icon name="up" />
@@ -138,14 +146,14 @@ export function MatchingEditor({ question: q, assets, onChange, addImage }: Prop
               placeholder="Лишний вариант"
               value={x.text}
               onChange={(text) => patchExtra(x.id, { text })}
-              onPasteImage={(file) => pick(file, (imageId) => patchExtra(x.id, { imageId }))}
+              onPasteImage={(file) => pickExtra(file, x.id)}
             />
             {x.imageId && (
-              <ImageSlot compact asset={assets[x.imageId]} onPick={(file) => pick(file, (imageId) => patchExtra(x.id, { imageId }))} onRemove={() => patchExtra(x.id, { imageId: null })} />
+              <ImageSlot compact asset={assets[x.imageId]} onPick={(file) => pickExtra(file, x.id)} onRemove={() => patchExtra(x.id, { imageId: null })} />
             )}
           </div>
           <div className="option-tools">
-            {!x.imageId && <ImageSlot compact asset={undefined} onPick={(file) => pick(file, (imageId) => patchExtra(x.id, { imageId }))} onRemove={() => {}} />}
+            {!x.imageId && <ImageSlot compact asset={undefined} onPick={(file) => pickExtra(file, x.id)} onRemove={() => {}} />}
             <button className="btn btn-icon" title="Удалить" onClick={() => set({ extras: d.extras.filter((e) => e.id !== x.id) })}>
               <Icon name="x" />
             </button>

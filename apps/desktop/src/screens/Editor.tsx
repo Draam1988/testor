@@ -10,7 +10,7 @@ import { useDialog } from "../components/Dialog";
 import { Preview } from "../components/Preview";
 import { PrintView } from "../print/PrintView";
 import { VariantBar } from "../components/VariantBar";
-import { QuestionEditor } from "../components/QuestionEditor";
+import { QuestionEditor, type AddImage } from "../components/QuestionEditor";
 import { QuestionList } from "../components/QuestionList";
 import { QuickInput } from "../components/QuickInput";
 import { LaunchWork } from "../components/LaunchWork";
@@ -18,6 +18,7 @@ import { DraftSaver } from "../draftSaver";
 import { History, singleStringChange } from "../history";
 import {
   addVariant,
+  attachImage,
   deleteVariant,
   duplicateQuestion,
   duplicateVariant,
@@ -31,6 +32,7 @@ import {
   move,
   newQuestion,
   questionIssues,
+  shortcutLetter,
   totalPoints,
   uid,
 } from "../model";
@@ -229,15 +231,14 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
     setSelectedId(questions[Math.min(index, questions.length - 1)].id);
   };
 
-  const addImage = async (file: File) => {
+  const addImage = async (questionId: string, file: File, attach: Parameters<AddImage>[1]) => {
     try {
       const asset = await imageToAsset(file);
-      const id = uid();
-      update((d) => ({ ...d, assets: { ...d.assets, [id]: asset } }));
-      return id;
+      // Пока картинка сжималась, могли сменить вопрос или вариант: правится весь тест, какой он сейчас.
+      const next = attachImage(docRef.current, questionId, asset, attach);
+      if (next !== docRef.current) commit(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      return null;
     }
   };
 
@@ -304,16 +305,41 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
   /** Спрашивает о несохранённых изменениях. true — можно уходить. */
   const confirmLeave = useCallback(async () => {
     if (revRef.current === savedRevRef.current) return true;
-    const choice = await ask({
-      title: "Сохранить изменения в тесте?",
-      text: "Если не сохранить, изменения пропадут.",
-      buttons: [
-        { id: "cancel", label: "Отмена" },
-        { id: "discard", label: "Не сохранять", kind: "danger" },
-        { id: "save", label: "Сохранить", kind: "primary" },
-      ],
-    });
+    const choice = await ask(
+      path
+        ? {
+            title: "Сохранить изменения в тесте?",
+            text: "Если не сохранить, изменения пропадут.",
+            buttons: [
+              { id: "cancel", label: "Отмена" },
+              { id: "discard", label: "Не сохранять", kind: "danger" },
+              { id: "save", label: "Сохранить", kind: "primary" },
+            ],
+          }
+        : {
+            // Теста нет нигде, кроме черновика: «не сохранять» значило бы удалить его целиком.
+            title: "Тест ещё не сохранён в файл",
+            text: "Его можно оставить в черновиках — они в начале раздела «Тесты».",
+            buttons: [
+              { id: "cancel", label: "Отмена" },
+              { id: "discard", label: "Удалить", kind: "danger" },
+              { id: "keep", label: "В черновики" },
+              { id: "save", label: "Сохранить", kind: "primary" },
+            ],
+          },
+    );
     if (choice === "save") return save();
+    if (choice === "keep") {
+      try {
+        await draftSaver.current.wait();
+        const d = docRef.current;
+        await draftSave({ key: draftKey.current, title: d.title, savedAt: Date.now(), doc: d });
+        return true;
+      } catch (e) {
+        setError(`Черновик не сохранился: ${e}`);
+        return false;
+      }
+    }
     // Учитель сам отказался от правок — черновик тоже не нужен.
     if (choice === "discard") {
       savingRef.current = true;
@@ -321,21 +347,30 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
       await draftRemove(draftKey.current).catch(() => {});
     }
     return choice === "discard";
-  }, [ask, save]);
+  }, [ask, save, path]);
 
   // Горячие клавиши: Cmd/Ctrl+S — сохранить, +Shift — сохранить как; Cmd/Ctrl+Z — отмена, +Shift / Ctrl+Y — повтор.
   const travelRef = useRef(travel);
   travelRef.current = travel;
+  // Поверх редактора открыто окно: сочетания клавиш относятся к нему, а не к тесту под ним.
+  const covered = useRef(false);
+  covered.current = !!dialog || distributing || quickInput || printing || preview;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
-      const key = e.key.toLowerCase();
+      const key = shortcutLetter(e);
       if (key === "s") {
         e.preventDefault();
-        save(e.shiftKey);
+        if (!covered.current) save(e.shiftKey);
       } else if (key === "z" || key === "y") {
         // Редактор формулы (MathLive) ведёт свою отмену.
-        if ((e.target as HTMLElement | null)?.closest?.(".formula-pop")) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.(".formula-pop")) return;
+        if (covered.current) {
+          // В полях окна — своя отмена; вне их — никакой, иначе она достанется полям под окном.
+          if (!target?.matches?.("input, textarea")) e.preventDefault();
+          return;
+        }
         // Перехватываем и в полях ввода: иначе отмена поля и история теста разойдутся.
         e.preventDefault();
         travelRef.current(key === "y" || e.shiftKey);
@@ -610,7 +645,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
             total={doc.questions.length}
             assets={doc.assets}
             onChange={setQuestion}
-            addImage={addImage}
+            addImage={(file, attach) => addImage(question.id, file, attach)}
             onDuplicate={duplicate}
             onDelete={remove}
             autoFocus={question.id === addedId}

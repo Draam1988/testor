@@ -186,7 +186,16 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
                 className="btn btn-icon"
                 title="Удалить черновик"
                 onClick={async () => {
-                  await draftRemove(d.key).catch(() => {});
+                  const ok = await ask({
+                    title: `Удалить черновик «${d.title.trim() || "Без названия"}»?`,
+                    text: "Несохранённая работа пропадёт, вернуть её будет нельзя.",
+                    buttons: [
+                      { id: "cancel", label: "Отмена" },
+                      { id: "delete", label: "Удалить", kind: "danger" },
+                    ],
+                  });
+                  if (ok !== "delete") return;
+                  await draftRemove(d.key).catch((e) => setError(`Не удалось удалить черновик: ${e}`));
                   loadDrafts();
                 }}
               >
