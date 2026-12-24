@@ -273,9 +273,9 @@ fn passage_to_text(data: &Value) -> (String, Vec<String>) {
 /// `escapes` — «\» отменяет знаки записи; в таблицах прежних версий она была обычным знаком.
 fn read_gap(chars: &[char], mut i: usize, escapes: bool) -> Option<(Vec<(String, bool)>, usize)> {
     let mut alternatives = Vec::new();
-    let (mut text, mut correct) = (String::new(), false);
+    let (mut text, mut correct, mut blank) = (String::new(), false, true);
     loop {
-        let at_start = text.trim().is_empty() && !correct;
+        let at_start = blank && !correct;
         let slashes = if escapes { chars[i..].iter().take_while(|c| **c == '\\').count() } else { 0 };
         let next = *chars.get(i + slashes)?;
         if slashes > 0 {
@@ -288,6 +288,7 @@ fn read_gap(chars: &[char], mut i: usize, escapes: bool) -> Option<(Vec<(String,
                 _ => false,
             };
             text.extend(std::iter::repeat_n('\\', slashes - usize::from(mark)));
+            blank = false;
             i += slashes;
             if mark {
                 text.push(next);
@@ -298,13 +299,14 @@ fn read_gap(chars: &[char], mut i: usize, escapes: bool) -> Option<(Vec<(String,
         let closed = next == ']' && chars.get(i + 1) == Some(&']');
         if next == '|' || closed {
             alternatives.push((text.trim().to_string(), correct));
-            (text, correct) = (String::new(), false);
+            (text, correct, blank) = (String::new(), false, true);
             if closed {
                 return Some((alternatives, i + 2));
             }
         } else if next == '*' && at_start {
             correct = true;
         } else {
+            blank &= next.is_whitespace();
             text.push(next);
         }
         i += 1;
@@ -677,6 +679,8 @@ fn parse_f64(s: &str) -> Option<f64> {
 /// Таблица приходит от чужих людей: маленький файл может развернуться в гигабайты и закрыть программу
 /// посреди урока. Настоящий тест с картинками — десятки мегабайт.
 const MAX_UNPACKED: u64 = 200 << 20;
+/// Текстов — столько же, сколько принимает файл `.test`.
+const MAX_TEXT: u64 = 20 << 20;
 const MAX_CELLS: usize = 1_000_000;
 const MAX_COLUMNS: u32 = 1_000;
 /// У каждого ответа два столбца, перед ними — десять столбцов вопроса.
@@ -743,7 +747,7 @@ fn honest_count(xml: &[u8]) -> bool {
 type Sheet = BTreeMap<u32, Vec<Data>>;
 
 /// Только занятые ячейки: чтение листа целиком заняло бы место под весь прямоугольник до самой дальней.
-fn read_sheet(wb: &mut Xlsx<std::io::BufReader<std::fs::File>>, name: &str) -> AppResult<Option<Sheet>> {
+fn read_sheet(wb: &mut Xlsx<std::io::BufReader<std::fs::File>>, name: &str, max_text: u64) -> AppResult<Option<Sheet>> {
     let mut reader = match wb.worksheet_cells_reader(name) {
         Ok(reader) => reader,
         Err(XlsxError::WorksheetNotFound(_) | XlsxError::NotAWorksheet(_)) => return Ok(None),
@@ -763,7 +767,7 @@ fn read_sheet(wb: &mut Xlsx<std::io::BufReader<std::fs::File>>, name: &str) -> A
             continue; // так далеко своих столбцов нет
         }
         // Одну длинную строку могут повторять тысячи ячеек.
-        if text > MAX_UNPACKED || cells.len() >= MAX_CELLS {
+        if text > max_text || cells.len() >= MAX_CELLS {
             return Err(too_big());
         }
         cells.push((row, col, cell.get_value().clone().into()));
@@ -790,9 +794,9 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
     let mut wb: Xlsx<_> = open_workbook(path).map_err(|e: XlsxError| unreadable(e))?;
     let mut warnings = Warnings::default();
 
-    let test_sheet = read_sheet(&mut wb, SHEET_TEST)?.ok_or_else(|| AppError::new("В файле нет листа «Тест» — это не таблица Тестора"))?;
-    let q_sheet = read_sheet(&mut wb, SHEET_Q)?.ok_or_else(|| AppError::new("В файле нет листа «Задания» — это не таблица Тестора"))?;
-    let img_sheet = read_sheet(&mut wb, SHEET_IMG)?;
+    let test_sheet = read_sheet(&mut wb, SHEET_TEST, MAX_TEXT)?.ok_or_else(|| AppError::new("В файле нет листа «Тест» — это не таблица Тестора"))?;
+    let q_sheet = read_sheet(&mut wb, SHEET_Q, MAX_TEXT)?.ok_or_else(|| AppError::new("В файле нет листа «Задания» — это не таблица Тестора"))?;
+    let img_sheet = read_sheet(&mut wb, SHEET_IMG, MAX_UNPACKED)?;
     drop(wb);
 
     // Паспорт теста.
@@ -814,7 +818,12 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
         _ => "",
     };
     let escapes = get(NOTATION_KEY).trim().parse::<u32>().is_ok_and(|n| n >= 2);
-    let settings: Value = serde_json::from_str(&get("Параметры запуска (JSON)")).unwrap_or_else(|_| json!({}));
+    // При разборе JSON занимает в сотню раз больше памяти; экспорт длиннее одной ячейки не пишет.
+    let settings = Some(get("Параметры запуска (JSON)")).filter(|s| fits(s));
+    if settings.is_none() {
+        warnings.push("Лист «Тест»: параметры запуска слишком длинные — взяты обычные".into());
+    }
+    let settings: Value = settings.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}));
     let created = get("Создан (мс)").parse::<u64>().unwrap_or(0);
 
     // Картинки: имя → (формат, base64).
@@ -1440,6 +1449,8 @@ mod tests {
         for escapes in [true, false] {
             let (passage, gaps) = text_to_passage(&"[".repeat(200_000), &[], escapes);
             assert!(gaps.is_empty() && passage.len() == 200_000);
+            let (_, gaps) = text_to_passage(&format!("[[{}]]", " ".repeat(200_000)), &[], escapes);
+            assert_eq!(gaps.len(), 1);
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
 
