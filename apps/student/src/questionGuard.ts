@@ -35,6 +35,8 @@ export function useQuestionGuard(root: RefObject<HTMLElement | null>, ready: boo
 export function watermark(name: string): string {
   const text = Array.from(name).slice(0, 40).join("").replace(/&/g, "&amp;").replace(/</g, "&lt;");
   const width = Math.max(180, Array.from(name).slice(0, 40).length * 9 + 40);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="110"><text x="50%" y="55" text-anchor="middle" transform="rotate(-18 ${width / 2} 55)" font-family="sans-serif" font-size="15" fill="#808080" fill-opacity="0.28">${text}</text></svg>`;
+  // Наклонённая надпись должна целиком поместиться в плитку.
+  const height = Math.round(width * 0.31 + 50);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><text x="50%" y="${height / 2}" text-anchor="middle" transform="rotate(-18 ${width / 2} ${height / 2})" font-family="sans-serif" font-size="15" fill="#808080" fill-opacity="0.28">${text}</text></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }

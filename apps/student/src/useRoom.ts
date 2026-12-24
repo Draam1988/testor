@@ -1,7 +1,7 @@
 // Состояние урока для телефона: загрузка с сервера + WebSocket с переподключением.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { StudentState } from "@testor/shared";
-import { getState } from "./api";
+import { ApiError, getState } from "./api";
 import { loadCode, loadToken, saveToken } from "./token";
 
 /** Код урока из адреса страницы — один раз при загрузке. */
@@ -11,6 +11,8 @@ const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 5000;
 /** Пока WebSocket не подключён (старый браузер, прокси), состояние опрашивается так часто. */
 const POLL_MS = 3000;
+/** Пропавшую сеть открытое соединение само не замечает — изредка проверяем обычным запросом. */
+const CHECK_MS = 20_000;
 
 const working = (s: StudentState | null) => !!s?.work?.active && s.work.myStatus !== "submitted" && s.work.myStatus !== "closed";
 
@@ -27,6 +29,9 @@ export function useRoom() {
   const refreshId = useRef(0);
   /** Последний удавшийся запрос: неудача более раннего уже не важна. */
   const succeeded = useRef(0);
+  /** Запросов без ответа: на медленной сети опрос ждёт, иначе ни один ответ не окажется последним. */
+  const pending = useRef(0);
+  const dropSocket = useRef<() => void>(() => {});
   const tokenRef = useRef(token);
   tokenRef.current = token;
   // Свежее состояние для обработчика WebSocket без перезапуска соединения.
@@ -45,6 +50,7 @@ export function useRoom() {
     const id = ++refreshId.current;
     const sentWith = tokenRef.current;
     const sentAt = Date.now();
+    pending.current++;
     try {
       const s = await getState(sentWith, lessonCode);
       if (id !== refreshId.current || sentWith !== tokenRef.current) return;
@@ -63,6 +69,10 @@ export function useRoom() {
     } catch (e) {
       // Опрос идёт чаще, чем истекает запрос: ждать неудачи именно последнего — никогда не заметить молчащую сеть.
       if (id > succeeded.current && sentWith === tokenRef.current) setLoadError(e instanceof Error ? e.message : String(e));
+      // Программа не ответила вовсе: «открытое» соединение, скорее всего, тоже мертво.
+      if (e instanceof ApiError && e.status === 0) dropSocket.current();
+    } finally {
+      pending.current--;
     }
   }, [setToken]);
 
@@ -111,18 +121,26 @@ export function useRoom() {
         }
         scheduleRefresh();
       };
-      ws.onclose = () => {
-        setWsOpen(false);
-        if (stopped) return;
-        retryTimer = window.setTimeout(connect, retryDelay);
-        retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
-      };
+      ws.onclose = closed;
+    };
+    const closed = () => {
+      setWsOpen(false);
+      if (stopped) return;
+      retryTimer = window.setTimeout(connect, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
+    };
+    // Закрытия мёртвого соединения браузер может ждать долго — не ждём.
+    dropSocket.current = () => {
+      if (ws?.readyState !== WebSocket.OPEN) return;
+      ws.onclose = ws.onmessage = null;
+      ws.close();
+      closed();
     };
 
     // Телефон проснулся — сразу переподключаемся, не дожидаясь таймера.
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
-      if (!ws || ws.readyState === WebSocket.CLOSED) {
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         clearTimeout(retryTimer);
         retryDelay = RETRY_MIN_MS;
         connect();
@@ -135,6 +153,7 @@ export function useRoom() {
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       stopped = true;
+      dropSocket.current = () => {};
       clearTimeout(retryTimer);
       clearTimeout(refreshTimer);
       document.removeEventListener("visibilitychange", onVisible);
@@ -149,10 +168,9 @@ export function useRoom() {
 
   // Запасной путь: без WebSocket опрашиваем сервер. Заодно сервер видит, что ученик на связи.
   useEffect(() => {
-    if (wsOpen) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") refresh();
-    }, POLL_MS);
+      if (document.visibilityState === "visible" && pending.current === 0) refresh();
+    }, wsOpen ? CHECK_MS : POLL_MS);
     return () => clearInterval(timer);
   }, [wsOpen, refresh]);
 

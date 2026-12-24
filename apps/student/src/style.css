@@ -164,7 +164,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .short-input:focus { outline: none; border-color: var(--accent); background: var(--accent-a07); }
 .short-input.locked { color: var(--n600); }
 
-.work-foot { position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column; gap: 12px; padding: 16px 24px calc(20px + env(safe-area-inset-bottom)); border-top: 1px solid var(--divider); background: var(--bg); }
+.work-foot { position: sticky; bottom: 0; z-index: 2; flex: none; display: flex; flex-direction: column; gap: 12px; padding: 16px 24px calc(20px + env(safe-area-inset-bottom)); border-top: 1px solid var(--divider); background: var(--bg); }
 .sync { display: flex; justify-content: center; align-items: center; gap: 6px; font-size: 12px; font-style: italic; color: var(--n600); text-align: center; }
 .sync.off { color: var(--bad); }
 .nav-row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; }

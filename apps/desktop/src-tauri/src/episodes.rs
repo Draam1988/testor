@@ -155,8 +155,16 @@ impl Journal {
             .collect::<Result<_, _>>()?;
         // Страница скрыта, и телефон замолчал до самого конца: точно известно только время до обрыва.
         if let Some(e) = episodes.last_mut().filter(|e| still_hidden == Some(e.started_at)) {
-            let silent = gaps.iter().filter(|(_, to, open, _)| *open || to + NEAR_MS >= end).map(|(from, ..)| *from).min();
-            if let Some(from) = silent.filter(|from| *from < end) {
+            // Одно молчание бывает записано несколькими обрывами подряд: общий сбой кончился, а этот
+            // телефон не вернулся. Идём от последнего назад по цепочке.
+            let mut silent: Option<u64> = None;
+            for (from, to, open, _) in gaps.iter().rev() {
+                if silent.map_or(*open || to + NEAR_MS >= end, |next| to + NEAR_MS >= next) {
+                    silent = Some(silent.map_or(*from, |s| s.min(*from)));
+                }
+            }
+            // Обрыв начался раньше ухода — значит, об уходе телефон сообщил уже после него.
+            if let Some(from) = silent.filter(|from| *from < end && from + NEAR_MS >= e.started_at) {
                 e.hidden_max_ms = e.hidden_ms;
                 e.hidden_ms = Some(from.saturating_sub(e.started_at));
                 e.longest_ms = from.saturating_sub(e.started_at);
@@ -368,6 +376,25 @@ mod tests {
         p.j.conn().execute("UPDATE participants SET removed = 1, removed_at = 500000", []).unwrap();
         let w = p.watch(900);
         assert_eq!((w.hidden_ms, w.hidden_since, w.episodes[0].ended_at), (390_000, None, Some(500_000)));
+    }
+
+    #[test]
+    fn silence_recorded_in_parts_is_one_silence() {
+        let p = Phone::new();
+        p.send(11, &[(0.0, 0, false), (10.0, 0, true)]);
+        p.gap(12, 300, false, true); // общий сбой кончился, а телефон не вернулся
+        p.gap(300, 600, true, false);
+        let w = p.watch(600);
+        assert_eq!((w.episodes[0].hidden_ms, w.episodes[0].hidden_max_ms), (Some(2_000), Some(590_000)));
+    }
+
+    #[test]
+    fn gap_that_began_before_the_leave_does_not_blur_it() {
+        let p = Phone::new();
+        p.gap(50, 199, false, false);
+        p.send(200, &[(0.0, 0, false), (100.0, 0, true)]);
+        let w = p.watch(200);
+        assert_eq!((w.hidden_ms, w.approximate), (100_000, false));
     }
 
     #[test]

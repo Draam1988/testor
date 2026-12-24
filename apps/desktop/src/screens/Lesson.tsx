@@ -400,7 +400,7 @@ function ActiveLesson({
                 title={clickable ? "Открыть работу ученика" : undefined}
               >
                 <span className={`sdot ${e.presence === "absent" ? "" : e.presence}`} />
-                <span className="roster-name">
+                <span className="roster-name" title={e.name}>
                   {e.name}
                   {works.length > 1 && work && <span className="roster-work"> · {work.title}</span>}
                 </span>

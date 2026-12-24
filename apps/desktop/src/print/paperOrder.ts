@@ -91,7 +91,12 @@ export function paperQuestion(q: Question, seed: number, shuffle: boolean): Pape
       for (let k = 1; looks(shown) === looks(items) && items.length > 1 && k < 10; k++) {
         shown = seededShuffle(items, s + k);
       }
-      if (looks(shown) === looks(items)) shown = [...items].reverse();
+      if (looks(shown) === looks(items)) {
+        // Обратный порядок не годится: «А, Б, А» задом наперёд — то же самое. Меняем двух разных соседей.
+        const i = items.findIndex((x, k) => k > 0 && look(x) !== look(items[k - 1]));
+        shown = [...items];
+        if (i > 0) [shown[i - 1], shown[i]] = [shown[i], shown[i - 1]];
+      }
       return { kind: "ordering", items: shown };
     }
     case "cloze":
