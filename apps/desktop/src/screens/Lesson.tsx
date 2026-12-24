@@ -83,7 +83,7 @@ export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => vo
     </>
   );
   return view ? (
-    <ActiveLesson view={view} rev={rev} onChanged={load} onError={setError} errorBox={errorBox} />
+    <ActiveLesson key={view.lesson.id} view={view} rev={rev} onChanged={load} onError={setError} errorBox={errorBox} />
   ) : (
     <StartLesson onStarted={load} onError={setError} onGoToClasses={onGoToClasses} onGoToCodes={onGoToCodes} errorBox={errorBox} />
   );

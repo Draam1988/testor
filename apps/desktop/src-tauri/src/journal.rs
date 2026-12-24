@@ -1077,6 +1077,7 @@ mod tests {
         assert_eq!(j.work_image(&last, "a").unwrap(), Some(doc.assets["a"].clone()));
         assert_eq!(j.work_image(&last, "b").unwrap(), Some(doc.assets["b"].clone()));
         assert_eq!(j.work_image(&last, "нет").unwrap(), None);
+        assert_eq!(j.work_image("нет такой работы", "a").unwrap(), None);
 
         // Картинка живёт, пока она нужна хоть одной работе.
         let ids: Vec<String> =

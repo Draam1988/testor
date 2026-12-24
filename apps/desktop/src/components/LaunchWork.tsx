@@ -19,6 +19,7 @@ import { givesReview, hasVariants, questionIssues, variantQuestions } from "../m
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
 import { Icon } from "./Icon";
+import { useDialog } from "./Dialog";
 import { LoadError } from "./LoadError";
 import { TestPicker } from "./TestPicker";
 
@@ -71,6 +72,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   const [toAll, setToAll] = useState(true);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
+  const [dialog, ask] = useDialog();
   const [busy, setBusy] = useState(false);
 
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -89,10 +91,10 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   useEffect(load, []);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !dialog && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, dialog]);
 
   const openTest = async (p: string) => {
     try {
@@ -141,7 +143,23 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   const scaleValid = g.three >= 0 && g.three < g.four && g.four < g.five && g.five <= 100;
 
   const launch = async () => {
-    if (!doc) return;
+    if (!doc || dialog) return;
+    if (lesson && newLessonNeeded && running.length) {
+      const writing = lesson.entries.filter((e) => e.progress?.status === "in_progress" && running.some((w) => w.id === e.workId)).length;
+      const ok = await ask({
+        title: "Завершить урок и начать новый?",
+        text:
+          `${running.length > 1 ? "Закроются работы" : "Закроется работа"} ${running.map((w) => `«${w.title}»`).join(", ")}. ` +
+          (writing ? `Ещё пишут: ${writing}. Им засчитаются ответы, которые они успели дать. ` : "") +
+          (running.some((w) => givesReview(w) && w.settings.reviewAfterEnd) ? "Разбор с верными ответами ученики уже не увидят. " : "") +
+          "Для нового урока нужно будет снова отсканировать QR-код.",
+        buttons: [
+          { id: "cancel", label: "Отмена" },
+          { id: "end", label: "Завершить и начать", kind: "danger" },
+        ],
+      });
+      if (ok !== "end") return;
+    }
     const finalSettings: WorkSettings = { ...settings, timerMinutes: timerOn ? Math.max(1, Math.round(minutes)) : null, probeUrl: settings.probeUrl ? INTERNET_PROBE_URL : null };
     setBusy(true);
     setError(null);
@@ -546,6 +564,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
           )}
         </div>
       </div>
+      {dialog}
     </div>
   );
 }
