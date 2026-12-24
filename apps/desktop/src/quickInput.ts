@@ -41,10 +41,33 @@ const RU_LETTERS = "абвгдежзиклмнопрстуфхцчшщэюя";
 const EN_LETTERS = "abcdefghijklmnopqrstuvwxyz";
 
 /**
- * Номер вопроса в начале строки: «1.», «1)», «1: », «Вопрос 1.», «№1».
- * Начало примера номером не считается: «12:4 = ?», «0.5 + 0.5 = ?», «0.(3) = ?».
+ * Убирает номер вопроса в начале: «1.», «1)», «1: Текст», «Вопрос 1.», «№1».
+ * Начало примера номером не считается («12:4 = ?», «0.5 + 0.5 = ?»); если не ясно — текст
+ * остаётся целиком и добавляется замечание.
  */
-const QUESTION_NUM = /^\s*(?:(?:вопрос\s*|№\s*)\d+\s*[.):]\s*|[1-9]\d*(?:\s*\)|\s*\.(?![\d(])|:(?=\s+[^\s\d]))\s*)/i;
+function stripNumber(text: string, warnings: string[]): string {
+  const sure = /^\s*(?:(?:вопрос\s*|№\s*)\d+\s*[.):]|\d+\s*\))\s*/i.exec(text);
+  if (sure) return text.slice(sure[0].length);
+
+  const dot = /^\s*(\d+)(\s*)\.(\s*)/.exec(text);
+  if (dot && Number(dot[1]) > 0) {
+    const rest = text.slice(dot[0].length);
+    if (dot[3] || !/^(\d|\(\d)/.test(rest)) return rest;
+    warnings.push(`Число «${text.trim().split(/\s/)[0]}» в начале оставлено. Если «${dot[1]}.» — номер вопроса, поставьте после него пробел`);
+    return text;
+  }
+
+  // Двоеточие — ещё и знак деления: «12:4», «12 : 4», «12: x = 4».
+  const colon = /^\s*(\d+):(\s*)/.exec(text);
+  if (colon) {
+    const rest = text.slice(colon[0].length);
+    if (/^[a-zа-яё«"]/i.test(rest) && !rest.includes("=")) return rest;
+    if (colon[2] || !/^\d/.test(rest)) {
+      warnings.push(`«${colon[1]}:» в начале оставлено: похоже на деление. Если это номер вопроса, напишите «${colon[1]}.»`);
+    }
+  }
+  return text;
+}
 /** Отметка правильного ответа. */
 const CORRECT_MARK = /^[*+]\s*/;
 /** Маркер варианта: «а)», «a.», «1)», «-», «•», «–». */
@@ -120,7 +143,8 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
   let firstOption = lines.findIndex((l, i) => i > 0 && hasMarker(l));
   if (firstOption === -1) firstOption = 1;
 
-  let questionText = lines.slice(0, firstOption).join("\n").replace(QUESTION_NUM, "");
+  let questionText = lines.slice(0, firstOption).join("\n");
+  questionText = stripNumber(questionText, warnings);
   const q = newQuestion();
 
   const pts = POINTS.exec(questionText);
@@ -133,7 +157,7 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
   // «Ответ: развёрнутый» без вариантов — развёрнутый ответ.
   if (lines.length === 1 && (answerSpec as string | null)?.trim().toLowerCase().startsWith("развёрнут")) {
     const essay = { ...newQuestion("essay"), id: q.id, text: q.text, points: q.points };
-    return { question: essay, warnings: [] };
+    return { question: essay, warnings };
   }
 
   // Только текст вопроса и строка «Ответ» — краткий ответ.
@@ -141,14 +165,20 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     const answers = (answerSpec as string).split(";").map((a) => a.trim()).filter(Boolean);
     const short = { ...newQuestion("short"), id: q.id, text: q.text, points: q.points };
     short.data = { answers, numeric: answers.length > 0 && answers.every(looksNumeric), tolerance: null };
-    return { question: short, warnings: answers.length ? [] : ["Не указан верный ответ"] };
+    if (!answers.length) warnings.push("Не указан верный ответ");
+    return { question: short, warnings };
   }
 
   const optionLines = lines.slice(firstOption);
   // «+3» — отметка или число со знаком? Число, если верный ответ отмечен иначе или рядом другие числа со знаком.
-  const bare = optionLines.map((l) => l.replace(OPTION_MARKER, ""));
+  // Плюс перед меткой варианта («+2) Париж») — всегда отметка.
+  const markBeforeLabel = (l: string) => CORRECT_MARK.test(l) && hasMarker(l);
+  const bare = optionLines.map((l) => (markBeforeLabel(l) ? l.replace(CORRECT_MARK, "") : l).replace(OPTION_MARKER, ""));
   const plusIsSign =
-    answerSpec !== null || bare.some((l) => l.startsWith("*") || /^[-−–]\d/.test(l)) || bare.every((l) => /^\+\d/.test(l));
+    answerSpec !== null ||
+    optionLines.some((l) => l.startsWith("*")) ||
+    bare.some((l) => l.startsWith("*") || /^[-−–]\d/.test(l)) ||
+    bare.every((l) => /^\+\d/.test(l));
 
   const optionKeys: string[] = [];
   q.options = optionLines.map((line) => {
@@ -156,7 +186,7 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     let correct = false;
     const takeMark = () => {
       if (!CORRECT_MARK.test(rest)) return;
-      if (/^\+\d/.test(rest)) {
+      if (/^\+\d/.test(rest) && !markBeforeLabel(rest)) {
         if (plusIsSign) return;
         warnings.push(`«${rest}»: плюс принят за отметку верного ответа. Если это число со знаком, отметьте верный ответ звёздочкой`);
       }
@@ -179,7 +209,12 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
   // Все строки «слева = справа» — соответствие; «= текст» — лишний вариант справа.
   // Отмечен верный или слева везде одно и то же («x = 1», «x = 2») — это выбор ответа.
   const lefts = q.options.filter((o) => !o.text.startsWith("= ")).map((o) => o.text.split(" = ")[0].trim());
-  const isChoice = answerSpec !== null || q.options.some((o) => o.correct) || (lefts.length > 1 && lefts.every((l) => l === lefts[0]));
+  const hasExtra = lefts.length < q.options.length;
+  const sameLeft = lefts.length > 1 && lefts.every((l) => l === lefts[0]);
+  const marked = q.options.filter((o) => o.correct).length;
+  // Отмечены все строки с разными левыми частями — отметки лишние, это пары.
+  const allPairsMarked = marked === q.options.length && !sameLeft;
+  const isChoice = answerSpec !== null || (marked > 0 && !allPairsMarked) || (sameLeft && !hasExtra);
   if (!isChoice && q.options.length >= 2 && q.options.every((o) => o.text.startsWith("= ") || o.text.includes(" = "))) {
     const pairs = [];
     const extras = [];
@@ -193,8 +228,12 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     if (pairs.length >= 2) {
       const m = { ...newQuestion("matching"), id: q.id, text: q.text, points: q.points };
       m.data = { pairs, extras };
-      return { question: m, warnings: [] };
+      return { question: m, warnings };
     }
+  }
+
+  if (marked > 0 && !allPairsMarked && !sameLeft && q.options.every((o) => o.text.includes(" = "))) {
+    warnings.push("Есть отметка верного, поэтому это выбор ответа. Для соответствия уберите отметки");
   }
 
   // «Верно» / «Неверно» — вопрос «верно / неверно»; «Ответ: верно» отмечает вариант по тексту.
@@ -223,9 +262,10 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
 /** Блок с пропусками: задание — первая строка без [[…]] (иначе стандартное), остальное — текст. */
 function parseCloze(lines: string[]): ParsedQuestion {
   const taskFirst = !lines[0].includes("[[");
-  const task = taskFirst ? lines[0].replace(QUESTION_NUM, "").trim() : CLOZE_TASK;
+  const warnings: string[] = [];
+  const task = taskFirst ? stripNumber(lines[0], warnings).trim() : CLOZE_TASK;
   let body = (taskFirst ? lines.slice(1) : lines).join("\n");
-  if (!taskFirst) body = body.replace(QUESTION_NUM, "");
+  if (!taskFirst) body = stripNumber(body, warnings);
   const q = newQuestion("cloze");
   q.text = task || CLOZE_TASK;
 
@@ -256,43 +296,56 @@ function parseCloze(lines: string[]): ParsedQuestion {
   }
   passage += body.slice(last);
   q.data = { passage: passage.trim(), gaps };
-  return { question: q, warnings: gaps.length ? [] : ["Нет ни одного пропуска"] };
+  if (!gaps.length) warnings.push("Нет ни одного пропуска");
+  return { question: q, warnings };
 }
 
 /** «а, в» / «1 3» / «B» / «Париж» → отметить соответствующие варианты правильными. */
 function applyAnswerSpec(q: Question, keys: string[], spec: string, warnings: string[]) {
-  const same = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ").replace(/\.$/, "");
-  const byText = (s: string) => q.options.findIndex((o) => same(o.text) === same(s));
+  const mark = (list: number[]) => list.forEach((i) => (q.options[i].correct = true));
+  const clean = (s: string) => s.trim().replace(/\s+/g, " ").replace(/\.$/, "");
+  /** Вариант с таким текстом. Регистр важен («Аа» и «аа»), если без него подходит не один. */
+  const byText = (s: string) => {
+    const exact = q.options.findIndex((o) => clean(o.text) === clean(s));
+    if (exact >= 0) return exact;
+    const similar = q.options.map((o, i) => (clean(o.text).toLowerCase() === clean(s).toLowerCase() ? i : -1)).filter((i) => i >= 0);
+    return similar.length === 1 ? similar[0] : -1;
+  };
+  const byPosition = (token: string) => {
+    const t = token.toLowerCase();
+    let index = -1;
+    if (/^\d+$/.test(t)) index = Number(t) - 1;
+    else if (t.length === 1 && RU_LETTERS.includes(t)) index = RU_LETTERS.indexOf(t);
+    else if (t.length === 1 && EN_LETTERS.includes(t)) index = EN_LETTERS.indexOf(t);
+    return index < q.options.length ? index : -1;
+  };
+  const same = (a: number[], b: number[]) => a.length === b.length && a.every((i) => b.includes(i));
+  const list = (indexes: number[]) => indexes.map((i) => `«${q.options[i].text}»`).join(", ");
 
-  // Ответ записан текстом вариантов: «Париж», «0,5; 1/2». Метка варианта важнее текста.
-  const whole = byText(spec) >= 0 ? [spec] : spec.split(";").filter((s) => s.trim());
-  if (whole.every((s) => byText(s) >= 0 && !/^[a-zа-яё\d]+$/i.test(s.trim()))) {
-    whole.forEach((s) => (q.options[byText(s)].correct = true));
+  const tokens = spec.split(/[\s,;]+/).map((t) => t.replace(/[.)]$/, "")).filter(Boolean);
+  if (!tokens.length) return;
+  // Ответ, записанный текстом вариантов: целиком, через «;» или через запятую.
+  const texts = [[spec], spec.split(";"), spec.split(/[,;]/)]
+    .map((parts) => parts.filter((p) => p.trim()).map(byText))
+    .find((found) => found.length > 0 && found.every((i) => i >= 0));
+
+  const labels = tokens.map((t) => keys.indexOf(t.toLowerCase()));
+  if (labels.every((i) => i >= 0)) {
+    mark(labels);
+    if (texts && !same(texts, labels)) warnings.push(`«Ответ: ${spec.trim()}» принят за метку варианта: отмечено ${list(labels)}. Проверьте`);
     return;
   }
-
-  const tokens = spec
-    .toLowerCase()
-    .split(/[\s,;]+/)
-    .map((t) => t.replace(/[.)]$/, ""))
-    .filter(Boolean);
-
-  for (const token of tokens) {
-    let index = keys.indexOf(token);
-    if (index === -1) {
-      if (/^\d+$/.test(token)) index = Number(token) - 1;
-      else if (token.length === 1 && RU_LETTERS.includes(token)) index = RU_LETTERS.indexOf(token);
-      else if (token.length === 1 && EN_LETTERS.includes(token)) index = EN_LETTERS.indexOf(token);
-      // «Ответ: 4» при вариантах 2, 4, 5, 3 — это «4», а не четвёртый вариант.
-      const text = byText(token);
-      if (text >= 0) {
-        if (index >= 0 && index < q.options.length && index !== text) {
-          warnings.push(`«Ответ: ${token}» — отмечен вариант «${q.options[text].text}», а не ${index + 1}-й по счёту. Проверьте`);
-        }
-        index = text;
-      }
+  if (texts) {
+    mark(texts);
+    const positions = tokens.map(byPosition);
+    if (positions.every((i) => i >= 0) && !same(texts, positions)) {
+      warnings.push(`«Ответ: ${spec.trim()}» принят за текст варианта, а не за номер: отмечено ${list(texts)}. Проверьте`);
     }
-    if (index >= 0 && index < q.options.length) q.options[index].correct = true;
-    else warnings.push(`В строке «Ответ» не найден вариант «${token}»`);
+    return;
   }
+  tokens.forEach((token, k) => {
+    const index = [labels[k], byText(token), byPosition(token)].find((i) => i >= 0);
+    if (index !== undefined) mark([index]);
+    else warnings.push(`В строке «Ответ» не найден вариант «${token}»`);
+  });
 }

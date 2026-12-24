@@ -99,11 +99,9 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
     try {
       const { doc, warnings } = await xlsxImport(path);
       if (warnings.length) {
-        const shown = warnings.slice(0, 8).map((w) => `• ${w}`);
-        const more = warnings.length > 8 ? `\n…и ещё ${warnings.length - 8}` : "";
         const ok = await ask({
           title: `Тест прочитан, замечаний: ${warnings.length}`,
-          text: <div style={{ whiteSpace: "pre-wrap" }}>{shown.join("\n") + more}</div>,
+          text: <div style={{ whiteSpace: "pre-wrap", maxHeight: "50vh", overflowY: "auto" }}>{warnings.map((w) => `• ${w}`).join("\n")}</div>,
           buttons: [
             { id: "cancel", label: "Отмена" },
             { id: "open", label: "Открыть в редакторе", kind: "primary" },

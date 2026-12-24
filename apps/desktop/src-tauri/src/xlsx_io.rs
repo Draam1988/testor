@@ -508,6 +508,7 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
         col("Макс. длина"),
         col("Точная запись"),
     );
+    let known = [c_var, c_type, c_text, c_points, c_img, c_num, c_tol, c_max, c_exact];
     let (Some(c_type), Some(c_text)) = (c_type, c_text) else {
         return Err(AppError::new("На листе «Задания» нет столбцов «Тип» и «Текст»"));
     };
@@ -528,7 +529,9 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
         let cell = |c: Option<usize>| c.and_then(|c| row.get(c)).map(cell_text).unwrap_or_default();
         let is_spoiled = |c: usize| row.get(c).is_some_and(|d| spoiled(d).is_some());
         for (c, d) in row.iter().enumerate() {
-            if let (Some(why), Some(title)) = (spoiled(d), header.get(c).filter(|h| !h.is_empty())) {
+            // Чужие столбцы таблицы («Дата урока») не читаются — и замечаний не дают.
+            let ours = known.contains(&Some(c)) || answer_cols.iter().any(|(_, a, i)| *a == c || *i == Some(c));
+            if let (true, Some(why), Some(title)) = (ours, spoiled(d), header.get(c)) {
                 warnings.push(format!("{at}, «{title}»: {why} — {REWRITE}"));
             }
         }
@@ -536,7 +539,8 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
         let answers: Vec<(usize, String, String)> = answer_cols
             .iter()
             .map(|(n, a, i)| (*n as usize, cell(Some(*a)), cell(*i), is_spoiled(*a)))
-            // Испорченный ответ остаётся пустым местом: редактор не даст запустить тест, пока его не впишут.
+            // Испорченный вариант остаётся пустым местом: редактор не даст запустить тест, пока его не впишут.
+            // У краткого ответа пустые записи не считаются — там только замечание.
             .filter(|(_, a, i, lost)| *lost || !a.trim().is_empty() || !i.trim().is_empty())
             .map(|(n, a, i, _)| (n, a, i))
             .collect();
@@ -588,6 +592,9 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
                 q.data = json!({ "answers": list, "numeric": numeric, "tolerance": tolerance });
                 if yes(c_exact) {
                     q.data["exact"] = json!(true);
+                    if answer_cols.iter().any(|(_, a, _)| matches!(row.get(*a), Some(Data::Float(_)))) {
+                        warnings.push(format!("{at}: ответ записан числом, а Excel не хранит его запись (1,10 станет 1,1). Для точной записи выберите для ячейки формат «Текстовый» и впишите ответ заново"));
+                    }
                 }
             }
             "matching" => {
@@ -915,6 +922,8 @@ mod tests {
         ws.write_string(1, 1, "Половина?").unwrap();
         ws.write_datetime_with_format(1, 3, &feb, &date).unwrap();
         ws.write_string(1, 4, "0,5").unwrap();
+        ws.write_string(0, 5, "Дата урока").unwrap();
+        ws.write_datetime_with_format(1, 5, &feb, &date).unwrap();
         ws.write_string(2, 0, "Один ответ").unwrap();
         ws.write_string(2, 1, "Сколько?").unwrap();
         ws.write_datetime_with_format(2, 2, &feb, &date).unwrap();
@@ -945,9 +954,5 @@ mod tests {
         let got = import(&path, 1).unwrap();
         assert!(got.warnings.is_empty(), "{:?}", got.warnings);
         assert_eq!(got.doc.questions[0].data["answers"], json!(["1/2", "1.5", "12:30"]));
-        // Копия для просмотра форматов вручную.
-        if let Ok(dir) = std::env::var("TESTOR_XLSX_OUT") {
-            std::fs::copy(&path, dir).unwrap();
-        }
     }
 }

@@ -70,3 +70,5 @@
 .poster-small .poster-qr { width: 60mm; height: 60mm; }
 .poster-small .poster-code { font-size: 11pt; }
 .poster-small .poster-hint { font-size: 9pt; }
+
+.print-match span, .print-key td { overflow-wrap: anywhere; }
