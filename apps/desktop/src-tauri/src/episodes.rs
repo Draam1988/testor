@@ -4,9 +4,13 @@ use crate::activity::attempt_end;
 use crate::connection::GAP_AFTER_MS;
 use crate::error::AppResult;
 use crate::journal::Journal;
+use crate::signals::Signal;
 use crate::works::{Attempt, AttemptStatus, Work};
 use rusqlite::params;
 use serde::Serialize;
+
+/// Признак в стольких мс от ухода относится к нему.
+const NEAR_MS: u64 = 2_000;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +70,8 @@ pub struct Watch {
     pub offline_since: Option<u64>,
     /// По порядку, без коротких.
     pub episodes: Vec<Episode>,
+    /// Возможно, окно поверх страницы: слабый признак, никуда не засчитан.
+    pub blurs: Vec<Signal>,
 }
 
 impl Journal {
@@ -139,6 +145,12 @@ impl Journal {
                 question: None,
             });
         }
+        // Фокус пропал рядом с уходом — это часть ухода, отдельно не показывается.
+        let near = |s: &Signal, e: &Episode| {
+            s.started_at <= e.ended_at.unwrap_or(end).saturating_add(NEAR_MS) && e.started_at <= (s.started_at + s.ms).saturating_add(NEAR_MS)
+        };
+        watch.blurs = self.signals(attempt, "focus")?;
+        watch.blurs.retain(|s| !episodes[..leaves].iter().any(|e| near(s, e)));
         episodes.sort_by_key(|e| e.started_at);
         for e in episodes {
             match watch.episodes.last_mut() {
@@ -311,6 +323,30 @@ mod tests {
         p.j = Journal::open(&path).unwrap();
         let w = p.watch(100);
         assert_eq!((w.offline_ms, w.offline_since, w.gaps), (30_000, None, 1));
+    }
+
+    #[test]
+    fn lost_focus_is_a_weak_sign_and_is_not_counted() {
+        use crate::signals::PhoneSignal;
+        let p = Phone::new();
+        p.send(60, &[(0.0, 0, false), (30.0, 0, true), (40.0, 0, false)]);
+        let focus = |id: &str, s: u64, ms: u64| PhoneSignal {
+            id: id.into(), kind: "focus".into(), at: 0, ms, load: "a".into(), mono: s * 1000, question: Some(p.attempt.question_order[0].clone()),
+        };
+        let page = |s: u64| PageClock { load: Some("a".into()), mono: Some(s * 1000) };
+        let record = |list: &[PhoneSignal], s: u64| p.j.record_signals(&p.attempt, list, &page(s), None, 100_000 + s * 1000).unwrap();
+        let unknown = PhoneSignal { kind: "other".into(), ..focus("x", 1, 1) };
+        // Второй — перед самым уходом: он и есть уход.
+        record(&[focus("f1", 5, 2000), focus("f2", 29, 1000), unknown], 60);
+        record(&[focus("f1", 5, 7000)], 61);
+        record(&[focus("f1", 5, 3000)], 62);
+        let w = p.watch(70);
+        assert_eq!(w.blurs, [Signal { started_at: 105_000, ms: 7000, question: Some(1) }]);
+        assert_eq!((w.leaves, w.hidden_ms, w.gaps, w.episodes.len()), (1, 10_000, 0, 1));
+        // После сдачи признаки не копятся.
+        p.j.submit_attempt(&p.work, &p.attempt, 180_000).unwrap();
+        record(&[focus("f3", 85, 2000), focus("f4", 75, 60_000)], 200);
+        assert_eq!(p.watch(300).blurs.iter().map(|s| s.ms).collect::<Vec<_>>(), [7000, 5000]);
     }
 
     #[test]

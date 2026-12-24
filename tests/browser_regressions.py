@@ -431,3 +431,33 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS two tabs: older answer does not replace newer, hidden tab is not a leave")
+
+# Окно поверх страницы — слабый признак: виден учителю, но уходом не считается. Клавиатура и поворот — не признак.
+api("/dev/start?mode=open")
+api("/dev/work")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    name = "Окно Поверх"
+    token = join(name)
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    context.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ')')
+    page = context.new_page()
+    page.goto(BASE)
+    expect(page.locator(".work")).to_be_visible()
+    watch = lambda: next(e for e in api("/dev/view")["entries"] if e["name"] == name)["progress"]["watch"]
+    lose = lambda ms: (page.evaluate("dispatchEvent(new Event('blur'))"), page.wait_for_timeout(ms), page.evaluate("dispatchEvent(new Event('focus'))"))
+    page.evaluate("document.body.insertAdjacentHTML('beforeend', '<input id=probe>'); document.querySelector('#probe').focus()")
+    lose(1300)
+    page.set_viewport_size({"width": 844, "height": 390})
+    page.set_viewport_size({"width": 390, "height": 500})
+    page.wait_for_timeout(2500)
+    assert watch()["blurs"] == [], watch()
+    page.evaluate("document.querySelector('#probe').remove()")
+    lose(1300)
+    eventually(page, lambda: len(watch()["blurs"]) == 1)
+    seen = watch()
+    assert seen["blurs"][0]["ms"] >= 1300 and seen["blurs"][0]["question"] == 1, seen
+    assert seen["leaves"] == 0 and seen["episodes"] == [] and activity(name)["count"] == 0, seen
+    browser.close()
+api("/dev/end")
+print("PASS window over the page is a weak sign, keyboard and rotation are not")

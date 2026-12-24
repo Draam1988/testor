@@ -417,6 +417,9 @@ async fn work_late(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): 
 struct ActivityRequest {
     work_id: String,
     events: Vec<crate::activity::PhoneEvent>,
+    /// Косвенные признаки; прежние страницы их не шлют.
+    #[serde(default)]
+    signals: Vec<crate::signals::PhoneSignal>,
     #[serde(flatten)]
     page: crate::activity::PageClock,
 }
@@ -431,6 +434,9 @@ async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(re
     ctx.journal
         .accept_activity_from(token, &req.work_id, &req.events, &req.page, now_ms())?
         .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Вы не участвовали в этой работе".into()))?;
+    if !req.signals.is_empty() {
+        ctx.journal.accept_signals(token, &req.work_id, &req.signals, &req.page, now_ms())?;
+    }
     ctx.room.notify_teacher();
     Ok(Json(()))
 }

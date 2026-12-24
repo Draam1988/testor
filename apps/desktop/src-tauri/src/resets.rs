@@ -5,6 +5,7 @@
 //! «Начать заново» — под именем писал другой: попытка исключена, цепочка обрывается.
 
 use crate::activity::{PageClock, PhoneEvent};
+use crate::signals::PhoneSignal;
 use crate::answer::Answer;
 use crate::error::{AppError, AppResult};
 use crate::journal::{sort_key, Journal};
@@ -148,6 +149,18 @@ impl Journal {
                 return Ok(None);
             }
             self.record_activity_until(&attempt, events, page, sender.removed_at, now).map(Some)
+        })
+    }
+
+    /// Косвенные признаки — по тем же правилам, что и уходы.
+    pub fn accept_signals(&self, token: &str, work_id: &str, signals: &[PhoneSignal], page: &PageClock, now: u64) -> AppResult<()> {
+        self.atomic(|| {
+            let Some(sender) = self.late_sender(token)? else { return Ok(()) };
+            let Some(attempt) = self.attempt(work_id, &sender.owner.id)? else { return Ok(()) };
+            if sender.removed_at.is_some_and(|at| attempt.started_at > at) {
+                return Ok(());
+            }
+            self.record_signals(&attempt, signals, page, sender.removed_at, now)
         })
     }
 

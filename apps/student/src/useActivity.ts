@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "preact/hooks";
 import { TOKEN_HEADER } from "@testor/shared";
+import { FocusWatch, takesFocus, type FocusLoss } from "./focusWatch";
 import { drainQueue, storedVisibilityQueues, VisibilityQueue, type VisibilityEvent } from "./visibilityQueue";
 
 /** Эта загрузка страницы: счётчик performance.now() сравним только внутри неё. */
@@ -9,14 +10,16 @@ let question: string | undefined;
 /** Экран работы сообщает, какой вопрос видит ученик. */
 export const setActivityQuestion = (id: string | undefined) => { question = id; };
 
-async function send(token: string, workId: string, events: VisibilityEvent[]) {
+interface PhoneSignal extends FocusLoss { kind: "focus"; at: number; load: string; question?: string }
+
+async function send(token: string, workId: string, events: VisibilityEvent[], signals?: PhoneSignal[]) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch("/api/work/activity", {
       method: "POST", keepalive: true, signal: controller.signal,
       headers: { "content-type": "application/json", [TOKEN_HEADER]: token },
-      body: JSON.stringify({ workId, load, mono: mono(), events }),
+      body: JSON.stringify({ workId, load, mono: mono(), events, signals }),
     });
     return response.status;
   } finally { clearTimeout(timeout); }
@@ -38,12 +41,23 @@ export function useActivity(token: string | null, workId: string | null, active:
       queues.push({ token, workId, queue });
     }
     let sending = false;
+    // Слабые признаки живут в памяти: пропажа при перезагрузке не страшна, они ничего не решают.
+    const signals = new Map<string, PhoneSignal>();
+    const focus = new FocusWatch();
+    const suspect = (lost: FocusLoss | null) => {
+      if (lost) signals.set(lost.id, { ...lost, kind: "focus", at: Math.max(0, Math.round(Date.now() + offset.current - (mono() - lost.mono))), load, question });
+    };
     const flush = async () => {
       if (sending) return;
       sending = true;
       try {
         for (const { token: owner, workId: id, queue: pending } of queues) {
           await drainQueue(pending, (events) => send(owner, id, events));
+        }
+        const batch = [...signals.values()].slice(0, 50);
+        if (batch.length && token && workId) {
+          const status = await send(token, workId, [], batch);
+          if (status < 500) for (const s of batch) if (signals.get(s.id) === s) signals.delete(s.id);
         }
       } catch { /* durable queue is retried on return / reconnection */ }
       finally { sending = false; }
@@ -52,6 +66,7 @@ export function useActivity(token: string | null, workId: string | null, active:
       if (active && queue) queue.record(hidden, Date.now() + offset.current, { load, mono: mono(), question });
     };
     const leave = () => {
+      focus.hidden();
       record(true);
       // Страницу могут заморозить в любой миг: прежняя отправка, если идёт, не ждётся. Повтор сервер узнаёт по id.
       if (sending && token && workId && queue) {
@@ -66,6 +81,10 @@ export function useActivity(token: string | null, workId: string | null, active:
       void flush();
     };
     const online = () => void flush();
+    const blurred = () => {
+      if (active && document.visibilityState === "visible") focus.blur(mono(), takesFocus(document.activeElement));
+    };
+    const focused = () => suspect(focus.focus(mono()));
     changed();
     document.addEventListener("visibilitychange", changed);
     window.addEventListener("pagehide", leave);
@@ -73,8 +92,11 @@ export function useActivity(token: string | null, workId: string | null, active:
     document.addEventListener("resume", changed);
     window.addEventListener("pageshow", changed);
     window.addEventListener("online", online);
+    window.addEventListener("blur", blurred);
+    window.addEventListener("focus", focused);
     const retry = setInterval(() => {
       if (active && queue && document.visibilityState === "visible") queue.reclaim(Date.now() + offset.current, { load, mono: mono(), question });
+      suspect(focus.tick(mono()));
       void flush();
     }, 2000);
     return () => {
@@ -85,6 +107,8 @@ export function useActivity(token: string | null, workId: string | null, active:
       document.removeEventListener("resume", changed);
       window.removeEventListener("pageshow", changed);
       window.removeEventListener("online", online);
+      window.removeEventListener("blur", blurred);
+      window.removeEventListener("focus", focused);
       void flush();
     };
   }, [token, workId, active]);

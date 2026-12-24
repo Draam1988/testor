@@ -519,6 +519,8 @@ export interface Watch {
   hiddenSince: number | null;
   offlineSince: number | null;
   episodes: Episode[];
+  /** Возможно, окно поверх страницы: слабый признак, никуда не засчитан. */
+  blurs: { startedAt: number; ms: number; question: number | null }[];
 }
 
 export interface AttemptProgress {

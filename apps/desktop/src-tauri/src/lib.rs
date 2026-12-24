@@ -21,6 +21,7 @@ mod resets;
 mod scores;
 mod room;
 mod server;
+mod signals;
 mod test_file;
 mod works;
 mod xlsx_io;

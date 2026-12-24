@@ -204,6 +204,17 @@ CREATE TABLE connection_gaps (
 CREATE INDEX connection_gaps_attempt ON connection_gaps(attempt_id, started_at);
 ", "
 CREATE INDEX activity_events_load ON activity_events(attempt_id, load_id, mono);
+", "
+-- Косвенные признаки со страницы: в счёт уходов не входят.
+CREATE TABLE phone_signals (
+    attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    signal_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    ms INTEGER NOT NULL DEFAULT 0,
+    question_id TEXT,
+    PRIMARY KEY (attempt_id, signal_id)
+);
 "];
 
 pub struct Journal {
