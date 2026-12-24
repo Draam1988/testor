@@ -497,11 +497,41 @@ impl Journal {
         Ok(self.conn().execute("UPDATE participants SET warnings_shown = warnings_shown + 1 WHERE id = ?1 AND warnings_shown < warnings", [id])? > 0)
     }
 
+    /// Телефон показал напоминание с этим номером, а с ним и все прежние: вернувшийся после
+    /// обрыва видит их одним. Повтор того же сообщения ничего не меняет. false — ничего не изменилось.
+    pub fn warnings_seen(&self, id: &str, number: u32) -> AppResult<bool> {
+        Ok(self.conn().execute(
+            "UPDATE participants SET warnings_shown = MIN(warnings, ?2) WHERE id = ?1 AND warnings_shown < MIN(warnings, ?2)",
+            params![id, number],
+        )? > 0)
+    }
+
+    /// Номер «Проснись!», которое телефон ещё не показал. Отправленное до начала нынешней работы,
+    /// до её конца или до сдачи уже не нужно.
+    pub fn pending_warning(&self, p: &Participant) -> AppResult<Option<u32>> {
+        if !p.warnings_shown.is_some_and(|shown| shown < p.warnings) {
+            return Ok(None);
+        }
+        let sent: Option<i64> = self.conn().query_row("SELECT warned_at FROM participants WHERE id = ?1", [&p.id], |r| r.get(0))?;
+        let Some(sent) = sent.map(|t| t as u64) else { return Ok(None) };
+        let mut since = 0;
+        if let Some((work, _)) = self.work_for(p)? {
+            let submitted = self.attempt(&work.id, &p.id)?.and_then(|a| a.submitted_at);
+            since = work.started_at.max(work.ended_at.unwrap_or(0)).max(submitted.unwrap_or(0));
+        }
+        Ok((sent >= since).then_some(p.warnings))
+    }
+
     /// «Проснись!»: счётчик предупреждений ученика за урок растёт на единицу.
+    /// У вошедшего до появления счётчика показов (NULL) прежние считаются показанными: иначе новое не показать.
     pub fn warn_participant(&self, id: &str) -> AppResult<()> {
         let changed = self
             .conn()
-            .execute("UPDATE participants SET warnings = warnings + 1 WHERE id = ?1 AND removed = 0", params![id])?;
+            .execute(
+                "UPDATE participants SET warnings = warnings + 1, warnings_shown = IFNULL(warnings_shown, warnings), warned_at = ?2
+                 WHERE id = ?1 AND removed = 0",
+                params![id, crate::now_ms() as i64],
+            )?;
         if changed == 0 {
             return Err(AppError::new("Ученик уже отключился — кнопка не нужна"));
         }

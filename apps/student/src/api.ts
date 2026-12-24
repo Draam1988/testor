@@ -53,7 +53,8 @@ export const join = (req: JoinRequest) =>
   request<JoinResponse>("/api/join", { method: "POST", body: JSON.stringify(req) });
 export const leave = (token: string) => request<null>("/api/leave", { method: "POST" }, token);
 export const ready = (token: string) => request<null>("/api/ready", { method: "POST" }, token);
-export const wakeShown = (token: string) => request<null>("/api/wake-shown", { method: "POST" }, token);
+export const wakeShown = (token: string, number: number) =>
+  request<null>("/api/wake-shown", { method: "POST", body: JSON.stringify({ number }) }, token);
 export const ping = () => request<unknown>("/api/ping");
 
 // Работа

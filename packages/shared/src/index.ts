@@ -374,7 +374,8 @@ export interface InternetCheck {
 /** Состояние для телефона ученика (GET /api/state). */
 export interface StudentState {
   lesson: { id: string; mode: LessonMode; className: string | null } | null;
-  me: { participantId: string; name: string } | null;
+  /** wake — номер «Проснись!», которое телефон ещё не показал; после показа — POST /api/wake-shown с ним. */
+  me: { participantId: string; name: string; wake: number | null } | null;
   /** Список класса для выбора себя (именной режим, пока ученик не подписан). */
   roster: { studentId: string; name: string; taken: boolean }[] | null;
   /** Идущая работа или последняя, в которой ученик участвовал. */

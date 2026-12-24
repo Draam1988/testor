@@ -245,6 +245,9 @@ WHEN NOT EXISTS (SELECT 1 FROM work_images WHERE hash = OLD.hash)
 BEGIN
     DELETE FROM images WHERE hash = OLD.hash;
 END;
+", "
+-- «Проснись!»: когда отправлено последнее. По нему устаревшее не показывается вернувшемуся телефону.
+ALTER TABLE participants ADD COLUMN warned_at INTEGER;
 "];
 
 pub struct Journal {

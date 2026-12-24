@@ -1,7 +1,7 @@
 // Состояние урока для телефона: загрузка с сервера + WebSocket с переподключением.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { StudentState } from "@testor/shared";
-import { ApiError, getState } from "./api";
+import { ApiError, getState, wakeShown } from "./api";
 import { addressCode, loadCode, loadToken, saveToken } from "./token";
 
 /** Код урока из адреса страницы — один раз при загрузке. */
@@ -21,6 +21,9 @@ const POLL_MS = 3000;
 const CHECK_MS = 20_000;
 
 const working = (s: StudentState | null) => !!s?.work?.active && s.work.myStatus !== "submitted" && s.work.myStatus !== "closed";
+
+/** «Проснись!»: номер у ученика и ключ, отличающий его от напоминаний прежней подписи. */
+export interface Wake { key: string; number: number }
 
 export function useRoom() {
   const [state, setState] = useState<StudentState | null>(null);
@@ -43,8 +46,15 @@ export function useRoom() {
   // Свежее состояние для обработчика WebSocket без перезапуска соединения.
   const stateRef = useRef<StudentState | null>(null);
   stateRef.current = state;
-  // Момент последнего «Проснись!» от учителя: смена значения показывает оверлей.
-  const [wakeAt, setWakeAt] = useState(0);
+  // «Проснись!» от учителя: смена ключа показывает оверлей. Номер приходит в состоянии, поэтому
+  // напоминание, отправленное без связи, дождётся её.
+  const [wake, setWake] = useState<Wake | null>(null);
+  /** Уже показанное: пока программа о нём не узнала, она присылает его снова. */
+  const shownWake = useRef("");
+  const wakeSeen = useCallback((w: Wake) => {
+    shownWake.current = w.key;
+    if (tokenRef.current) wakeShown(tokenRef.current, w.number).catch(() => {});
+  }, []);
 
   const setToken = useCallback((t: string | null) => {
     saveToken(t);
@@ -70,8 +80,15 @@ export function useRoom() {
       // Подпись погасла, а код с запросом не ушёл: «нужен код» — не ответ, следующий запрос пойдёт с кодом.
       if (sentWith && s.needCode && lessonCode) return;
       setState(s);
+      const next = s.me?.wake ? { key: `${s.me.participantId}:${s.me.wake}`, number: s.me.wake } : null;
+      if (next && next.key === shownWake.current) wakeSeen(next);
       // Урок или работа кончились, подпись сброшена: отложенное «Проснись!» больше не нужно.
-      if (!s.me || (working(stateRef.current) && !working(s))) setWakeAt(0);
+      const over = !s.me || (working(stateRef.current) && !working(s));
+      setWake((now) => {
+        if (next && next.key !== shownWake.current) return now?.key === next.key ? now : next;
+        // Программа о показе уже знает, а оверлей ещё на экране — он исчезнет сам.
+        return !over && now?.key === shownWake.current ? now : null;
+      });
       setRevision((n) => n + 1);
       setLoadError(null);
       succeeded.current = id;
@@ -83,7 +100,7 @@ export function useRoom() {
     } finally {
       pending.current--;
     }
-  }, [setToken]);
+  }, [setToken, wakeSeen]);
 
   // WebSocket: переподключается при смене токена и после обрывов.
   useEffect(() => {
@@ -122,7 +139,7 @@ export function useRoom() {
           const ev = JSON.parse(String(msg.data));
           if (ev?.type === "wake_up") {
             // «Проснись!» адресный: показывает только тот, чей participantId совпал.
-            if (!ev.participantId || ev.participantId === stateRef.current?.me?.participantId) setWakeAt(Date.now());
+            if (!ev.participantId || ev.participantId === stateRef.current?.me?.participantId) refresh();
             return;
           }
         } catch {
@@ -184,5 +201,5 @@ export function useRoom() {
   }, [wsOpen, refresh]);
 
   const online = wsOpen || (state !== null && loadError === null);
-  return { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt, connection };
+  return { state, online, loadError, refresh, setToken, token, clockOffset, revision, wake, wakeSeen, connection };
 }

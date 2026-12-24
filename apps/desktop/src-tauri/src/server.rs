@@ -261,10 +261,18 @@ async fn ready(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()
     Ok(Json(()))
 }
 
-/// «Проснись!» показано на экране, а не просто отправлено.
-async fn wake_shown(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
+/// «Проснись!» показано на экране, а не просто отправлено. Без номера сообщают страницы, открытые до обновления.
+async fn wake_shown(State(ctx): State<ServerCtx>, headers: HeaderMap, body: axum::body::Bytes) -> ApiResult<()> {
+    #[derive(serde::Deserialize)]
+    struct Shown {
+        number: u32,
+    }
     let participant = signed(&ctx, &headers)?;
-    if ctx.journal.warning_shown(&participant.id)? {
+    let changed = match serde_json::from_slice::<Shown>(&body) {
+        Ok(shown) => ctx.journal.warnings_seen(&participant.id, shown.number)?,
+        Err(_) => ctx.journal.warning_shown(&participant.id)?,
+    };
+    if changed {
         ctx.room.notify_teacher();
     }
     Ok(Json(()))
@@ -965,6 +973,45 @@ mod tests {
         s.journal.warn_participant(&id).unwrap();
         assert_eq!(s.post("/api/wake-shown", token, serde_json::json!({})).await.0, 200);
         assert_eq!(counts(), (2, Some(1)));
+    }
+
+    /// 7.2: телефон был без связи — напоминание ждёт его в состоянии, пока он не подтвердит показ.
+    #[tokio::test]
+    async fn missed_wake_up_waits_for_the_phone() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap();
+        let id = body_participant(&s, token);
+        let sent_at = |at: i64| s.journal.conn().execute("UPDATE participants SET warned_at = ?1", [at]).unwrap();
+        let wake = || async { s.state(Some(token)).await["me"]["wake"].clone() };
+        let shown = || s.journal.participant(&id).unwrap().unwrap().warnings_shown;
+        let doc = crate::works::tests::sample_doc();
+        let w = s.journal.start_work(&lesson.id, &doc, None, &Default::default(), None, 1_000).unwrap();
+        let a = s.journal.open_attempt(&w, &id, 1_100).unwrap();
+        assert!(wake().await.is_null());
+        s.journal.warn_participant(&id).unwrap();
+        s.journal.warn_participant(&id).unwrap();
+        sent_at(1_200);
+        assert_eq!(wake().await, 2);
+        // Показано одним — подтверждены оба; повтор и опоздавшее подтверждение ничего не меняют.
+        for (number, expected) in [(2, 2), (2, 2), (1, 2), (99, 2)] {
+            assert_eq!(s.post("/api/wake-shown", token, serde_json::json!({ "number": number })).await.0, 200);
+            assert_eq!(shown(), Some(expected));
+        }
+        assert!(wake().await.is_null());
+        // Сдал или работа кончилась — прежнее напоминание не нужно, новое — нужно.
+        s.journal.warn_participant(&id).unwrap();
+        sent_at(1_300);
+        assert_eq!(wake().await, 3);
+        s.journal.submit_attempt(&w, &a, 1_400).unwrap();
+        assert!(wake().await.is_null());
+        sent_at(1_500);
+        assert_eq!(wake().await, 3);
+        s.journal.end_work(&w.id, 1_600).unwrap();
+        assert!(wake().await.is_null());
+        s.journal.start_work(&lesson.id, &doc, None, &Default::default(), None, 1_700).unwrap();
+        assert!(wake().await.is_null(), "в новую работу не переходит");
     }
 
     #[tokio::test]

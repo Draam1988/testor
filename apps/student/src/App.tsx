@@ -21,7 +21,7 @@ export const splitName = (name: string): [string, string] => {
 };
 
 export function App() {
-  const { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt, connection } = useRoom();
+  const { state, online, loadError, refresh, setToken, token, clockOffset, revision, wake, wakeSeen, connection } = useRoom();
   /** Работа, вопросы которой уже на экране. */
   const [opened, setOpened] = useState<string | null>(null);
   const work = state?.work;
@@ -163,7 +163,7 @@ export function App() {
       </header>
       {body()}
       {state?.lesson && !openWork && !(state.me && state.work?.myStatus) && <LateNote title="Прошлая работа. " late={earlier} waiting={late.waiting} />}
-      {wakeAt > 0 && <WakeUp key={wakeAt} token={token} />}
+      {wake && <WakeUp key={wake.key} onShown={() => wakeSeen(wake)} />}
     </main>
   );
 }

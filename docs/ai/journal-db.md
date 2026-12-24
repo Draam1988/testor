@@ -25,7 +25,7 @@ SQLite в папке данных программы (`app_data_dir`). WAL, `for
 |---|---|---|
 | `classes`, `students` | классы и списки | удаление мягкое: `archived = 1` |
 | `lessons` | уроки | `mode`, `class_id`, `join_code`, `ended_at IS NULL` = идёт |
-| `participants` | подписи | `token` уникален, `student_id` пуст в открытом режиме, `removed`, `warnings` — напоминаний отправлено, `warnings_shown` — показано телефоном; `removed_at`, `continued_by` — кто продолжил работу сброшенного, `started_over` — под именем писал другой |
+| `participants` | подписи | `token` уникален, `student_id` пуст в открытом режиме, `removed`, `warnings` — напоминаний отправлено, `warnings_shown` — показано телефоном, `warned_at` — когда отправлено последнее; `removed_at`, `continued_by` — кто продолжил работу сброшенного, `started_over` — под именем писал другой |
 | `works` | работы | `test_snapshot` — весь тест JSON, картинки отдельно (у работ, запущенных до версии 27, — внутри); `settings`, `assignees`, `join_code`, `qr_open`, `deadline_at`, `results_released_at` |
 | `images`, `work_images` | картинки работ | одинаковая (`hash` — SHA-256 вида и содержимого) хранится один раз; `work_images` — какие картинки у работы; ненужная никому удаляется триггером вместе с последней работой |
 | `attempts` | попытки | уникальна по `(work_id, participant_id)`; `status`, `score`, `scored` — баллы по вопросам на момент закрытия ([grading.md](grading.md)), порядок вопросов и вариантов, `variant`; `report_seen_at` — когда ученик впервые открыл разбор; `discarded` — начата заново, в итоги не входит |

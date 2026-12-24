@@ -446,7 +446,7 @@ function ActiveLesson({
                       className={`btn btn-icon roster-reset${e.warnings > 0 ? " warned" : ""}`}
                       title={
                         e.warnings
-                          ? `Проснись! — отправлено: ${e.warnings}, ${e.warningsShown === null ? "" : `телефон сообщил о показе: ${e.warningsShown} (сообщение могло не дойти) · `} на телефоне ученика «ВНИМАНИЕ» на пару секунд`
+                          ? `Проснись! — отправлено: ${e.warnings}, ${e.warningsShown === null ? "" : `показано: ${e.warningsShown}${e.warningsShown < e.warnings ? " (остальное — когда телефон вернётся к работе)" : ""} · `} на телефоне ученика «ВНИМАНИЕ» на пару секунд`
                           : "Проснись! — на телефоне ученика «ВНИМАНИЕ» на пару секунд"
                       }
                       onClick={(ev) => {

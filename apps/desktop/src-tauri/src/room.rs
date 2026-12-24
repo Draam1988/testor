@@ -370,6 +370,8 @@ pub struct PublicLesson {
 pub struct Me {
     pub participant_id: String,
     pub name: String,
+    /// Номер «Проснись!», которое телефон ещё не показал (пропало при обрыве связи).
+    pub wake: Option<u32>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -471,9 +473,13 @@ pub fn student_state(journal: &Journal, token: Option<&str>, code: Option<&str>,
         Some(p) => student_work(journal, p)?,
         None => None,
     };
+    let me = match me {
+        Some(p) => Some(Me { wake: journal.pending_warning(&p)?, participant_id: p.id, name: p.name }),
+        None => None,
+    };
     Ok(StudentState {
         lesson: Some(PublicLesson { id: lesson.id, mode: lesson.mode, class_name: lesson.class_name }),
-        me: me.map(|p| Me { participant_id: p.id, name: p.name }),
+        me,
         roster,
         work,
         need_code: false,

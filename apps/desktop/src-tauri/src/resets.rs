@@ -88,8 +88,9 @@ impl Journal {
             self.conn().execute("UPDATE OR IGNORE attempts SET participant_id = ?2 WHERE participant_id = ?1", [&old.id, &new.id])?;
             self.conn().execute("UPDATE participants SET continued_by = ?2 WHERE id = ?1", [&old.id, &new.id])?;
             self.conn().execute(
-                "UPDATE participants SET warnings = MAX(warnings, ?2), warnings_shown = MAX(warnings_shown, ?3) WHERE id = ?1",
-                params![new.id, old.warnings, old.warnings_shown],
+                "UPDATE participants SET warnings = MAX(warnings, ?2), warnings_shown = MAX(warnings_shown, ?3),
+                     warned_at = NULLIF(MAX(IFNULL(warned_at, 0), IFNULL((SELECT warned_at FROM participants WHERE id = ?4), 0)), 0) WHERE id = ?1",
+                params![new.id, old.warnings, old.warnings_shown, old.id],
             )?;
         }
         Ok(())

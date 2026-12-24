@@ -585,6 +585,45 @@ with sync_playwright() as playwright:
 api("/dev/end")
 print("PASS shown wake-ups are counted apart, started work cannot be left")
 
+# ── «Проснись!» телефону без связи: появится один раз, когда он вернётся; потерянное подтверждение дойдёт повтором ──
+api("/dev/start?mode=open")
+api("/dev/work")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+    token = join("Уснувший Ученик")
+    page.goto(BASE)
+    page.evaluate("t => localStorage.setItem('testor.token', t)", token)
+    page.reload()
+    expect(page.locator(".work")).to_be_visible()
+    counts = lambda: [api("/dev/view")["entries"][0][k] for k in ("warnings", "warningsShown")]
+    page.goto("about:blank")
+    for _ in range(2):
+        api("/dev/wake?name=" + urllib.parse.quote("Уснувший"))
+    assert counts() == [2, 0], counts()
+    reports = [0]
+
+    def lose_first(route):
+        reports[0] += 1
+        route.abort() if reports[0] == 1 else route.continue_()
+
+    page.route("**/api/wake-shown", lose_first)
+    # Сколько раз оверлей появлялся, считает сама страница.
+    page.add_init_script("""window.overlays = 0; new MutationObserver(list => list.forEach(m => m.addedNodes.forEach(n => {
+        if (n.classList?.contains("wake-up")) window.overlays++; }))).observe(document, { childList: true, subtree: true })""")
+    page.goto(BASE)
+    expect(page.get_by_text("ВНИМАНИЕ", exact=True)).to_be_visible()
+    expect(page.get_by_text("ВНИМАНИЕ", exact=True)).to_have_count(0)
+    visibility(page, True)
+    visibility(page, False)
+    eventually(page, lambda: counts() == [2, 2])
+    assert reports[0] == 2, reports
+    page.wait_for_timeout(1000)
+    assert page.evaluate("window.overlays") == 1
+    browser.close()
+api("/dev/end")
+print("PASS wake-up missed without connection is shown once on return")
+
 # ── Помехи списыванию: вопрос не выделить, на скрытой странице он прозрачен, ввод не страдает ──
 api("/dev/end")
 api("/dev/start?mode=open")
