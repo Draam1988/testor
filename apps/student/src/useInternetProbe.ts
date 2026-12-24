@@ -16,6 +16,7 @@ async function reachable(url: string, controller: AbortController) {
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     await fetch(probeAddress(url), { mode: "no-cors", credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", signal: controller.signal });
+    controller.abort(); // Сайт ответил — сама страница не нужна: трафик у ученика свой.
     return true;
   } catch {
     return false;

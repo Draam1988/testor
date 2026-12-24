@@ -3,7 +3,6 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   DEFAULT_GRADE_SCALE,
   DEFAULT_WORK_SETTINGS,
-  INTERNET_PROBE_URL,
   type LessonMode,
   type LessonView,
   type ResultsPolicy,
@@ -16,6 +15,7 @@ import {
 } from "@testor/shared";
 import { classesList, lessonView, roomCodesList, testOpen, testsDir, workStart } from "../api";
 import { givesReview, hasVariants, questionIssues, variantQuestions } from "../model";
+import { loadProbeSite, probeUrlOf, saveProbeSite } from "../probeSite";
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
 import { Icon } from "./Icon";
@@ -63,6 +63,9 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   const [settings, setSettings] = useState<WorkSettings>(loadSettings);
   const [timerOn, setTimerOn] = useState(settings.timerMinutes !== null);
   const [minutes, setMinutes] = useState(settings.timerMinutes ?? 20);
+  const [probeOn, setProbeOn] = useState(!!settings.probeUrl);
+  const [probeSite, setProbeSite] = useState(loadProbeSite);
+  const probeUrl = probeUrlOf(probeSite);
   const [useCurrent, setUseCurrent] = useState(true);
   const [mode, setMode] = useState<LessonMode>("open");
   const [classId, setClassId] = useState("");
@@ -161,7 +164,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
       });
       if (ok !== "end") return;
     }
-    const finalSettings: WorkSettings = { ...settings, timerMinutes: timerOn ? Math.max(1, Math.round(minutes)) : null, probeUrl: settings.probeUrl ? INTERNET_PROBE_URL : null };
+    const finalSettings: WorkSettings = { ...settings, timerMinutes: timerOn ? Math.max(1, Math.round(minutes)) : null, probeUrl: probeOn ? probeUrl : null };
     setBusy(true);
     setError(null);
     try {
@@ -173,6 +176,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
         newLessonNeeded ? { mode, classId: mode === "named" ? classId : null, roomCodeId: roomCodeId || null, insteadOf: lesson?.lesson.id ?? null } : null,
       );
       try {
+        if (probeOn) saveProbeSite(probeSite);
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(finalSettings));
       } catch {
         /* не страшно */
@@ -201,6 +205,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
 
   const canLaunch =
     scaleValid &&
+    (!probeOn || probeUrl !== null) &&
     !!doc &&
     problems.length === 0 &&
     !busy &&
@@ -465,13 +470,21 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       Имя ученика поверх вопросов
                     </Check>
                     <div className="hint indent">Бледный узор: на снимке экрана видно, чей он. Самому снимку не мешает.</div>
-                    {INTERNET_PROBE_URL && (
-                      <>
-                        <Check checked={!!settings.probeUrl} onChange={(v) => setSettings({ ...settings, probeUrl: v ? INTERNET_PROBE_URL : null })}>
-                          Замечать интернет на телефонах
-                        </Check>
-                        <div className="hint indent">Телефоны будут обращаться к {new URL(INTERNET_PROBE_URL).host}. Его владелец увидит IP, время, браузер и язык телефона; имён и ответов в запросе нет.</div>
-                      </>
+                    <Check checked={probeOn} onChange={setProbeOn}>
+                      Замечать интернет на телефонах
+                    </Check>
+                    {probeOn && (
+                      <div className="indent probe-site">
+                        <label>
+                          Сайт для проверки{" "}
+                          <input className="input" value={probeSite} spellCheck={false} placeholder="vk.ru" onChange={(e) => setProbeSite(e.target.value)} />
+                        </label>
+                        {probeUrl ? (
+                          <div className="hint">Телефоны во время работы обращаются к {new URL(probeUrl).host}: ответил — на телефоне есть интернет. Владелец сайта увидит IP, время, браузер и язык телефона; имён и ответов в запросе нет.</div>
+                        ) : (
+                          <div className="hint warn-text">Впишите сайт в интернете, например vk.ru. Нужен HTTPS; адрес в школьной сети не подойдёт.</div>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

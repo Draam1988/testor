@@ -56,7 +56,7 @@ export interface ShortAnswerData {
   numeric: boolean;
   /** Допуск для числа; null — без допуска. */
   tolerance: number | null;
-  /** Только точная запись: 2/4 — не 1/2. Числовой режим и допуск не действуют. */
+  /** Только точная запись: 0,5 — не 1/2. Числовой режим и допуск не действуют. */
   exact?: true;
 }
 
@@ -452,11 +452,8 @@ export interface WorkSettings {
   watermark?: boolean;
 }
 
-/**
- * Адрес проверки интернета, только HTTPS. Задаёт владелец продукта (решение Р1, docs/ai/PLAN.md);
- * пока null, проверки нет нигде и телефоны наружу не обращаются.
- */
-export const INTERNET_PROBE_URL: string | null = null;
+/** Адрес проверки интернета, пока учитель не вписал свой. Только HTTPS (решение Р1, docs/ai/PLAN.md). */
+export const INTERNET_PROBE_URL = "https://vk.ru/favicon.ico";
 
 export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   timerMinutes: null,

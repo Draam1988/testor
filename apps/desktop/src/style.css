@@ -277,6 +277,9 @@ textarea.input { resize: none; }
 .group-head { display: flex; justify-content: space-between; align-items: baseline; }
 .timer-row { display: flex; align-items: center; gap: 10px; font-size: 14px; }
 .hint.indent { padding-left: 26px; margin-top: -6px; }
+.probe-site { padding-left: 26px; }
+.probe-site .input { width: 200px; margin-left: 6px; }
+.probe-site .hint { margin-top: 6px; }
 .thresholds { display: flex; gap: 18px; flex-wrap: wrap; }
 .thresholds label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .thresholds .grade { width: 26px; height: 26px; font-size: 18px; }
