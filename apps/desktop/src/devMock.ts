@@ -227,7 +227,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       workId: work.id,
       title: work.title,
       name: p?.name ?? "?",
-      status: "submitted",
+      // Как в списке: каждый второй ещё пишет.
+      status: !work.endedAt && participants.indexOf(p!) % 2 ? "in_progress" : "submitted",
       score: work.maxScore - 1,
       maxScore: work.maxScore,
       percent: (100 * (work.maxScore - 1)) / work.maxScore,

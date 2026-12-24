@@ -58,7 +58,7 @@ pub struct Participant {
     /// Сколько раз учитель напоминал ученику («Проснись!») за урок.
     pub warnings: u32,
     /// Сколько из них телефон показал.
-    pub warnings_shown: u32,
+    pub warnings_shown: Option<u32>,
 }
 
 /// Как ученик подписывается: выбирает себя из списка или вводит имя.
@@ -158,7 +158,7 @@ pub(crate) fn participant_from_row(r: &Row) -> rusqlite::Result<Participant> {
         name: r.get(3)?,
         joined_at: r.get::<_, i64>(4)? as u64,
         warnings: r.get::<_, i64>(5)? as u32,
-        warnings_shown: r.get::<_, i64>(6)? as u32,
+        warnings_shown: r.get(6)?,
     })
 }
 
@@ -416,12 +416,12 @@ impl Journal {
                 name,
                 joined_at: now,
                 warnings: 0,
-                warnings_shown: 0,
+                warnings_shown: Some(0),
             };
             let token = new_id();
             self.conn().execute(
-                "INSERT INTO participants (id, lesson_id, student_id, name, token, joined_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO participants (id, lesson_id, student_id, name, token, joined_at, warnings_shown)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
                 params![
                     participant.id,
                     participant.lesson_id,

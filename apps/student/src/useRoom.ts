@@ -12,15 +12,21 @@ const RETRY_MAX_MS = 5000;
 /** Пока WebSocket не подключён (старый браузер, прокси), состояние опрашивается так часто. */
 const POLL_MS = 3000;
 
+const working = (s: StudentState | null) => !!s?.work?.active && s.work.myStatus !== "submitted" && s.work.myStatus !== "closed";
+
 export function useRoom() {
   const [state, setState] = useState<StudentState | null>(null);
   const [token, setTokenState] = useState<string | null>(loadToken);
   const [wsOpen, setWsOpen] = useState(false);
+  /** Номер подключения: программу могли перезапустить между двумя. */
+  const [connection, setConnection] = useState(0);
   const [revision, setRevision] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   // «Время программы − время телефона»: часы телефона могут спешить или отставать.
   const [clockOffset, setClockOffset] = useState(0);
   const refreshId = useRef(0);
+  /** Последний удавшийся запрос: неудача более раннего уже не важна. */
+  const succeeded = useRef(0);
   const tokenRef = useRef(token);
   tokenRef.current = token;
   // Свежее состояние для обработчика WebSocket без перезапуска соединения.
@@ -49,10 +55,14 @@ export function useRoom() {
       // Токен больше не действует (урок завершён или учитель сбросил подпись).
       if (sentWith && !s.me) setToken(null);
       setState(s);
+      // Урок или работа кончились, подпись сброшена: отложенное «Проснись!» больше не нужно.
+      if (!s.me || (working(stateRef.current) && !working(s))) setWakeAt(0);
       setRevision((n) => n + 1);
       setLoadError(null);
+      succeeded.current = id;
     } catch (e) {
-      if (id === refreshId.current && sentWith === tokenRef.current) setLoadError(e instanceof Error ? e.message : String(e));
+      // Опрос идёт чаще, чем истекает запрос: ждать неудачи именно последнего — никогда не заметить молчащую сеть.
+      if (id > succeeded.current && sentWith === tokenRef.current) setLoadError(e instanceof Error ? e.message : String(e));
     }
   }, [setToken]);
 
@@ -73,6 +83,7 @@ export function useRoom() {
       ws.onopen = () => {
         retryDelay = RETRY_MIN_MS;
         setWsOpen(true);
+        setConnection((n) => n + 1);
         refresh();
       };
       // Любое событие (урок начат/завершён, ученика сбросили…) — перечитываем состояние:
@@ -146,5 +157,5 @@ export function useRoom() {
   }, [wsOpen, refresh]);
 
   const online = wsOpen || (state !== null && loadError === null);
-  return { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt };
+  return { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt, connection };
 }

@@ -542,7 +542,7 @@ fn attempt_detail(
     let name = participant.as_ref().map(|p| p.name.clone()).unwrap_or_default();
     let mut report = reports::attempt_report(&j, &work, &attempt, &name, true)?;
     report.late = reports::late_reports(&j, &work, &attempt)?;
-    report.warnings_shown = participant.map(|p| p.warnings_shown);
+    report.warnings_shown = participant.and_then(|p| p.warnings_shown);
     report.watch = Some(j.watch(&attempt, &work, now_ms())?);
     Ok(report)
 }

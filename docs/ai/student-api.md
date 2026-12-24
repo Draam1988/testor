@@ -11,7 +11,7 @@
 | `POST /api/join` | — | `{lessonId, studentId \| name, code}` → `{token, participantId}` |
 | `POST /api/leave` | да | «Это не я»; работа уже открыта — 409 |
 | `POST /api/wake-shown` | да | «Проснись!» показано на экране |
-| `POST /api/ready` | да | телефон подготовлен; хранится в памяти программы, телефон повторяет после обрыва |
+| `POST /api/ready` | да | телефон подготовлен; хранится в памяти программы, телефон повторяет при каждом подключении |
 | `POST /api/work/open` | да | создаёт или продолжает попытку, отдаёт вопросы и сохранённые ответы |
 | `POST /api/work/answer` | да | `{workId, questionId, answer}` |
 | `POST /api/work/submit` | да | `{workId}`; повторная сдача не ошибка |

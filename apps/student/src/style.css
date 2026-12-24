@@ -221,6 +221,15 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .checklist b { font-family: var(--font-heading); font-size: 20px; font-weight: 600; color: var(--accent-700); width: 14px; flex: none; line-height: 1.1; }
 
 .readiness { display: flex; flex-direction: column; gap: 12px; width: 100%; text-align: left; }
+/* Невысокий экран: кнопка «Всё готово» должна быть видна без прокрутки. */
+.waiting { padding-top: 24px; padding-bottom: 40px; }
+@media (max-height: 760px) {
+  .waiting { gap: 12px; padding-top: 14px; }
+  .waiting .circle-check { display: none; }
+  .waiting h1 { font-size: 26px; }
+  .waiting .readiness { gap: 8px; }
+  .waiting .checklist div { padding: 7px 0; font-size: 13px; line-height: 1.35; }
+}
 .ready-done { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--ok); font-size: 15px; }
 
 .center-text { text-align: center; }

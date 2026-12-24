@@ -346,7 +346,7 @@ export interface RosterEntry {
   /** Сколько раз учитель напоминал («Проснись!») за урок. */
   warnings: number;
   /** Сколько из них телефон показал. */
-  warningsShown: number;
+  warningsShown: number | null;
   /** Ученик подтвердил, что телефон подготовлен. */
   ready: boolean;
 }

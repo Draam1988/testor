@@ -344,7 +344,7 @@ function ActiveLesson({
               <span className="sdot offline" /> нет связи <b className="num">{n("offline")}</b>
             </span>
           )}
-          {running.length === 0 && entries.length > 0 && (
+          {works.length === 0 && entries.length > 0 && (
             <span title="Ученик сам подтверждает на телефоне: авиарежим и Wi‑Fi включены, экран не гаснет. Программа проверить это не может.">
               готовы <b className="num">{entries.filter((e) => e.ready && e.presence === "online").length}</b>
             </span>
@@ -411,7 +411,7 @@ function ActiveLesson({
                       className={`btn btn-icon roster-reset${e.warnings > 0 ? " warned" : ""}`}
                       title={
                         e.warnings
-                          ? `Проснись! — отправлено: ${e.warnings}, телефон показал: ${e.warningsShown} · на телефоне ученика «ВНИМАНИЕ» на пару секунд`
+                          ? `Проснись! — отправлено: ${e.warnings}, ${e.warningsShown === null ? "" : `телефон сообщил о показе: ${e.warningsShown} (сообщение могло не дойти) · `} на телефоне ученика «ВНИМАНИЕ» на пару секунд`
                           : "Проснись! — на телефоне ученика «ВНИМАНИЕ» на пару секунд"
                       }
                       onClick={(ev) => {
@@ -424,7 +424,7 @@ function ActiveLesson({
                       {e.warnings > 0 && (
                         <span className="num">
                           {e.warnings}
-                          {e.warningsShown < e.warnings && ` · показано ${e.warningsShown}`}
+                          {e.warningsShown !== null && e.warningsShown < e.warnings && ` · показано ${e.warningsShown}`}
                         </span>
                       )}
                     </button>

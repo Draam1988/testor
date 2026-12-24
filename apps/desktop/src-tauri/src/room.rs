@@ -78,6 +78,11 @@ impl Room {
 
     /// Отправить событие всем телефонам и обновить окно учителя.
     pub fn broadcast(&self, event: RoomEvent) {
+        // Подписи кончившегося урока больше не нужны: иначе списки росли бы до закрытия программы.
+        if matches!(event, RoomEvent::LessonEnded) {
+            self.ready.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.contacts.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         let _ = self.tx.send(event);
         self.notify_teacher();
     }
@@ -180,7 +185,7 @@ pub struct RosterEntry {
     pub progress: Option<AttemptProgress>,
     /// Сколько раз учитель напоминал ученику («Проснись!») за урок.
     pub warnings: u32,
-    pub warnings_shown: u32,
+    pub warnings_shown: Option<u32>,
     /// Ученик подтвердил, что телефон подготовлен к работе.
     pub ready: bool,
 }
@@ -268,7 +273,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
                         presence: Presence::Absent,
                         progress: None,
                         warnings: 0,
-                        warnings_shown: 0,
+                        warnings_shown: None,
                         ready: false,
                     },
                 })
@@ -457,6 +462,17 @@ fn student_work(journal: &Journal, p: &Participant) -> AppResult<Option<StudentW
 mod tests {
     use super::*;
     use crate::lessons::JoinRequest;
+
+    #[test]
+    fn finished_lesson_leaves_nothing_in_memory() {
+        let room = Room::new(None);
+        room.heard("p");
+        room.set_ready("p");
+        room.broadcast(RoomEvent::WorkEnded);
+        assert!(room.is_ready("p") && room.contacts().contains_key("p"));
+        room.broadcast(RoomEvent::LessonEnded);
+        assert!(!room.is_ready("p") && room.contacts().is_empty());
+    }
 
     #[test]
     fn teacher_view_named_lesson_shows_whole_class_with_presence() {

@@ -21,7 +21,7 @@ export const splitName = (name: string): [string, string] => {
 };
 
 export function App() {
-  const { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt } = useRoom();
+  const { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt, connection } = useRoom();
   /** Работа, вопросы которой уже на экране. */
   const [opened, setOpened] = useState<string | null>(null);
   const work = state?.work;
@@ -131,6 +131,7 @@ export function App() {
         <Waiting
           token={token}
           online={online}
+          connection={connection}
           name={state.me.name}
           className={state.lesson.className}
           onNotMe={async () => {
@@ -140,6 +141,9 @@ export function App() {
         />
       );
     }
+
+    // Подпись только что снята: списка имён ещё нет.
+    if (state.me) return <div class="state" />;
 
     const lessonId = state.lesson.id;
     const onJoined = (t: string) => setToken(t);
@@ -356,11 +360,11 @@ function EnterName({ lessonId, onJoined }: { lessonId: string; onJoined: (token:
 }
 
 /** S05: комната ожидания. */
-function Waiting({ token, online, name, className, onNotMe }: { token: string; online: boolean; name: string; className: string | null; onNotMe: () => Promise<void> }) {
+function Waiting({ token, online, connection, name, className, onNotMe }: { token: string; online: boolean; connection: number; name: string; className: string | null; onNotMe: () => Promise<void> }) {
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
-    <div class="state center">
+    <div class="state center waiting">
       <div class="circle-check">
         <Icon name="check" size={28} stroke={1.3} />
       </div>
@@ -368,24 +372,24 @@ function Waiting({ token, online, name, className, onNotMe }: { token: string; o
         <div class="kicker">Вы в уроке{className ? ` · ${className}` : ""}</div>
         <h1>{name}</h1>
       </div>
+      <Readiness token={token} online={online} connection={connection} />
       <div class="rule" />
       <p class="lead">
         Ждём начала работы.
         <br />
         Она откроется на этом экране сама.
       </p>
-      <Readiness token={token} online={online} />
       {confirm ? (
         <div class="buttons">
           <p class="note">Вернуться к выбору имени?</p>
           {error && <p class="error-text">{error}</p>}
           <button
             class="btn btn-secondary btn-block"
-            onClick={() => onNotMe().catch((e) => setError(e instanceof Error ? e.message : String(e)))}
+            onClick={() => (setError(null), onNotMe()).catch((e) => setError(e instanceof Error ? e.message : String(e)))}
           >
             Да, выбрать другое имя
           </button>
-          <button class="link muted" onClick={() => setConfirm(false)}>
+          <button class="link muted" onClick={() => { setError(null); setConfirm(false); }}>
             Отмена
           </button>
         </div>

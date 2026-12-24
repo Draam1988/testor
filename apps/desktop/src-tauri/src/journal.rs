@@ -221,6 +221,10 @@ ALTER TABLE participants ADD COLUMN warnings_shown INTEGER NOT NULL DEFAULT 0;
 ", "
 -- Цепочка сбросов ищется на каждое обновление пульта.
 CREATE INDEX participants_continued ON participants(continued_by);
+", "
+-- NULL — показ тогда не считали: ноль выглядел бы как «телефон ничего не показал».
+ALTER TABLE participants DROP COLUMN warnings_shown;
+ALTER TABLE participants ADD COLUMN warnings_shown INTEGER;
 "];
 
 pub struct Journal {
@@ -923,6 +927,35 @@ mod tests {
             })
             .unwrap();
         assert_eq!(late, ("[\"x\"]".into(), 7, true, Some(false), false));
+    }
+
+    #[test]
+    fn old_warnings_are_not_called_unseen_and_resets_are_found_by_index() {
+        for from in [23, 24] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("journal.db");
+            {
+                let conn = Connection::open(&path).unwrap();
+                for sql in &MIGRATIONS[..from] {
+                    conn.execute_batch(sql).unwrap();
+                }
+                conn.execute_batch(
+                    "INSERT INTO lessons (id, mode, join_code, started_at) VALUES ('l', 'open', 'AAAAA', 1);
+                     INSERT INTO participants (id, lesson_id, name, token, joined_at, warnings) VALUES ('p', 'l', 'Иванов', 't', 1, 3);",
+                )
+                .unwrap();
+                conn.pragma_update(None, "user_version", from as i64).unwrap();
+            }
+            let j = Journal::open(&path).unwrap();
+            let p = j.participant("p").unwrap().unwrap();
+            assert_eq!((p.warnings, p.warnings_shown), (3, None));
+            assert!(!j.warning_shown("p").unwrap());
+            let plan: String = j
+                .conn()
+                .query_row("EXPLAIN QUERY PLAN SELECT id FROM participants WHERE continued_by = 'p'", [], |r| r.get(3))
+                .unwrap();
+            assert!(plan.contains("participants_continued"), "{plan}");
+        }
     }
 
     #[test]

@@ -519,6 +519,7 @@ with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel="chrome", headless=True)
     page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
     page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(join("Готовый Телефон")) + ")")
+    page.add_init_script("window.testorSockets = []; window.WebSocket = class extends WebSocket { constructor(u) { super(u); testorSockets.push(this); } };")
     ready = lambda: api("/dev/view")["entries"][0]["ready"]
     page.goto(BASE)
     expect(page.get_by_text("Включите авиарежим")).to_be_visible()
@@ -533,6 +534,13 @@ with sync_playwright() as playwright:
     eventually(page, ready)
     page.reload()
     expect(page.get_by_text("Телефон готов")).to_be_visible()
+    # Короткий обрыв: программу могли перезапустить, поэтому готовность сообщается снова.
+    sent = []
+    page.on("request", lambda r: sent.append(1) if r.url.endswith("/api/ready") else None)
+    page.wait_for_timeout(500)
+    sent.clear()
+    page.evaluate("window.testorSockets.forEach(ws => ws.close())")
+    eventually(page, lambda: len(sent) == 1)
     # Работа открывается сама и у готовых, и у неготовых.
     api("/dev/work")
     expect(page.get_by_text("Телефон готов")).to_have_count(0)

@@ -6,12 +6,12 @@ export function WakeUp({ token }: { token: string | null }) {
   const [visible, setVisible] = useState(true);
 
   useEffect(() => {
-    navigator.vibrate?.([200, 100, 200]);
     let timer = 0;
     const show = () => {
       if (timer || document.visibilityState !== "visible") return;
+      navigator.vibrate?.([200, 100, 200]);
       timer = window.setTimeout(() => setVisible(false), 2500);
-      // Не дошло — учитель увидит «показано» меньше, чем было: занизить честнее, чем завысить.
+      // Не дошло — учитель увидит «показано» меньше, чем было: номера у напоминания нет, счёт приблизительный.
       if (token) wakeShown(token).catch(() => {});
     };
     show();

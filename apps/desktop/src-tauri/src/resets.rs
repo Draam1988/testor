@@ -230,6 +230,7 @@ mod tests {
         let event = |id: &str, at, hidden| crate::activity::ActivityEvent { id: id.into(), at, hidden };
         j.record_activity(&a, &w, &[event("1", 1300, true), event("2", 1400, false)], 1500).unwrap();
         j.warn_participant(&p.id).unwrap();
+        assert!(j.warning_shown(&p.id).unwrap() && !j.warning_shown(&p.id).unwrap());
         (j, l, req, p, w)
     }
 
@@ -243,7 +244,7 @@ mod tests {
             let middle = j.join_lesson(&req, 1600).unwrap().participant;
             j.remove_participant(&middle.id).unwrap();
             let new = j.join_lesson(&req, 1700).unwrap().participant;
-            assert_eq!(new.warnings, 1);
+            assert_eq!((new.warnings, new.warnings_shown), (1, Some(1)));
             let a = j.open_attempt(&w, &new.id, 1800).unwrap();
             assert_eq!(a.id, before.id);
             assert_eq!(j.answers(&a.id).unwrap().len(), 1);
@@ -286,10 +287,16 @@ mod tests {
         reset_at(&middle.id, 4000);
         let new = j.join_lesson(&req, 5000).unwrap().participant;
         assert_eq!(breaks(&new.id), [(2000, Some(3000)), (4000, Some(5000))]);
-        // Сброс после конца работы к ней не относится.
+        // Сброс до начала попытки к ней не относится.
+        j.conn().execute("UPDATE participants SET removed_at = 1000 WHERE id = ?1", [&old.id]).unwrap();
+        assert_eq!(breaks(&new.id), [(4000, Some(5000))]);
+        j.conn().execute("UPDATE participants SET removed_at = 2000 WHERE id = ?1", [&old.id]).unwrap();
+        // Сброс и вход после конца работы — тоже.
+        reset_at(&new.id, 5500);
+        let last = j.join_lesson(&req, 6500).unwrap().participant;
         j.end_lesson(&l.id, 6000).unwrap();
-        reset_at(&new.id, 7000);
-        assert_eq!(breaks(&new.id).len(), 2);
+        reset_at(&last.id, 7000);
+        assert_eq!(breaks(&last.id)[2..], [(5500, None)]);
     }
 
     #[test]

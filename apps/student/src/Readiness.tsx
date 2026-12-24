@@ -6,10 +6,10 @@ import { safeStorage } from "./token";
 const KEY = "testor.ready";
 
 /** Подготовка телефона до начала работы. Программа телефон не проверяет — ученик подтверждает сам. */
-export function Readiness({ token, online }: { token: string; online: boolean }) {
+export function Readiness({ token, online, connection }: { token: string; online: boolean; connection: number }) {
   const [done, setDone] = useState(() => safeStorage()?.getItem(KEY) === token);
 
-  // Повтор после обрыва: программу могли перезапустить, а готовность живёт в её памяти.
+  // Повтор при каждом подключении: программу могли перезапустить, а готовность живёт в её памяти.
   useEffect(() => {
     if (!done || !online) return;
     let timer = 0;
@@ -23,7 +23,7 @@ export function Readiness({ token, online }: { token: string; online: boolean })
       stopped = true;
       clearTimeout(timer);
     };
-  }, [done, online, token]);
+  }, [done, online, connection, token]);
 
   const confirm = () => {
     try {
@@ -51,7 +51,7 @@ export function Readiness({ token, online }: { token: string; online: boolean })
         </div>
         <div>
           <b>2</b>
-          <span>Экран не должен гаснуть сам: поставьте в настройках экрана автоблокировку на 5 минут или дольше.</span>
+          <span>Экран не должен гаснуть сам: поставьте в настройках экрана автоблокировку на 5 минут или дольше. Погасший экран учитель увидит как уход со страницы.</span>
         </div>
         <div>
           <b>3</b>

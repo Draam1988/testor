@@ -909,11 +909,11 @@ mod tests {
             (p.warnings, p.warnings_shown)
         };
         s.post("/api/wake-shown", token, serde_json::json!({})).await;
-        assert_eq!(counts(), (0, 0), "показать неотправленное нельзя");
+        assert_eq!(counts(), (0, Some(0)), "показать неотправленное нельзя");
         s.journal.warn_participant(&id).unwrap();
         s.journal.warn_participant(&id).unwrap();
         assert_eq!(s.post("/api/wake-shown", token, serde_json::json!({})).await.0, 200);
-        assert_eq!(counts(), (2, 1));
+        assert_eq!(counts(), (2, Some(1)));
     }
 
     #[tokio::test]
