@@ -222,6 +222,8 @@ pub struct Attempt {
 #[serde(rename_all = "camelCase")]
 pub struct AttemptProgress {
     pub activity: crate::activity::ActivitySummary,
+    /// Уходы и обрывы связи эпизодами.
+    pub watch: crate::episodes::Watch,
     pub participant_id: String,
     pub status: AttemptStatus,
     pub answered: u32,
@@ -1367,6 +1369,7 @@ impl Journal {
                     Ok((
                         AttemptProgress {
                             activity: Default::default(),
+                            watch: Default::default(),
                             participant_id: r.get(0)?,
                             status: AttemptStatus::parse(&r.get::<_, String>(1)?),
                             grade: None,
@@ -1390,6 +1393,7 @@ impl Journal {
         for (p, attempt_id, variant) in &mut list {
             if let Some(attempt) = self.attempt(&work.id, &p.participant_id)? {
                 p.activity = self.activity_summary(&attempt, work, crate::now_ms())?;
+                p.watch = self.watch(&attempt, work, crate::now_ms())?;
             }
             if let Some((correct, checkable)) = checked.get(attempt_id) {
                 p.correct = *correct;

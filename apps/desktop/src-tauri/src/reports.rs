@@ -91,6 +91,8 @@ pub struct AttemptReport {
     pub questions: Vec<QuestionReport>,
     /// Ответы, пришедшие после конца работы; заполняется только для учителя.
     pub late: Vec<LateReport>,
+    /// Уходы и обрывы связи эпизодами; заполняется только для учителя.
+    pub watch: Option<crate::episodes::Watch>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -164,6 +166,7 @@ pub fn attempt_report(
         // Без разбора телефон не получает ни текстов вопросов, ни своих ответов.
         questions: if reveal_correct { questions } else { Vec::new() },
         late: Vec::new(),
+        watch: None,
     })
 }
 

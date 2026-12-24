@@ -68,6 +68,7 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
 #[serde(rename_all = "camelCase")]
 pub struct ResultRow {
     pub activity: crate::activity::ActivitySummary,
+    pub watch: crate::episodes::Watch,
     pub participant_id: String,
     /// Ученик из списка класса; None — имя введено вручную (открытый урок).
     pub student_id: Option<String>,
@@ -116,6 +117,7 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
         let finished = attempt.status != AttemptStatus::InProgress;
         rows.push(ResultRow {
             activity: report.activity.clone(),
+            watch: prog.map(|x| x.watch.clone()).unwrap_or_default(),
             participant_id: p.id.clone(),
             student_id: p.student_id.clone(),
             name: p.name.clone(),

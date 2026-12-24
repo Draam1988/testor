@@ -7,6 +7,26 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct ActivityEvent { pub id: String, pub at: u64, pub hidden: bool }
 
+/// Часы телефона и счётчик разошлись больше — времени телефона верить нельзя.
+const CLOCK_DRIFT_MS: u64 = 5_000;
+
+/// Один уход со страницы.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Leave {
+    pub from: u64,
+    /// None — ещё не вернулся.
+    pub to: Option<u64>,
+    pub ms: u64,
+    /// Мог длиться и столько: счётчик страницы, возможно, стоял.
+    pub max_ms: Option<u64>,
+    pub clock_wrong: bool,
+    pub question_id: Option<String>,
+}
+
+pub fn attempt_end(attempt: &Attempt, work: &Work, now: u64) -> u64 {
+    now.min(attempt.submitted_at.unwrap_or(now)).min(work.ended_at.unwrap_or(now))
+}
+
 /// Событие, как его шлёт страница. У страниц прежней версии подробностей нет.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -159,17 +179,36 @@ impl Journal {
     }
 
     pub fn activity_summary(&self, attempt: &Attempt, work: &Work, now: u64) -> AppResult<ActivitySummary> {
-        let end = now.min(attempt.submitted_at.unwrap_or(now)).min(work.ended_at.unwrap_or(now));
+        let leaves = self.leaves(attempt, work, now)?;
+        Ok(ActivitySummary {
+            count: leaves.len() as u32,
+            hidden_ms: leaves.iter().map(|l| l.ms).sum(),
+            hidden: leaves.iter().any(|l| l.to.is_none()) && attempt.status == AttemptStatus::InProgress && work.ended_at.is_none(),
+        })
+    }
+
+    /// Уходы со страницы по порядку. Незаконченный тянется до «сейчас» или до конца попытки.
+    pub fn leaves(&self, attempt: &Attempt, work: &Work, now: u64) -> AppResult<Vec<Leave>> {
+        let end = attempt_end(attempt, work, now);
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT at, hidden, reported_at, load_id FROM activity_events WHERE attempt_id = ?1
+            "SELECT at, hidden, reported_at, load_id, question_id FROM activity_events WHERE attempt_id = ?1
              ORDER BY at, COALESCE(mono, 0), COALESCE(reported_at, at), event_id",
         )?;
         let events = stmt.query_map([&attempt.id], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, bool>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<String>>(3)?))
+            Ok((
+                r.get::<_, i64>(0)? as u64,
+                r.get::<_, bool>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
         })?;
-        let mut result = ActivitySummary::default();
-        let mut since: Option<(u64, Option<i64>)> = None;
+        let mut leaves: Vec<Leave> = Vec::new();
+        // Открытый уход: его начало по телефону и сбито ли оно (для событий без счётчика).
+        let mut open: Option<(i64, Option<i64>)> = None;
+        // До этого времени страница точно была на экране.
+        let mut seen = attempt.started_at;
         // События со сбитыми часами из одного пакета стоят на одном времени получения. Их уходы
         // вместе не длиннее промежутка от предыдущего времени до этого.
         let (mut group, mut group_from) = (attempt.started_at, attempt.started_at);
@@ -177,40 +216,50 @@ impl Journal {
         // Вкладка, которую ученик видел последней. Скрытие другой вкладки — не уход.
         let mut shown: Option<Option<String>> = None;
         for event in events {
-            let (at, hidden, reported, load) = event?;
+            let (at, hidden, reported, load, question_id) = event?;
             if at > end { continue; }
             if !hidden {
                 shown = Some(load.clone());
             } else if load.is_some() && shown.as_ref().is_some_and(|s| *s != load) {
                 continue;
             }
+            let said = reported.unwrap_or(at as i64);
             // Поправка на сбитые часы нужна только событиям без счётчика страницы.
-            let reported = reported.filter(|_| load.is_none());
+            let shifted = reported.filter(|_| load.is_none());
             let at = at.max(attempt.started_at);
             if at != group { (group_from, group) = (group, at); }
-            match (hidden, since) {
-                (true, None) => { result.count += 1; 
-                    since = Some((at, reported));
+            match (hidden, open) {
+                (true, None) => {
+                    leaves.push(Leave { from: at, to: None, ms: end.saturating_sub(at), max_ms: None, clock_wrong: false, question_id });
+                    open = Some((said, shifted));
                     if from != group_from { (from, spent) = (group_from, 0); }
                 }
-                (false, Some((start, left))) => {
-                    result.hidden_ms += match (left, reported) {
+                (false, Some((left_said, left))) => {
+                    let Some(leave) = leaves.last_mut() else { continue };
+                    leave.to = Some(at);
+                    leave.ms = match (left, shifted) {
                         // Часы сбиты у обоих событий: разность верна и тогда, но не длиннее, чем могло быть.
                         (Some(left), Some(back)) => {
                             let ms = (back.saturating_sub(left).max(0) as u64).min(at.saturating_sub(from).saturating_sub(spent));
                             spent += ms;
                             ms
                         }
-                        _ => at.saturating_sub(start),
+                        _ => at.saturating_sub(leave.from),
                     };
-                    since = None;
+                    let by_phone = said.saturating_sub(left_said);
+                    leave.clock_wrong = by_phone.abs_diff(leave.ms as i64) > CLOCK_DRIFT_MS;
+                    // Телефон называет больше: либо перевели часы, либо счётчик стоял во сне. Дольше, чем
+                    // от последнего раза, когда страница была на экране, уход длиться не мог.
+                    let limit = (by_phone.max(0) as u64).min(at.saturating_sub(seen));
+                    leave.max_ms = (leave.clock_wrong && limit > leave.ms + CLOCK_DRIFT_MS).then_some(limit);
+                    open = None;
+                    seen = at;
                 }
-                _ => {}
+                (false, None) => seen = at,
+                (true, Some(_)) => {}
             }
         }
-        if let Some((start, ..)) = since { result.hidden_ms += end.saturating_sub(start); }
-        result.hidden = since.is_some() && attempt.status == AttemptStatus::InProgress && work.ended_at.is_none();
-        Ok(result)
+        Ok(leaves)
     }
 }
 

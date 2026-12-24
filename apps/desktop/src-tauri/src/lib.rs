@@ -4,6 +4,7 @@ mod answer;
 mod answer_check;
 mod connection;
 mod drafts;
+mod episodes;
 mod error;
 mod grading_v1;
 mod history;
@@ -539,6 +540,7 @@ fn attempt_detail(
     let name = j.participant(&participant_id)?.map(|p| p.name).unwrap_or_default();
     let mut report = reports::attempt_report(&j, &work, &attempt, &name, true)?;
     report.late = reports::late_reports(&j, &work, &attempt)?;
+    report.watch = Some(j.watch(&attempt, &work, now_ms())?);
     Ok(report)
 }
 

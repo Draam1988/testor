@@ -486,8 +486,43 @@ export interface ReviewItem {
 /** Observed page visibility, independent of network connection. */
 export interface ActivitySummary { count: number; hiddenMs: number; hidden: boolean }
 
+/** Один отрезок отсутствия: уход со страницы, обрыв связи или то и другое. */
+export interface Episode {
+  startedAt: number;
+  /** null — ещё длится. */
+  endedAt: number | null;
+  /** По телефону; null — об уходе он не сообщал, был только обрыв. */
+  hiddenMs: number | null;
+  /** Уход мог длиться и столько: точного времени программа не знает. */
+  hiddenMaxMs: number | null;
+  /** Сколько не было связи — по наблюдению программы. */
+  offlineMs: number | null;
+  /** Часы телефона расходятся со счётчиком страницы. */
+  clockWrong: boolean;
+  /** Номер вопроса, как его видел ученик. */
+  question: number | null;
+}
+
+/** Уходы и обрывы связи для учителя. */
+export interface Watch {
+  /** Без коротких. */
+  leaves: number;
+  hiddenMs: number;
+  approximate: boolean;
+  /** Перезагрузка страницы, переход между вкладками. */
+  short: number;
+  /** Обрывы без ухода со страницы. */
+  gaps: number;
+  offlineMs: number;
+  hiddenSince: number | null;
+  offlineSince: number | null;
+  episodes: Episode[];
+}
+
 export interface AttemptProgress {
   activity?: ActivitySummary;
+  /** Только для учителя. */
+  watch?: Watch | null;
   participantId: string;
   status: AttemptStatus;
   answered: number;
@@ -556,6 +591,8 @@ export interface WorkPayload {
 /** Разбор попытки: для ученика (GET /api/work/result) и учителя (команда `attempt_detail`). */
 export interface AttemptReport {
   activity?: ActivitySummary;
+  /** Только для учителя. */
+  watch?: Watch | null;
   /** Сколько раз учитель напоминал ученику («Проснись!») за урок. */
   warnings: number;
   workId: string;
@@ -721,6 +758,8 @@ export interface JournalCell {
 
 export interface ResultRow {
   activity?: ActivitySummary;
+  /** Только для учителя. */
+  watch?: Watch | null;
   participantId: string;
   /** Ученик из списка класса; null — имя введено вручную (открытый урок). */
   studentId: string | null;
