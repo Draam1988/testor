@@ -150,8 +150,9 @@ impl Journal {
     /// Решение учителя по одному позднему ответу. Только по тому, что он видел: пока открыта
     /// работа ученика, могли прийти новые. Засчитанный заменяет прежний ответ на вопрос, балл
     /// пересчитывается; отклонённый можно засчитать позже, обратно — нельзя.
+    /// `seen_until` — когда пришёл последний из ответов, показанных учителю: более новые остаются нерешёнными.
     /// `sender_id` — ответ какого телефона: на один вопрос их может быть несколько, засчитан — один.
-    pub fn decide_late(&self, work_id: &str, participant_id: &str, question_id: &str, sender_id: &str, accept: bool) -> AppResult<()> {
+    pub fn decide_late(&self, work_id: &str, participant_id: &str, question_id: &str, sender_id: &str, accept: bool, seen_until: u64) -> AppResult<()> {
         self.atomic(|| {
             let attempt = self.attempt(work_id, participant_id)?.ok_or_else(|| AppError::new("У ученика нет работы"))?;
             let changed = self.conn().execute(
@@ -171,8 +172,8 @@ impl Journal {
                 )?;
                 // По вопросу решено: ответы других телефонов на него не засчитаны.
                 self.conn().execute(
-                    "UPDATE late_answers SET accepted = 0 WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id <> ?3",
-                    params![attempt.id, question_id, sender_id],
+                    "UPDATE late_answers SET accepted = 0 WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id <> ?3 AND (accepted = 1 OR received_at <= ?4)",
+                    params![attempt.id, question_id, sender_id, i64::try_from(seen_until).unwrap_or(i64::MAX)],
                 )?;
                 self.store_scores(&*self.work_doc(work_id)?, &attempt.id, Some(question_id))?;
             }
@@ -184,7 +185,7 @@ impl Journal {
     pub fn decide_late_answer(&self, work_id: &str, participant_id: &str, question_id: &str, accept: bool) -> AppResult<()> {
         let attempt = self.attempt(work_id, participant_id)?.unwrap();
         let sender = self.late_answers(&attempt.id)?.into_iter().find(|l| l.question_id == question_id).map(|l| l.sender_id);
-        self.decide_late(work_id, participant_id, question_id, &sender.unwrap_or_default(), accept)
+        self.decide_late(work_id, participant_id, question_id, &sender.unwrap_or_default(), accept, u64::MAX)
     }
 
     #[cfg(test)]

@@ -77,7 +77,7 @@ export function AttemptDetail({
             </div>
             <LateAnswers report={report} onDecide={async (questionId, senderId, accept) => {
               try {
-                await lateAnswerDecide(workId, participantId, questionId, senderId, accept);
+                await lateAnswerDecide(workId, participantId, questionId, senderId, accept, Math.max(0, ...report.late.map((l) => l.receivedAt)));
                 await load();
               } catch (e) {
                 setError(String(e));

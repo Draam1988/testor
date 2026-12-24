@@ -61,7 +61,8 @@ function stripNumber(text: string, warnings: string[]): string {
   const colon = /^\s*(\d+):(\s*)/.exec(text);
   if (colon) {
     const rest = text.slice(colon[0].length);
-    if (/^[a-zа-яё«"]/i.test(rest) && !rest.includes("=")) return rest;
+    // Номер — только перед словами: «3: В каком году», но не «15: a + 3».
+    if (colon[1].length <= 3 && /^[«"]?(?:[a-zа-яё]\s+)?[a-zа-яё]{2,}/i.test(rest) && !rest.includes("=")) return rest;
     if (colon[2] || !/^\d/.test(rest)) {
       warnings.push(`«${colon[1]}:» в начале оставлено: похоже на деление. Если это номер вопроса, напишите «${colon[1]}.»`);
     }
@@ -228,11 +229,12 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     if (pairs.length >= 2) {
       const m = { ...newQuestion("matching"), id: q.id, text: q.text, points: q.points };
       m.data = { pairs, extras };
-      return { question: m, warnings };
+      if (marked) warnings.push("Отмечены все строки со знаком «=», поэтому это соответствие. Для выбора ответа перепишите варианты без « = »");
+    return { question: m, warnings };
     }
   }
 
-  if (marked > 0 && !allPairsMarked && !sameLeft && q.options.every((o) => o.text.includes(" = "))) {
+  if (marked > 0 && !allPairsMarked && !sameLeft && q.options.every((o) => o.text.startsWith("= ") || o.text.includes(" = "))) {
     warnings.push("Есть отметка верного, поэтому это выбор ответа. Для соответствия уберите отметки");
   }
 
@@ -248,7 +250,11 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     }
   }
 
+  const before = q.options.filter((o) => o.correct);
   if (answerSpec !== null) applyAnswerSpec(q, optionKeys, answerSpec, warnings);
+  if (answerSpec !== null && before.length && q.options.some((o) => o.correct && !before.includes(o))) {
+    warnings.push("Отметка у варианта и строка «Ответ» указывают на разное: верными стали все. Проверьте");
+  }
 
   const correctCount = q.options.filter((o) => o.correct).length;
   if (correctCount > 1 && q.type === "single") q.type = "multiple";
@@ -322,29 +328,40 @@ function applyAnswerSpec(q: Question, keys: string[], spec: string, warnings: st
   const same = (a: number[], b: number[]) => a.length === b.length && a.every((i) => b.includes(i));
   const list = (indexes: number[]) => indexes.map((i) => `«${q.options[i].text}»`).join(", ");
 
-  const tokens = spec.split(/[\s,;]+/).map((t) => t.replace(/[.)]$/, "")).filter(Boolean);
+  const raw = spec.split(/[\s,;]+/).filter((t) => t.replace(/[.)]$/, ""));
+  const tokens = raw.map((t) => t.replace(/[.)]$/, ""));
   if (!tokens.length) return;
-  // Ответ, записанный текстом вариантов: целиком, через «;» или через запятую.
-  const texts = [[spec], spec.split(";"), spec.split(/[,;]/)]
+  // «2)» — точно метка или номер, а не текст варианта.
+  const sureLabel = raw.every((t) => t.endsWith(")"));
+  // Ответ, записанный текстом вариантов: целиком, через «;», через запятую или пробел.
+  const texts = [[spec], spec.split(";"), spec.split(/[,;]/), tokens]
     .map((parts) => parts.filter((p) => p.trim()).map(byText))
     .find((found) => found.length > 0 && found.every((i) => i >= 0));
 
   const labels = tokens.map((t) => keys.indexOf(t.toLowerCase()));
   if (labels.every((i) => i >= 0)) {
     mark(labels);
-    if (texts && !same(texts, labels)) warnings.push(`«Ответ: ${spec.trim()}» принят за метку варианта: отмечено ${list(labels)}. Проверьте`);
+    if (texts && !sureLabel && !same(texts, labels)) warnings.push(`«Ответ: ${spec.trim()}» принят за метку варианта: отмечено ${list(labels)}. Проверьте`);
     return;
   }
-  if (texts) {
+  const positions = tokens.map((t, k) => (labels[k] >= 0 ? labels[k] : byPosition(t)));
+  const allPositions = positions.every((i) => i >= 0);
+  if (texts && !(sureLabel && allPositions)) {
     mark(texts);
-    const positions = tokens.map(byPosition);
-    if (positions.every((i) => i >= 0) && !same(texts, positions)) {
+    if (allPositions && !same(texts, positions)) {
       warnings.push(`«Ответ: ${spec.trim()}» принят за текст варианта, а не за номер: отмечено ${list(texts)}. Проверьте`);
     }
     return;
   }
+  if (allPositions) {
+    mark(positions);
+    if (tokens.some((t, k) => byText(t) >= 0 && byText(t) !== positions[k])) {
+      warnings.push(`«Ответ: ${spec.trim()}» принят за номера вариантов: отмечено ${list(positions)}. Проверьте`);
+    }
+    return;
+  }
   tokens.forEach((token, k) => {
-    const index = [labels[k], byText(token), byPosition(token)].find((i) => i >= 0);
+    const index = [labels[k], byText(token), positions[k]].find((i) => i >= 0);
     if (index !== undefined) mark([index]);
     else warnings.push(`В строке «Ответ» не найден вариант «${token}»`);
   });

@@ -78,25 +78,35 @@ impl Journal {
         let mut stmt = conn.prepare("SELECT at, hidden, reported_at FROM activity_events WHERE attempt_id = ?1 ORDER BY at, COALESCE(reported_at, at), event_id")?;
         let events = stmt.query_map([&attempt.id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, bool>(1)?, r.get::<_, Option<i64>>(2)?)))?;
         let mut result = ActivitySummary::default();
-        let mut since: Option<(u64, Option<i64>, u64)> = None;
-        let mut previous = attempt.started_at;
+        let mut since: Option<(u64, Option<i64>)> = None;
+        // События со сбитыми часами из одного пакета стоят на одном времени получения. Их уходы
+        // вместе не длиннее промежутка от предыдущего времени до этого.
+        let (mut group, mut group_from) = (attempt.started_at, attempt.started_at);
+        let (mut from, mut spent) = (attempt.started_at, 0);
         for event in events {
             let (at, hidden, reported) = event?;
             if at > end { continue; }
             let at = at.max(attempt.started_at);
+            if at != group { (group_from, group) = (group, at); }
             match (hidden, since) {
-                (true, None) => { result.count += 1; since = Some((at, reported, previous)); }
-                (false, Some((start, left, before))) => {
+                (true, None) => { result.count += 1; 
+                    since = Some((at, reported));
+                    if from != group_from { (from, spent) = (group_from, 0); }
+                }
+                (false, Some((start, left))) => {
                     result.hidden_ms += match (left, reported) {
                         // Часы сбиты у обоих событий: разность верна и тогда, но не длиннее, чем могло быть.
-                        (Some(left), Some(back)) => (back.saturating_sub(left).max(0) as u64).min(at.saturating_sub(before)),
+                        (Some(left), Some(back)) => {
+                            let ms = (back.saturating_sub(left).max(0) as u64).min(at.saturating_sub(from).saturating_sub(spent));
+                            spent += ms;
+                            ms
+                        }
                         _ => at.saturating_sub(start),
                     };
                     since = None;
                 }
                 _ => {}
             }
-            previous = at;
         }
         if let Some((start, ..)) = since { result.hidden_ms += end.saturating_sub(start); }
         result.hidden = since.is_some() && attempt.status == AttemptStatus::InProgress && work.ended_at.is_none();
@@ -179,6 +189,32 @@ mod tests {
         let attempt = j.attempt(&work.id, &participant.id).unwrap().unwrap();
         let total = j.activity_summary(&attempt, &work, 80_000).unwrap();
         assert_eq!((total.count, total.hidden), (5, false));
+    }
+
+    /// Часы сбиты, связи не было: несколько уходов пришли одним пакетом.
+    #[test]
+    fn several_leaves_in_one_batch_keep_their_length() {
+        let hour = 3_600_000;
+        let batch = |shift: u64| vec![(150_000 + shift, true), (151_000 + shift, false), (160_000 + shift, true), (460_000 + shift, false)];
+        let with = |first: (u64, bool), rest: Vec<(u64, bool)>| [vec![first], rest].concat();
+        for (events, count, hidden_ms) in [
+            (batch(0), 2, 301_000),
+            (batch(hour), 2, 301_000),
+            (with((101_000 + hour, false), batch(hour)), 2, 301_000),
+            (with((5, false), batch(0)), 2, 301_000),
+            // Дольше, чем прошло времени, уходы длиться не могли.
+            (vec![(hour, true), (2 * hour, false), (3 * hour, true), (4 * hour, false)], 2, 400_000),
+        ] {
+            let j = Journal::in_memory().unwrap();
+            let lesson = j.start_lesson(LessonMode::Open, None, None, 1000).unwrap();
+            let req = JoinRequest { lesson_id: lesson.id.clone(), student_id: None, name: Some("Тест Событий".into()), code: Some(lesson.join_code) };
+            let participant = j.join_lesson(&req, 1000).unwrap().participant;
+            let work = j.start_work(&lesson.id, &crate::works::tests::sample_doc(), None, &Default::default(), None, 2000).unwrap();
+            let attempt = j.open_attempt(&work, &participant.id, 100_000).unwrap();
+            let list: Vec<_> = events.iter().enumerate().map(|(i, &(at, hidden))| ActivityEvent { id: i.to_string(), at, hidden }).collect();
+            j.record_activity(&attempt, &work, &list, 500_000).unwrap();
+            assert_eq!(j.activity_summary(&attempt, &work, 500_000).unwrap(), ActivitySummary { count, hidden_ms, hidden: false }, "{events:?}");
+        }
     }
 
     /// Одно событие пакета попадает в допуск, другое — нет: возврат не должен стать раньше ухода.

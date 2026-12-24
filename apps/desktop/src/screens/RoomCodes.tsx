@@ -117,7 +117,7 @@ export function RoomCodes() {
           value={newCode}
           onChange={(e) => setNewCode(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && create()}
-          title="Буквы и цифры, от 3 до 10 знаков. Оставьте пустым — код придумает программа"
+          title="Латинские буквы и цифры, от 3 до 10 знаков. Оставьте пустым — код придумает программа"
         />
         <button className="btn btn-primary" onClick={create} disabled={!newLabel.trim()}>
           <Icon name="plus" /> Создать код

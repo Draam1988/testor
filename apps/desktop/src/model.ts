@@ -31,7 +31,7 @@ export const TRUE_FALSE = ["Верно", "Неверно"];
 /** Похоже на число: «0,5», «+5», «-3», «1/2», «1 1/2», «1 000,5» (для подсказки «числовой ответ»; проверяет Rust). */
 export function looksNumeric(s: string): boolean {
   const t = s
-    .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/g, "")
+    .replace(/[\u00AD\u034F\u061C\u115F\u1160\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u3164\uFE00-\uFE0F\uFEFF\uFFA0]/g, "")
     .replace(/[‐‑‒–—―−]/g, "-")
     .replace(/[⁄∕]/g, "/")
     .replace(/[½⅓⅔¼¾]/g, (c) => ({ "½": " 1/2", "⅓": " 1/3", "⅔": " 2/3", "¼": " 1/4", "¾": " 3/4" })[c] ?? c)
@@ -39,6 +39,7 @@ export function looksNumeric(s: string): boolean {
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^(.*\..*)\.$/, "$1")
+    .trim()
     .replace(/^[-+] ?/, "");
   if (/^\d{1,3}( \d{3})+(\.\d*)?$/.test(t)) return true;
   const fraction = /^(?:\d+ )?(?:\d+\.?\d*|\.\d+) ?\/ ?(\d+\.?\d*|\.\d+)$/.exec(t);

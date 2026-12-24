@@ -198,7 +198,7 @@ const handlers: Record<string, (args: any) => unknown> = {
       reviewed: 0,
       avgScore: null,
     })),
-  late_answer_decide: ({ questionId, senderId, accept }) => {
+  late_answer_decide: ({ decision: { questionId, senderId, accept } }) => {
     lateDecisions[questionId + senderId] = accept;
   },
   attempt_detail: ({ participantId }) => {
@@ -287,7 +287,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     if (!cleanLabel) throw "Напишите подпись, например «Кабинет 302»";
     const normalized = code?.trim().toUpperCase();
     if (normalized) {
-      if (!/^[A-Z0-9]{3,10}$/.test(normalized)) throw "Код — из букв и цифр, от 3 до 10 знаков, без пробелов";
+      if (!/^[A-Z0-9]{3,10}$/.test(normalized)) throw "Код — из латинских букв и цифр, от 3 до 10 знаков, без пробелов";
       if (roomCodes.some((rc) => rc.code === normalized)) throw "Такой код уже есть";
     }
     const rc = {

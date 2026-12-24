@@ -78,8 +78,35 @@ describe("быстрый ввод: неоднозначные записи", () 
   });
 
   it("пары с отметками", () => {
-    expect(one("Столицы\n+ Франция = Париж\n+ Италия = Рим")).toMatchObject({ type: "matching", warnings: [] });
+    const all = one("Столицы\n+ Франция = Париж\n+ Италия = Рим");
+    expect(all.type).toBe("matching");
+    expect(all.warnings).toHaveLength(1);
+    expect(one("Столицы\n*Франция = Париж\nИталия = Рим\n= Лондон").warnings).toHaveLength(1);
     expect(one("Столицы\n+ Франция = Париж\nИталия = Рим").warnings).toHaveLength(1);
     expect(one("Типы\nтип = a\nтип = b\n= c").type).toBe("matching");
+  });
+
+  it("«Ответ:» читается целиком одним способом, двоякое — с замечанием", () => {
+    for (const [options, spec, right] of [
+      [["2", "4", "5", "3"], "1, 2", ["2", "4"]],
+      [["2", "4", "5", "3"], "1, 3", ["2", "5"]],
+      [["3", "1", "2", "4"], "3 4", ["3", "4"]],
+      [["1", "3", "2"], "2)", ["3"]],
+    ] as const) {
+      const r = one(`Сколько?\n${options.join("\n")}\nОтвет: ${spec}`);
+      expect(r.options, spec).toEqual(options.map((o) => ((right as readonly string[]).includes(o) ? `*${o}` : o)));
+      expect(r.warnings, spec).toHaveLength(1);
+    }
+    expect(one("Сколько?\n1) 5\n+2) 6\nОтвет: 1").warnings).toHaveLength(1);
+    expect(one("Сколько?\n1) 5\n+2) 6\nОтвет: 2").warnings).toEqual([]);
+  });
+
+  it("«15:a + 3» — пример, «3: В каком году» — номер", () => {
+    for (const text of ["15:a + 3 — выражение", "10: y + 2", "24:х, если х — 3"]) {
+      const r = one(`${text}\n*1\n2`);
+      expect(r.text).toBe(text);
+      expect(r.warnings, text).toHaveLength(1);
+    }
+    expect(one("3: В каком году?\n*1\n2")).toMatchObject({ text: "В каком году?", warnings: [] });
   });
 });

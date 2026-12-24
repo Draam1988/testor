@@ -541,6 +541,16 @@ fn attempt_detail(
     Ok(report)
 }
 
+/// Решение учителя по ответу, пришедшему после конца работы.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LateDecision {
+    question_id: String,
+    sender_id: String,
+    accept: bool,
+    seen_until: u64,
+}
+
 /// Засчитать (или нет) ответ, пришедший после конца работы.
 #[tauri::command]
 fn late_answer_decide(
@@ -548,11 +558,10 @@ fn late_answer_decide(
     room: State<Arc<room::Room>>,
     work_id: String,
     participant_id: String,
-    question_id: String,
-    sender_id: String,
-    accept: bool,
+    decision: LateDecision,
 ) -> AppResult<()> {
-    j.decide_late(&work_id, &participant_id, &question_id, &sender_id, accept)?;
+    let d = decision;
+    j.decide_late(&work_id, &participant_id, &d.question_id, &d.sender_id, d.accept, d.seen_until)?;
     room.broadcast(room::RoomEvent::ResultsReleased);
     room.notify_teacher();
     Ok(())

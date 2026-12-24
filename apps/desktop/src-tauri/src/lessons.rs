@@ -272,7 +272,7 @@ impl Journal {
             let code = match code.map(str::trim).filter(|c| !c.is_empty()) {
                 Some(custom) => {
                     let code = clean_room_code(custom).ok_or_else(|| {
-                        AppError::new("Код — из букв и цифр, от 3 до 10 знаков, без пробелов")
+                        AppError::new("Код — из латинских букв и цифр, от 3 до 10 знаков, без пробелов")
                     })?;
                     if self.room_code_taken(&code)? {
                         return Err(AppError::new("Такой код уже есть"));

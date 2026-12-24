@@ -71,4 +71,4 @@
 .poster-small .poster-code { font-size: 11pt; }
 .poster-small .poster-hint { font-size: 9pt; }
 
-.print-match span, .print-key td { overflow-wrap: anywhere; }
+.print-match span, .print-key td:nth-child(2) { overflow-wrap: anywhere; }
