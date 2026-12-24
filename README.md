@@ -24,7 +24,7 @@ Rust (версия закреплена в `rust-toolchain.toml`, rustup пос�
 ```bash
 pnpm install        # зависимости
 pnpm dev            # запуск программы в режиме разработки
-pnpm build          # установщик (.dmg на Mac, .exe/.msi на Windows) — подробно в docs/BUILD.md
+pnpm build          # установщик (.dmg на Mac, .exe на Windows) — подробно в docs/BUILD.md
 pnpm typecheck      # проверка типов TS
 pnpm build:student  # сайт ученика; обязателен до cargo — он вшивается в программу
 cd apps/desktop/src-tauri && cargo test   # тесты Rust
