@@ -44,12 +44,14 @@ interface Props {
   initialDraftKey?: string;
   /** Открыт импортированный тест: считается несохранённым. */
   initialDirty?: boolean;
+  /** Файл, открытый двойным щелчком при открытом редакторе: откроется после этого теста. */
+  waitingFile?: string | null;
   onClose: () => void;
   /** Тест раздан — редактор закрывается, открывается урок. */
   onDistributed: () => void;
 }
 
-export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty, onClose, onDistributed }: Props) {
+export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty, waitingFile, onClose, onDistributed }: Props) {
   // Полный тест (со всеми вариантами) и выбранный вариант; редактор работает с `doc` — вопросами выбранного варианта.
   const [fullDoc, setDoc] = useState(initialDoc);
   const [variantId, setVariantId] = useState<string | null>(initialDoc.variants[0]?.id ?? null);
@@ -628,6 +630,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
       </div>
 
       {draftError && <div className="alert" role="alert">Черновик не удалось сохранить. Повторю автоматически; можно сохранить тест вручную.</div>}
+      {waitingFile && <div className="alert" role="status">«{waitingFile}» откроется, когда вы закроете этот тест.</div>}
       {error && (
         <div className="alert editor-alert" onClick={() => setError(null)}>
           {error}

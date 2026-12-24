@@ -2,7 +2,7 @@ import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, typ
 import { joinPassage, mathToPlain, splitPassage, type PassagePart } from "@testor/shared";
 import { loadMath, mathLoaded } from "../mathLoader";
 import { FormulaEditor } from "./FormulaEditor";
-import { imageFromClipboard } from "../model";
+import { imageFromClipboard, pastedParts } from "../model";
 
 interface Props {
   /** Строка с формулами $…$. */
@@ -236,6 +236,27 @@ export const MathTextInput = forwardRef<MathTextHandle, Props>(function MathText
     return el.contains(r.startContainer) ? r.cloneRange() : null;
   };
 
+  /** Вставленное с формулами: формулы — «кубиками», каретка — после вставленного. */
+  const insertParts = (parts: ReturnType<typeof pastedParts>) => {
+    const range = caretRange();
+    if (!range) return;
+    const fragment = document.createDocumentFragment();
+    for (const part of parts) {
+      if (part.kind === "math") fragment.append(makeChip(part.value));
+      else part.value.split("\n").forEach((line, i) => fragment.append(...(i ? [document.createElement("br")] : []), line));
+    }
+    // Пустой хвост: каретке нужно место после «кубика».
+    const tail = document.createTextNode("\u200b");
+    fragment.append(tail);
+    range.deleteContents();
+    range.insertNode(fragment);
+    range.setStartAfter(tail);
+    range.collapse(true);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  };
+
   const openNew = () => {
     const el = ref.current;
     if (!el) return;
@@ -333,19 +354,9 @@ export const MathTextInput = forwardRef<MathTextHandle, Props>(function MathText
           e.preventDefault();
           let text = e.clipboardData.getData("text/plain");
           if (!multiline) text = text.replace(/\s*\n\s*/g, " ");
-          document.execCommand("insertText", false, text);
-          // Формулы $…$ во вставленном тексте становятся «кубиками».
-          const el = ref.current;
-          if (el) {
-            build(el, serialize(el), !!multiline, gaps);
-            el.focus();
-            const sel = window.getSelection();
-            const r = document.createRange();
-            r.selectNodeContents(el);
-            r.collapse(false);
-            sel?.removeAllRanges();
-            sel?.addRange(r);
-          }
+          const parts = pastedParts(text);
+          if (parts.some((x) => x.kind === "math")) insertParts(parts);
+          else document.execCommand("insertText", false, text);
           emit();
         }}
       />

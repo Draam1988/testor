@@ -288,6 +288,34 @@ export const shortcutLetter = (e: { key: string; code: string }) =>
 
 const variantName = (n: number) => `Вариант ${n}`;
 
+/** Имя нового варианта: по порядку, но не занятое — после удаления номера идут с пропуском. */
+function freeVariantName(variants: Variant[]): string {
+  let n = variants.length + 1;
+  while (variants.some((v) => v.name.trim() === variantName(n))) n += 1;
+  return variantName(n);
+}
+
+/** Вставленный текст: формулы `$x^2$` — отдельно. «$5 и $7» — цены, а не формула: остаются текстом. */
+export function pastedParts(text: string): { kind: "text" | "math"; value: string }[] {
+  const out: { kind: "text" | "math"; value: string }[] = [];
+  let last = 0;
+  const pair = /\$([^$\n]+)\$/g;
+  for (let m = pair.exec(text); m; m = pair.exec(text)) {
+    const latex = m[1];
+    const formula = text[m.index - 1] !== "\\" && latex === latex.trim() && !/[-+=*/,(]$/.test(latex) && !/[а-яё]/i.test(latex.replace(/\\text\{[^{}]*\}/g, ""));
+    if (!formula) {
+      // Второй доллар мог открывать настоящую формулу: «$5 и $x$».
+      pair.lastIndex = m.index + m[0].length - 1;
+      continue;
+    }
+    if (m.index > last) out.push({ kind: "text", value: text.slice(last, m.index) });
+    out.push({ kind: "math", value: latex });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ kind: "text", value: text.slice(last) });
+  return out;
+}
+
 /** Разворачивает тест без вариантов в один именованный вариант (перед добавлением второго). */
 function withBaseVariant(doc: TestDoc): Variant[] {
   return hasVariants(doc) ? doc.variants : [{ id: newVariantId(), name: variantName(1), questionIds: doc.questions.map((q) => q.id) }];
@@ -297,7 +325,7 @@ function withBaseVariant(doc: TestDoc): Variant[] {
 export function addVariant(doc: TestDoc): { doc: TestDoc; id: string } {
   const variants = withBaseVariant(doc);
   const q = newQuestion();
-  const v: Variant = { id: newVariantId(), name: variantName(variants.length + 1), questionIds: [q.id] };
+  const v: Variant = { id: newVariantId(), name: freeVariantName(variants), questionIds: [q.id] };
   return { doc: { ...doc, variants: [...variants, v], questions: [...doc.questions, q] }, id: v.id };
 }
 
@@ -306,7 +334,7 @@ export function duplicateVariant(doc: TestDoc, variantId: string | null): { doc:
   const variants = withBaseVariant(doc);
   const source = variants.find((x) => x.id === variantId) ?? variants[0];
   const copies = variantQuestions({ ...doc, variants }, source.id).map((q) => duplicateQuestion(q));
-  const v: Variant = { id: newVariantId(), name: variantName(variants.length + 1), questionIds: copies.map((q) => q.id) };
+  const v: Variant = { id: newVariantId(), name: freeVariantName(variants), questionIds: copies.map((q) => q.id) };
   return { doc: { ...doc, variants: [...variants, v], questions: [...doc.questions, ...copies] }, id: v.id };
 }
 

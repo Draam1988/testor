@@ -23,6 +23,8 @@ interface EditorState {
   dirty?: boolean;
 }
 
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
 export function App() {
   const [section, setSection] = useState<Section>("tests");
   // Редактор теста открывается поверх разделов, на весь экран.
@@ -54,8 +56,22 @@ export function App() {
   }, []);
 
   const [openError, setOpenError] = useState<string | null>(null);
+  // Файл, который открыли, пока занят редактор: ждёт его закрытия.
+  const [waiting, setWaiting] = useState<string | null>(null);
   const editorOpen = useRef(false);
   editorOpen.current = editor !== null;
+
+  const openFile = async (path: string) => {
+    setWaiting(null);
+    try {
+      const doc = await testOpen(path);
+      // Пока файл читался, могли открыть другой тест — его не закрываем.
+      if (editorOpen.current) return setWaiting(path);
+      setEditor({ doc, path, key: Date.now() });
+    } catch (e) {
+      setOpenError(`Не удалось открыть файл: ${e}`);
+    }
+  };
 
   // Файлы .test, открытые двойным щелчком (при запуске или в уже запущенной программе).
   useEffect(() => {
@@ -64,14 +80,10 @@ export function App() {
       const path = files[files.length - 1];
       if (!path) return;
       if (editorOpen.current) {
-        setOpenError(`Закройте открытый тест, чтобы открыть «${path.split(/[\\/]/).pop()}».`);
+        setWaiting(path);
         return;
       }
-      try {
-        setEditor({ doc: await testOpen(path), path, key: Date.now() });
-      } catch (e) {
-        setOpenError(`Не удалось открыть файл: ${e}`);
-      }
+      openFile(path);
     };
     openPending();
     const unlisten = listen("open-files", openPending);
@@ -93,7 +105,12 @@ export function App() {
         initialPath={editor.path}
         initialDraftKey={editor.draftKey}
         initialDirty={editor.dirty}
-        onClose={() => setEditor(null)}
+        waitingFile={waiting && fileName(waiting)}
+        onClose={() => {
+          setEditor(null);
+          editorOpen.current = false;
+          if (waiting) openFile(waiting);
+        }}
         onDistributed={() => {
           setEditor(null);
           setSection("lesson");
@@ -108,6 +125,14 @@ export function App() {
       {openError && (
         <div className="alert app-alert" onClick={() => setOpenError(null)}>
           {openError}
+        </div>
+      )}
+      {waiting && (
+        <div className="alert app-alert">
+          Ждёт файл «{fileName(waiting)}».{" "}
+          <button className="link" onClick={() => openFile(waiting)}>
+            Открыть
+          </button>
         </div>
       )}
       <div className="shell-body">
