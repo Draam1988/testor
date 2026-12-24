@@ -461,3 +461,46 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS window over the page is a weak sign, keyboard and rotation are not")
+
+# Интернет на телефоне: удачный запрос виден учителю, неудачный — ничего не значит, без адреса запросов нет.
+# Адрес подменён в браузере: наружу тест не ходит.
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    for probe in ("", "&probe=" + urllib.parse.quote("https://probe.test/x", safe="")):
+        api("/dev/start?mode=open")
+        api("/dev/work?timer=5" + probe)
+        name = "Мобильный Интернет"
+        token = join(name)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        context.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ')')
+        page = context.new_page()
+        outside, reachable = [], [False]
+        def answer(route):
+            outside.append(route.request.url)
+            route.fulfill(status=204) if reachable[0] else route.abort()
+        page.route(lambda url: not url.startswith(BASE), answer)
+        page.goto(BASE)
+        expect(page.locator(".work")).to_be_visible()
+        view = lambda: api("/dev/view")
+        watch = lambda: next(e for e in view()["entries"] if e["name"] == name)["progress"]["watch"]
+        if not probe:
+            page.wait_for_timeout(1500)
+            assert outside == [] and view()["internet"] is None, outside
+            expect(page.locator(".activity-notice")).not_to_contain_text("интернет")
+        else:
+            expect(page.locator(".activity-notice")).to_contain_text("есть интернет")
+            eventually(page, lambda: len(outside) == 1)
+            page.wait_for_timeout(500)
+            assert watch()["internet"] == [] and view()["internet"] == {"confirmed": False, "found": 0, "of": 1}, view()["internet"]
+            visibility(page, True)
+            page.wait_for_timeout(1200)
+            reachable[0] = True
+            visibility(page, False)
+            eventually(page, lambda: len(watch()["internet"]) == 1)
+            assert watch()["episodes"][0]["internet"] is True, watch()
+            assert view()["internet"] == {"confirmed": True, "found": 1, "of": 1}
+            assert len(set(outside)) == len(outside) == 2 and all(u.startswith("https://probe.test/x?n=") for u in outside), outside
+        context.close()
+        api("/dev/end")
+    browser.close()
+print("PASS internet on the phone is noticed after return, nothing is asked outside without an address")

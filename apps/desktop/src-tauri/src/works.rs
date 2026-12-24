@@ -93,6 +93,15 @@ pub struct WorkSettings {
     pub allow_download: bool,
     /// Раздача вариантов теста (если у теста их несколько).
     pub variant_mode: VariantMode,
+    /// Адрес, по которому телефон проверяет, есть ли у него интернет; None — не проверять.
+    pub probe_url: Option<String>,
+}
+
+impl WorkSettings {
+    /// Только HTTPS: ответ по HTTP может подменить роутер.
+    pub fn probe(&self) -> Option<&str> {
+        self.probe_url.as_deref().filter(|u| u.starts_with("https://"))
+    }
 }
 
 impl Default for WorkSettings {
@@ -107,6 +116,7 @@ impl Default for WorkSettings {
             lock_answers: false,
             allow_download: true,
             variant_mode: VariantMode::Off,
+            probe_url: None,
         }
     }
 }

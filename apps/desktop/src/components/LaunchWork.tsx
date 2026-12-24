@@ -3,6 +3,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   DEFAULT_GRADE_SCALE,
   DEFAULT_WORK_SETTINGS,
+  INTERNET_PROBE_URL,
   type LessonMode,
   type LessonView,
   type ResultsPolicy,
@@ -136,7 +137,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
 
   const launch = async () => {
     if (!doc) return;
-    const finalSettings: WorkSettings = { ...settings, timerMinutes: timerOn ? Math.max(1, Math.round(minutes)) : null };
+    const finalSettings: WorkSettings = { ...settings, timerMinutes: timerOn ? Math.max(1, Math.round(minutes)) : null, probeUrl: settings.probeUrl ? INTERNET_PROBE_URL : null };
     setBusy(true);
     setError(null);
     try {
@@ -418,6 +419,14 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       Запретить менять ответ
                     </Check>
                     <div className="hint indent">Ученик выбирает и нажимает «Ответить» — после этого ответ не изменить.</div>
+                    {INTERNET_PROBE_URL && (
+                      <>
+                        <Check checked={!!settings.probeUrl} onChange={(v) => setSettings({ ...settings, probeUrl: v ? INTERNET_PROBE_URL : null })}>
+                          Замечать интернет на телефонах
+                        </Check>
+                        <div className="hint indent">Телефоны будут обращаться к {new URL(INTERNET_PROBE_URL).host}. Имён и ответов в запросе нет.</div>
+                      </>
+                    )}
                   </div>
                 </div>
 

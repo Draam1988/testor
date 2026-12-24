@@ -21,6 +21,8 @@ const FLUSH_MS = 2000;
 
 interface Props {
   token: string;
+  /** Телефон проверяет, есть ли у него интернет. */
+  probed: boolean;
   /** Дедлайн из состояния урока — меняется, когда учитель добавляет время. */
   deadlineAt: number | null;
   /** Разница «время программы − время телефона», мс. */
@@ -32,7 +34,7 @@ interface Props {
   onFinished: () => void;
 }
 
-export function WorkScreen({ token, deadlineAt, clockOffset, online, onOpened, onFinished }: Props) {
+export function WorkScreen({ token, probed, deadlineAt, clockOffset, online, onOpened, onFinished }: Props) {
   const [work, setWork] = useState<WorkPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
@@ -251,7 +253,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onOpened, o
 
   return (
     <div class="work">
-      <p class="note small activity-notice">Во время работы учителю видны скрытия страницы и их длительность, в том числе при блокировке экрана.</p>
+      <p class="note small activity-notice">Во время работы учителю видны скрытия страницы и их длительность, в том числе при блокировке экрана.{probed && " Ещё ему видно, если на телефоне есть интернет."}</p>
       <div class="work-head">
         <div class="work-meta">
           <span class="work-title">{work.title}</span>

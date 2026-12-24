@@ -22,7 +22,7 @@ SQLite в папке данных программы (`app_data_dir`). WAL, `for
 | `matching_aliases` | подменные id | каскадно удаляется с попыткой |
 | `activity_events` | скрытия страницы | `at`, `hidden`; `reported_at` — время, названное телефоном, если оно не совпало с `at`; `load_id`, `mono` — загрузка страницы и её счётчик, `question_id` — вопрос на экране, `received_at` — когда пришло (NULL — прежняя версия страницы); ключ `(attempt_id, event_id)`; каскадно |
 | `connection_gaps` | обрывы связи во время работы | `started_at` — последний отзыв телефона, `ended_at` — возврат или последняя запись, `open` — ещё длится, `common` — пропали почти все сразу; каскадно |
-| `phone_signals` | косвенные признаки со страницы | `kind` — `focus`, `at`, `ms`, `question_id`; ключ `(attempt_id, signal_id)`; каскадно |
+| `phone_signals` | косвенные признаки со страницы | `kind` — `focus` или `internet`, `at`, `ms`, `question_id`; ключ `(attempt_id, signal_id)`; каскадно |
 | `room_codes` | коды кабинетов | `code` уникален |
 
 ## Миграции

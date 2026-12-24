@@ -176,6 +176,18 @@ pub struct LessonView {
     /// Работы на пульте: идущие одновременно (или последние завершённые) — по порядку запуска.
     pub works: Vec<Work>,
     pub entries: Vec<RosterEntry>,
+    /// Проверка интернета; None — выключена.
+    pub internet: Option<InternetCheck>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InternetCheck {
+    /// Проверка хоть раз сработала: иначе «ни у кого нет» может значить «адрес не отвечает».
+    pub confirmed: bool,
+    /// У скольких из начавших работу за всё её время был замечен интернет.
+    pub found: usize,
+    pub of: usize,
 }
 
 pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonView>> {
@@ -252,7 +264,21 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         }
         _ => participants.iter().map(entry).collect(),
     };
-    Ok(Some(LessonView { lesson, works, entries }))
+    let checked: Vec<&AttemptProgress> = entries
+        .iter()
+        .filter(|e| works.iter().any(|w| Some(&w.id) == e.work_id.as_ref() && w.settings.probe().is_some()))
+        .filter_map(|e| e.progress.as_ref())
+        .collect();
+    let internet = if works.iter().any(|w| w.settings.probe().is_some()) {
+        Some(InternetCheck {
+            confirmed: journal.internet_check_worked(crate::now_ms())?,
+            found: checked.iter().filter(|p| !p.watch.internet.is_empty()).count(),
+            of: checked.len(),
+        })
+    } else {
+        None
+    };
+    Ok(Some(LessonView { lesson, works, entries, internet }))
 }
 
 // ── Что видит ученик ────────────────────────────────────────────────────
@@ -301,6 +327,8 @@ pub struct StudentWork {
     pub pending_review: bool,
     /// Ответы, пришедшие после конца работы и не вошедшие в балл.
     pub late_answers: u32,
+    /// Адрес проверки интернета, пока работа идёт.
+    pub probe_url: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -389,7 +417,9 @@ fn student_work(journal: &Journal, p: &Participant) -> AppResult<Option<StudentW
         Some(a) if a.status != AttemptStatus::InProgress => journal.pending_review(&work, &a.id)?,
         _ => false,
     };
+    let probe_url = work.settings.probe().filter(|_| active).map(str::to_string);
     Ok(Some(StudentWork {
+        probe_url,
         id: work.id,
         title: work.title,
         active,

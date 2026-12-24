@@ -11,6 +11,8 @@ use serde::Serialize;
 
 /// Признак в стольких мс от ухода относится к нему.
 const NEAR_MS: u64 = 2_000;
+/// Проверка интернета идёт сразу после возврата; ответ, доклад и первые секунды связи — вот столько.
+const INTERNET_MS: u64 = 10_000;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +26,8 @@ pub struct Episode {
     pub hidden_max_ms: Option<u64>,
     /// Сколько не было связи — по наблюдению программы.
     pub offline_ms: Option<u64>,
+    /// Во время отсутствия или сразу после него у телефона был интернет.
+    pub internet: bool,
     /// Время, названное телефоном, расходится со счётчиком: часы сбиты или телефон спал.
     pub clock_wrong: bool,
     /// Номер вопроса на экране, как его видел ученик.
@@ -45,6 +49,7 @@ impl Episode {
         self.hidden_ms = sum(self.hidden_ms, next.hidden_ms);
         self.offline_ms = sum(self.offline_ms, next.offline_ms);
         self.ended_at = self.ended_at.zip(next.ended_at).map(|(a, b)| a.max(b));
+        self.internet |= next.internet;
         self.clock_wrong |= next.clock_wrong;
         self.question = self.question.or(next.question);
     }
@@ -68,6 +73,8 @@ pub struct Watch {
     /// Сейчас: страница скрыта / нет связи — с какого времени.
     pub hidden_since: Option<u64>,
     pub offline_since: Option<u64>,
+    /// Когда у телефона был интернет.
+    pub internet: Vec<Signal>,
     /// По порядку, без коротких.
     pub episodes: Vec<Episode>,
     /// Возможно, окно поверх страницы: слабый признак, никуда не засчитан.
@@ -93,6 +100,7 @@ impl Journal {
                 hidden_ms: Some(l.ms),
                 hidden_max_ms: l.max_ms,
                 offline_ms: None,
+                internet: false,
                 clock_wrong: l.clock_wrong,
                 question: l
                     .question_id
@@ -141,6 +149,7 @@ impl Journal {
                 hidden_ms: None,
                 hidden_max_ms: None,
                 offline_ms: Some(to - from),
+                internet: false,
                 clock_wrong: false,
                 question: None,
             });
@@ -152,6 +161,11 @@ impl Journal {
         watch.blurs = self.signals(attempt, "focus")?;
         watch.blurs.retain(|s| !episodes[..leaves].iter().any(|e| near(s, e)));
         episodes.sort_by_key(|e| e.started_at);
+        watch.internet = self.signals(attempt, "internet")?;
+        for e in &mut episodes {
+            let until = e.ended_at.unwrap_or(end).saturating_add(INTERNET_MS);
+            e.internet = watch.internet.iter().any(|s| s.started_at <= until && s.started_at + s.ms >= e.started_at);
+        }
         for e in episodes {
             match watch.episodes.last_mut() {
                 Some(last) if last.touches(&e) => last.join(e),
@@ -225,7 +239,7 @@ mod tests {
         assert_eq!((w.leaves, w.hidden_ms, w.short, w.gaps, w.hidden_since), (2, 29_000, 1, 0, Some(150_000)));
         assert_eq!(
             w.episodes[0],
-            Episode { started_at: 110_000, ended_at: Some(124_000), hidden_ms: Some(14_000), hidden_max_ms: None, offline_ms: None, clock_wrong: false, question: Some(2) }
+            Episode { started_at: 110_000, ended_at: Some(124_000), hidden_ms: Some(14_000), hidden_max_ms: None, offline_ms: None, internet: false, clock_wrong: false, question: Some(2) }
         );
         assert_eq!(w.episodes[1].ended_at, None);
         // Сдал: эпизод кончился вместе с работой.
@@ -347,6 +361,24 @@ mod tests {
         p.j.submit_attempt(&p.work, &p.attempt, 180_000).unwrap();
         record(&[focus("f3", 85, 2000), focus("f4", 75, 60_000)], 200);
         assert_eq!(p.watch(300).blurs.iter().map(|s| s.ms).collect::<Vec<_>>(), [7000, 5000]);
+    }
+
+    #[test]
+    fn internet_is_shown_alone_and_next_to_a_leave() {
+        use crate::signals::PhoneSignal;
+        let p = Phone::new();
+        p.send(200, &[(0.0, 0, false), (30.0, 0, true), (40.0, 0, false), (150.0, 0, true), (160.0, 0, false)]);
+        let found = |id: &str, s: u64, ms: u64| PhoneSignal {
+            id: id.into(), kind: "internet".into(), at: 0, ms, load: "a".into(), mono: s * 1000, question: None,
+        };
+        let page = PageClock { load: Some("a".into()), mono: Some(200_000) };
+        assert!(!p.j.internet_check_worked(300_000).unwrap());
+        p.j.record_signals(&p.attempt, &[found("i1", 42, 20_000)], &page, None, 300_000).unwrap();
+        let w = p.watch(210);
+        assert_eq!(w.episodes.iter().map(|e| e.internet).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(w.internet.iter().map(|s| (s.started_at, s.ms)).collect::<Vec<_>>(), [(142_000, 20_000)]);
+        assert_eq!((w.leaves, w.blurs.len()), (2, 0));
+        assert!(p.j.internet_check_worked(300_000).unwrap());
     }
 
     #[test]

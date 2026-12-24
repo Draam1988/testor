@@ -13,7 +13,8 @@
 //!   /dev/work_end                 завершить работу
 //!   /dev/extend?min=1             добавить время
 //!   (у /dev/work ещё results=immediate|manual|never, show=1 — показывать правильные,
-//!    lock=1 — запрет перевыбора, nodl=1 — без сохранения разбора картинкой)
+//!    lock=1 — запрет перевыбора, nodl=1 — без сохранения разбора картинкой,
+//!    probe=https://… — проверка интернета)
 //!   /dev/release                  открыть результаты
 //!   /dev/phone                    страница для телефона: все сигналы ухода и связи
 //!   /dev/signals                  что прислали телефоны, таблицей (?clear=1 — стереть)
@@ -160,6 +161,7 @@ pub fn run() {
                             show_correct: q.contains_key("show"),
                             lock_answers: q.contains_key("lock"),
                             allow_download: !q.contains_key("nodl"),
+                            probe_url: q.get("probe").cloned(),
                             ..Default::default()
                         };
                         // for=Иванов,Петрова — выдать только им (по началу имени).

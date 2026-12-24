@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "preact/hooks";
 import { TOKEN_HEADER } from "@testor/shared";
+import { useInternetProbe } from "./useInternetProbe";
 import { FocusWatch, takesFocus, type FocusLoss } from "./focusWatch";
 import { drainQueue, storedVisibilityQueues, VisibilityQueue, type VisibilityEvent } from "./visibilityQueue";
 
@@ -10,7 +11,7 @@ let question: string | undefined;
 /** Экран работы сообщает, какой вопрос видит ученик. */
 export const setActivityQuestion = (id: string | undefined) => { question = id; };
 
-interface PhoneSignal extends FocusLoss { kind: "focus"; at: number; load: string; question?: string }
+interface PhoneSignal extends FocusLoss { kind: "focus" | "internet"; at: number; load: string; question?: string }
 
 async function send(token: string, workId: string, events: VisibilityEvent[], signals?: PhoneSignal[]) {
   const controller = new AbortController();
@@ -26,7 +27,9 @@ async function send(token: string, workId: string, events: VisibilityEvent[], si
 }
 
 /** Visibility events are pushed immediately; failures remain queued for the next connection. */
-export function useActivity(token: string | null, workId: string | null, active: boolean, clockOffset: number) {
+export function useActivity(token: string | null, workId: string | null, active: boolean, clockOffset: number, probeUrl: string | null = null) {
+  const internet = useRef<(found: boolean) => void>(() => {});
+  useInternetProbe(probeUrl, active, (found) => internet.current(found));
   const offset = useRef(clockOffset);
   offset.current = clockOffset;
   useEffect(() => {
@@ -44,8 +47,17 @@ export function useActivity(token: string | null, workId: string | null, active:
     // Слабые признаки живут в памяти: пропажа при перезагрузке не страшна, они ничего не решают.
     const signals = new Map<string, PhoneSignal>();
     const focus = new FocusWatch();
-    const suspect = (lost: FocusLoss | null) => {
-      if (lost) signals.set(lost.id, { ...lost, kind: "focus", at: Math.max(0, Math.round(Date.now() + offset.current - (mono() - lost.mono))), load, question });
+    const suspect = (lost: FocusLoss | null, kind: PhoneSignal["kind"] = "focus") => {
+      if (lost) signals.set(lost.id, { ...lost, kind, at: Math.max(0, Math.round(Date.now() + offset.current - (mono() - lost.mono))), load, question });
+    };
+    // Удачи подряд — один признак с растущей длительностью.
+    let found: FocusLoss | null = null;
+    internet.current = (ok) => {
+      if (!ok) { found = null; return; }
+      const now = mono();
+      found = found ? { ...found, ms: now - found.mono } : { id: `i${now}-${Math.random().toString(36).slice(2)}`, mono: now, ms: 0 };
+      suspect(found, "internet");
+      void flush();
     };
     const flush = async () => {
       if (sending) return;

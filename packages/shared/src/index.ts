@@ -353,6 +353,16 @@ export interface LessonView {
   /** Работы на пульте: идущие одновременно (или последние завершённые) — по порядку запуска. */
   works: Work[];
   entries: RosterEntry[];
+  /** Проверка интернета; null — выключена. */
+  internet: InternetCheck | null;
+}
+
+export interface InternetCheck {
+  /** Проверка хоть раз сработала: иначе «ни у кого нет» может значить «адрес не отвечает». */
+  confirmed: boolean;
+  /** У скольких из начавших работу за всё её время был замечен интернет. */
+  found: number;
+  of: number;
 }
 
 /** Состояние для телефона ученика (GET /api/state). */
@@ -428,7 +438,15 @@ export interface WorkSettings {
   allowDownload: boolean;
   /** Раздача вариантов теста (если их несколько). */
   variantMode: VariantMode;
+  /** Адрес, по которому телефон проверяет, есть ли у него интернет; null — не проверять. */
+  probeUrl?: string | null;
 }
+
+/**
+ * Адрес проверки интернета, только HTTPS. Задаёт владелец продукта (решение Р1, docs/ai/PLAN.md);
+ * пока null, проверки нет нигде и телефоны наружу не обращаются.
+ */
+export const INTERNET_PROBE_URL: string | null = null;
 
 export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   timerMinutes: null,
@@ -497,6 +515,8 @@ export interface Episode {
   hiddenMaxMs: number | null;
   /** Сколько не было связи — по наблюдению программы. */
   offlineMs: number | null;
+  /** Во время отсутствия или сразу после него у телефона был интернет. */
+  internet: boolean;
   /** Часы телефона расходятся со счётчиком страницы. */
   clockWrong: boolean;
   /** Номер вопроса, как его видел ученик. */
@@ -518,6 +538,8 @@ export interface Watch {
   networkMs: number;
   hiddenSince: number | null;
   offlineSince: number | null;
+  /** Когда у телефона был интернет. */
+  internet: { startedAt: number; ms: number; question: number | null }[];
   episodes: Episode[];
   /** Возможно, окно поверх страницы: слабый признак, никуда не засчитан. */
   blurs: { startedAt: number; ms: number; question: number | null }[];
@@ -563,6 +585,8 @@ export interface StudentWork {
   pendingReview: boolean;
   /** Ответы, пришедшие после конца работы и не вошедшие в балл. */
   lateAnswers: number;
+  /** Адрес проверки интернета, пока работа идёт. */
+  probeUrl: string | null;
 }
 
 /** Вопрос для телефона — без отметок правильных ответов. */

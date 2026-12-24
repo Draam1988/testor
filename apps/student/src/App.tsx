@@ -25,7 +25,7 @@ export function App() {
   const [opened, setOpened] = useState<string | null>(null);
   const work = state?.work;
   const tracking = !!work?.active && (work.myStatus === "in_progress" || (work.myStatus === null && opened === `${work.id}:${token}`));
-  useActivity(token, work?.id ?? null, tracking, clockOffset);
+  useActivity(token, work?.id ?? null, tracking, clockOffset, work?.probeUrl ?? null);
   const openWork = state?.me && state.work?.active && (state.work.myStatus === null || state.work.myStatus === "in_progress") ? state.work.id : null;
   const late = useLateAnswers(token, openWork, state !== null, refresh);
   /** Доставленное по другим работам: у текущей число знает сервер. */
@@ -110,6 +110,7 @@ export function App() {
         <WorkScreen
           key={`${work.id}:${token}`}
           token={token}
+          probed={!!work.probeUrl}
           deadlineAt={work.deadlineAt}
           clockOffset={clockOffset}
           online={online}

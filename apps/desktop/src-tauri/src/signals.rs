@@ -13,6 +13,7 @@ const MAX_PER_ATTEMPT: u32 = 1_000;
 #[serde(rename_all = "camelCase")]
 pub struct PhoneSignal {
     pub id: String,
+    /// "internet" — запрос наружу удался; `ms` — сколько подряд удавался.
     /// "focus" — страница видна, но фокус у чужого окна. Неизвестные виды пропускаются.
     pub kind: String,
     /// Время по часам телефона: нужно, только если страницу успели перезагрузить.
@@ -47,7 +48,7 @@ impl Journal {
             let end = [ended.map(|t| t as u64), until].into_iter().flatten().fold(now, u64::min);
             let mut count: u32 = conn.query_row("SELECT COUNT(*) FROM phone_signals WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
             for s in signals.iter().take(MAX_PER_REQUEST) {
-                if s.kind != "focus" || s.id.is_empty() || s.id.len() > 100 {
+                if !["focus", "internet"].contains(&s.kind.as_str()) || s.id.is_empty() || s.id.len() > 100 {
                     continue;
                 }
                 let at = match page.mono {
@@ -74,6 +75,15 @@ impl Journal {
             }
             Ok(())
         })
+    }
+
+    /// Срабатывала ли проверка интернета за последний месяц: адрес мог умереть, а сертификат — истечь.
+    pub fn internet_check_worked(&self, now: u64) -> AppResult<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM phone_signals WHERE kind = 'internet' AND at > ?1)",
+            [now.saturating_sub(30 * 24 * 3_600_000) as i64],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn signals(&self, attempt: &Attempt, kind: &str) -> AppResult<Vec<Signal>> {
