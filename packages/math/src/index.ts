@@ -41,7 +41,7 @@ const doc = mathjax.document("", {
 });
 
 /** Этим формула из чужого теста могла бы стать ссылкой, обратиться наружу или закрыть собой страницу (`\mmlToken`). */
-const UNSAFE = ["href", "id", "class", "style", "background", "fontfamily"];
+const UNSAFE = ["href", "src", "id", "class", "style", "background", "fontfamily"];
 doc.inputJax[0].postFilters.add(({ data }: { data: { root: MmlNode } }) => {
   data.root.walkTree((node) => {
     const all = (node as MmlNode).attributes?.getAllAttributes() ?? {};
@@ -49,10 +49,14 @@ doc.inputJax[0].postFilters.add(({ data }: { data: { root: MmlNode } }) => {
   });
 });
 
+/** Длиннее школьных формул не бывает, а рисунок занял бы мегабайты. */
+const MAX_LATEX = 3000;
+
 const cache = new Map<string, string>();
 
 /** SVG формулы; размеры — в ex, цвет — currentColor (наследует цвет текста). */
 export function latexToSvg(latex: string): string {
+  if (latex.length > MAX_LATEX) return escapeHtml(latex);
   let svg = cache.get(latex);
   if (!svg) {
     try {

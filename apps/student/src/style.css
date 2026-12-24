@@ -239,7 +239,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .opt.locked:not(.on) { opacity: 0.55; }
 .locked-note { display: flex; justify-content: center; align-items: center; gap: 6px; padding: 0 24px 12px; color: var(--ok); }
 
-.math svg { display: inline-block; vertical-align: middle; max-width: 100%; }
+.math svg { display: inline-block; vertical-align: middle; max-width: 100%; max-height: 60em; }
 .math { white-space: nowrap; }
 .math svg { font-size: 1.15em; }
 

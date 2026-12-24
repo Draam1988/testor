@@ -55,6 +55,18 @@ describe("формула из чужого теста", () => {
     }
   });
 
+  it("картинка с чужого адреса не вставляется", () => {
+    expect(latexToSvg('\\mmlToken{mglyph}[src="//a.b/x.png" width="1em" height="1em"]{}')).not.toMatch(/<image|href/);
+  });
+
+  it("длинный текст показывается сразу, явные формулы в нём остаются", () => {
+    const started = Date.now();
+    for (const long of ["(".repeat(100_000) + "x^2", "1" + " ".repeat(100_000) + "x^2", "1".repeat(100_000)]) mathTextToHtml(long);
+    expect(mathTextToHtml("слово ".repeat(2000) + "$x^2$")).toContain("<svg");
+    expect(mathTextToHtml(`$${"x ".repeat(10_000)}$`)).not.toContain("<svg");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
   it("слишком глубокая показывается записью, соседний текст цел", () => {
     const deep = "\\sqrt{".repeat(5000) + "<b>" + "}".repeat(5000);
     expect(mathTextToHtml(`Вопрос $${deep}$ и всё`)).toMatch(/^Вопрос .*&lt;b&gt;.* и всё$/);

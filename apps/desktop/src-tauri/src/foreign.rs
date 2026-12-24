@@ -19,7 +19,7 @@ const MAX_ROWS: [(&str, u32, &str); 4] = [
 const MAX_TEXT: u64 = 20 << 20;
 /// Настройки в JSON при разборе занимают в памяти в сотню раз больше, чем в файле.
 const MAX_META: u64 = 2 << 20;
-const MAX_DATA: u64 = 8 << 20;
+const MAX_DATA: u64 = 4 << 20;
 /// Дольше обычный тест не читается даже на слабом компьютере; карточка — быстрее всего теста.
 const CARD_TIME: Duration = Duration::from_secs(3);
 const LOAD_TIME: Duration = Duration::from_secs(30);
@@ -124,10 +124,11 @@ impl From<rusqlite::Error> for Refused {
 fn check(conn: &Connection) -> Checked<()> {
     conn.pragma_update(None, "trusted_schema", false)?;
     conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_IMAGE as i32)?;
+    // Своего места в файле нет у представлений, триггеров и виртуальных таблиц.
     // Раньше остального: сведения о таблицах SQLite собирает, раскрывая все представления файла,
     // а их цепочка может раскрываться бесконечно.
     let views: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type NOT IN ('table', 'index') OR sql LIKE 'CREATE VIRTUAL%')",
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type NOT IN ('table', 'index') OR rootpage = 0)",
         [],
         |r| r.get(0),
     )?;
@@ -153,7 +154,7 @@ fn check(conn: &Connection) -> Checked<()> {
         }
     }
     // Размеры берутся из заголовков записей — содержимое ради этого не читается. Считаются все
-    // текстовые поля: в испорченном файле много строк могут указывать на одну длинную запись.
+    // поля, и числовые тоже: в них может лежать текст, а много строк могут указывать на одну длинную запись.
     let sum = |table: &str, columns: &[&str]| {
         let row: Vec<_> = columns.iter().map(|c| format!("IFNULL(octet_length({c}), 0)")).collect();
         conn.query_row(&format!("SELECT SUM({}) FROM {table} NOT INDEXED", row.join(" + ")), [], |r| r.get::<_, Option<i64>>(0))
@@ -162,14 +163,14 @@ fn check(conn: &Connection) -> Checked<()> {
     let (meta, data) = (sum("meta", &["key", "value"])?, sum("questions", &["data"])?);
     let text = meta
         + data
-        + sum("questions", &["id", "type", "text", "image_id"])?
-        + sum("options", &["id", "question_id", "text", "image_id"])?
+        + sum("questions", &["id", "type", "text", "image_id", "pos", "points"])?
+        + sum("options", &["id", "question_id", "text", "image_id", "pos", "correct"])?
         + sum("assets", &["id", "mime"])?;
     if text > MAX_TEXT {
         return Err(Refused::Said(too_big("тексты больше 20 МБ")));
     }
     if meta > MAX_META || data > MAX_DATA {
-        return Err(Refused::Said(too_big("настройки теста или вопросов больше 8 МБ")));
+        return Err(Refused::Said(too_big("настройки теста больше 2 МБ или вопросов больше 4 МБ")));
     }
     if sum("assets", &["data"])? > MAX_FILE {
         return Err(Refused::Said(too_big("картинки больше 200 МБ")));
@@ -220,6 +221,26 @@ fn gif_pixels(bytes: &[u8]) -> usize {
     }
 }
 
+/// Размер JPEG. `imagesize` не понимает заполняющих байтов `FF` перед меткой, а стандарт их допускает.
+fn jpeg_pixels(bytes: &[u8]) -> Option<usize> {
+    let two = |at: usize| Some((usize::from(*bytes.get(at)?) << 8) | usize::from(*bytes.get(at + 1)?));
+    let mut i = 2;
+    loop {
+        if *bytes.get(i)? != 0xff {
+            return None;
+        }
+        while *bytes.get(i)? == 0xff {
+            i += 1;
+        }
+        match bytes[i] {
+            0x01 | 0xd0..=0xd7 => i += 1,
+            0xc4 | 0xc8 | 0xcc => i += 1 + two(i + 1)?,
+            0xc0..=0xcf => return Some(two(i + 4)? * two(i + 6)?),
+            _ => i += 1 + two(i + 1)?,
+        }
+    }
+}
+
 /// Картинка чужого файла: вид исправляется по содержимому, не картинка и слишком большая — отказ
 /// (фраза продолжает «Вопрос 3: …»).
 pub fn image(declared: &str, bytes: &[u8]) -> AppResult<Asset> {
@@ -232,8 +253,10 @@ pub fn image(declared: &str, bytes: &[u8]) -> AppResult<Asset> {
         return Err(too_big());
     }
     if image_mime(bytes).is_some() {
-        let size = imagesize::blob_size(bytes).map_err(|_| AppError::new("картинка повреждена"))?;
-        let pixels = size.width.saturating_mul(size.height).max(if mime == "image/gif" { gif_pixels(bytes) } else { 0 });
+        let jpeg = if mime == "image/jpeg" { jpeg_pixels(bytes) } else { None };
+        let pixels = jpeg
+            .or_else(|| imagesize::blob_size(bytes).ok().map(|s| s.width.saturating_mul(s.height)))
+            .ok_or_else(|| AppError::new("картинка повреждена"))?.max(if mime == "image/gif" { gif_pixels(bytes) } else { 0 });
         if pixels > MAX_PIXELS {
             return Err(too_big());
         }
@@ -400,6 +423,27 @@ mod tests {
     fn settings_have_their_own_limit() {
         let long = "INSERT INTO questions VALUES ('a', 0, 'essay', '?', NULL, 1, printf('%.*c', 9000000, ' '));";
         assert!(refused(&format!("{META}{QUESTIONS}{OPTIONS}{ASSETS}{long}")).contains("настройки"));
+    }
+
+    /// В числовом поле может лежать текст, и сортировка копировала бы его на диск.
+    #[test]
+    fn text_instead_of_numbers_is_counted() {
+        let long = "INSERT INTO questions VALUES ('a', 0, 'essay', '?', NULL, 1, '{}');
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 25)
+            INSERT INTO options SELECT i, 'a', printf('%.*c', 1000000, 'x'), '', NULL, 0 FROM n;";
+        assert!(refused(&format!("{META}{QUESTIONS}{OPTIONS}{ASSETS}{long}")).contains("тексты"));
+    }
+
+    #[test]
+    fn jpeg_with_fill_bytes_is_accepted() {
+        let jpeg = |side: u8| {
+            let mut b = vec![0xff, 0xd8, 0xff, 0xff, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xff, 0xc0, 0, 11, 8];
+            b.extend([side, 0, side, 0, 1, 1, 0x11, 0]);
+            b
+        };
+        assert_eq!(jpeg_pixels(&jpeg(1)), Some(65_536));
+        assert!(image("image/jpeg", &jpeg(1)).is_ok());
+        assert_eq!(image("image/jpeg", &jpeg(0x40)).unwrap_err().0, "слишком большая картинка");
     }
 
     #[test]

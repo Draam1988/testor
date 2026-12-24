@@ -15,8 +15,12 @@ const IN_FORMULA = /[0-9A-Za-zα-ωΑ-Ω+\-−*·×÷=<>≈≠≤≥()\[\]{}.,_|
 const AT_EDGE = /[\s,.;:+\-−*·×÷=<>]/;
 const BRACKETS: [string, string][] = [["(", ")"], ["[", "]"], ["{", "}"]];
 
+/** Поиск формул без $…$ замедляется как квадрат длины: на 100 000 знаков окно замерло бы на минуту. */
+const MAX_PLAIN = 5000;
+
 /** Разбивает текст и явные формулы; обычная запись — дробь 3/4, степень a^2 — тоже становится формулой. Исходный текст не меняется. */
 export function splitMathWithFractions(s: string): MathSegment[] {
+  if (s.length > MAX_PLAIN) return splitMath(s);
   return splitMath(s).flatMap((part) => (part.kind === "math" ? [part] : plainFormulas(part.value)));
 }
 
