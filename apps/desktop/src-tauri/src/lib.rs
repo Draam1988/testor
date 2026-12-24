@@ -669,22 +669,19 @@ fn take_opened_files(state: State<OpenedFiles>) -> Vec<String> {
 
 #[tauri::command(async)]
 fn history_delete_work(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<()> {
-    j.backup_before_delete()?;
-    j.delete_work(&work_id)
+    j.deleting(|j| j.delete_work(&work_id))
 }
 
 #[tauri::command(async)]
 fn history_delete_lesson(j: State<Arc<journal::Journal>>, lesson_id: String) -> AppResult<()> {
-    j.backup_before_delete()?;
-    j.delete_lesson(&lesson_id)
+    j.deleting(|j| j.delete_lesson(&lesson_id))
 }
 
 /// Очистить журнал: уроки старше `older_than_days` дней (все завершённые — если не указано).
 #[tauri::command(async)]
 fn history_clear(j: State<Arc<journal::Journal>>, older_than_days: Option<u32>) -> AppResult<u32> {
-    j.backup_before_delete()?;
     let before = older_than_days.map(|d| now_ms().saturating_sub(u64::from(d) * 86_400_000));
-    j.clear_history(before)
+    j.deleting(|j| j.clear_history(before))
 }
 
 pub fn run() {

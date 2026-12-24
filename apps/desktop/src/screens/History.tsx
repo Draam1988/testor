@@ -39,6 +39,8 @@ export function History() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [copiesOpen, restoring]);
+  /** Перед удалением копируется весь журнал — на большом это секунды. */
+  const [deleting, setDeleting] = useState(false);
   const [dialog, ask] = useDialog();
 
   const load = () => {
@@ -68,11 +70,14 @@ export function History() {
       ],
     });
     if (ok !== "delete") return;
+    setDeleting(true);
     try {
       await historyDeleteLesson(l.lesson.id);
       load();
     } catch (e) {
       setError(String(e));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -141,7 +146,7 @@ export function History() {
           )}
         </>
       ) : (
-        <WorksFeed lessons={lessons} onDeleteLesson={deleteLesson} onOpenWork={setWorkId} />
+        <WorksFeed lessons={lessons} deleting={deleting} onDeleteLesson={deleteLesson} onOpenWork={setWorkId} />
       )}
 
       {copiesOpen && (
@@ -181,10 +186,12 @@ export function History() {
 /** Лента всех работ: поиск по названию, фильтры по классу и предмету. */
 function WorksFeed({
   lessons,
+  deleting,
   onDeleteLesson,
   onOpenWork,
 }: {
   lessons: LessonSummary[] | null;
+  deleting: boolean;
   onDeleteLesson: (l: LessonSummary) => void;
   onOpenWork: (workId: string) => void;
 }) {
@@ -239,7 +246,8 @@ function WorksFeed({
               {lesson.endedAt && (
                 <button
                   className="btn btn-icon jr-delete"
-                  title="Удалить урок из журнала"
+                  title={deleting ? "Удаляю…" : "Удалить урок из журнала"}
+                  disabled={deleting}
                   onClick={() => onDeleteLesson(summary)}
                 >
                   <Icon name="trash" />
@@ -319,7 +327,7 @@ function ClearHistory({
   };
 
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <div className="dialog" role="dialog" aria-label="Очистить журнал">
         <h3>Очистить журнал</h3>
         <div className="dialog-text">Удалить проведённые уроки и их результаты. Классы и тесты не затрагиваются, идущий урок — тоже.</div>
@@ -336,11 +344,11 @@ function ClearHistory({
             : "Под выбранный срок уроков нет."}
         </div>
         <div className="dialog-actions">
-          <button className="btn btn-secondary" onClick={onClose}>
+          <button className="btn btn-secondary" disabled={busy} onClick={onClose}>
             Отмена
           </button>
           <button className="btn btn-secondary danger" disabled={!affected.length || busy} onClick={clear}>
-            Удалить
+            {busy ? "Удаляю…" : "Удалить"}
           </button>
         </div>
       </div>
@@ -356,6 +364,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
   const [notice, setNotice] = useState<string | null>(null);
   const [detailOf, setDetailOf] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [dialog, ask] = useDialog();
   const reload = () =>
     historyWork(workId)
@@ -393,11 +402,13 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
       ],
     });
     if (ok !== "delete") return;
+    setDeleting(true);
     try {
       await historyDeleteWork(r.work.id);
       onBack();
     } catch (e) {
       setError(String(e));
+      setDeleting(false);
     }
   };
 
@@ -430,8 +441,8 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                 </button>
               )}
               {r.work.endedAt !== null && (
-                <button className="btn btn-ghost danger" onClick={remove}>
-                  <Icon name="trash" /> Удалить
+                <button className="btn btn-ghost danger" disabled={deleting} onClick={remove}>
+                  <Icon name="trash" /> {deleting ? "Удаляю…" : "Удалить"}
                 </button>
               )}
               <button className="btn btn-primary btn-tall" onClick={exportXlsx} disabled={!r.rows.length}>

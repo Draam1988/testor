@@ -232,6 +232,8 @@ pub struct Journal {
     conn: ReentrantMutex<Connection>,
     /// Разобранные копии тестов недавних работ: их читают на каждый ответ.
     pub(crate) work_doc_cache: Mutex<std::collections::HashMap<String, std::sync::Arc<crate::test_file::TestDoc>>>,
+    /// Счётчик изменений базы, при котором всё, кроме удалённого нарочно, уже есть в копии (`backups.rs`).
+    pub(crate) saved_changes: Mutex<Option<i64>>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -337,7 +339,7 @@ impl Journal {
         migrate(&conn)?;
         // Программа закрылась посреди обрыва: он кончился там, где его последний раз записали.
         conn.execute("UPDATE connection_gaps SET open = 0 WHERE open = 1", [])?;
-        Ok(Self { conn: ReentrantMutex::new(conn), work_doc_cache: Mutex::default() })
+        Ok(Self { conn: ReentrantMutex::new(conn), work_doc_cache: Mutex::default(), saved_changes: Mutex::default() })
     }
 
     pub(crate) fn conn(&self) -> ReentrantMutexGuard<'_, Connection> {
@@ -538,11 +540,7 @@ pub(crate) fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult
         path = dir.join(format!("journal-{stamp}-{n}-{kind}.db"));
     }
     // Недописанные копии остаются, если программу закрыли посреди копирования.
-    for entry in std::fs::read_dir(&dir).map_err(|e| failed(e.to_string()))?.flatten() {
-        if entry.path().extension().is_some_and(|x| x == "tmp") {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
+    remove_unfinished(&dir);
     let tmp = path.with_extension("tmp");
     let copied = conn
         .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
@@ -556,13 +554,18 @@ pub(crate) fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult
     Ok(path)
 }
 
+/// Недописанные копии и их черновики SQLite (`….tmp`, `….tmp-journal`).
+pub(crate) fn remove_unfinished(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.path().extension().is_some_and(|x| x == "tmp" || x == "tmp-journal") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Оставляет последние копии этого вида. Имена начинаются со времени — порядок по имени верен,
 /// но часы могли перевести назад, поэтому только что сделанная копия `fresh` не удаляется никогда.
 pub(crate) fn prune_backups(dir: &Path, group: &str, fresh: &Path) {
-    prune_to(dir, group, KEEP_BACKUPS, fresh);
-}
-
-pub(crate) fn prune_to(dir: &Path, group: &str, keep: usize, fresh: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files: Vec<PathBuf> = entries
         .filter_map(|e| Some(e.ok()?.path()))
@@ -572,7 +575,7 @@ pub(crate) fn prune_to(dir: &Path, group: &str, keep: usize, fresh: &Path) {
         })
         .collect();
     files.sort();
-    for old in files.iter().rev().skip(keep - 1) {
+    for old in files.iter().rev().skip(KEEP_BACKUPS - 1) {
         let _ = std::fs::remove_file(old);
     }
 }

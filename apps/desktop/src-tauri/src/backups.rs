@@ -1,10 +1,11 @@
 //! Копии журнала: ежедневные и восстановление из них. Копия перед миграцией делается в `journal.rs`.
-use crate::error::{AppError, AppResult, ErrorKind};
-use crate::journal::{backup, backups_dir, damaged, migrate, prune_backups, prune_to, schema_version, set_aside_damaged, Journal};
+use crate::error::{AppError, AppResult, ErrorKind, NO_SPACE};
+use crate::journal::{backup, backups_dir, damaged, migrate, remove_unfinished, schema_version, set_aside_damaged, Journal};
+use icu_normalizer::ComposingNormalizerBorrowed;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -15,6 +16,12 @@ const BEFORE_DELETE: &str = "перед-удалением";
 const OLD_JOURNAL: &str = "прежний-журнал";
 /// Столько последних дней с копиями хранится; за день — одна, самая поздняя.
 const KEEP_DAYS: usize = 7;
+/// Копии перед удалением и восстановлением: последние и первая за каждый из недавних дней.
+/// Первая — состояние до всей серии действий, самое ценное.
+const KEEP_LAST: usize = 5;
+const KEEP_FIRST_DAYS: usize = 3;
+/// Столько копий остаётся у журналов, заменённых раньше последнего.
+const KEEP_OLDER_JOURNAL: usize = 2;
 const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// Копирование и восстановление — по одному.
@@ -67,14 +74,21 @@ fn made(name: &str) -> Option<String> {
     (date.len() == 10 && digits(date) && digits(time)).then(|| format!("{date}T{}", time.replace('-', ":")))
 }
 
+/// На старых дисках Mac (HFS+) система отдаёт «й» и «ё» двумя знаками — имена сравниваются собранными.
+fn file_name(entry: &std::fs::DirEntry) -> Option<String> {
+    Some(ComposingNormalizerBorrowed::new_nfc().normalize(entry.file_name().to_str()?).into_owned())
+}
+
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|e| file_name(&e.ok()?))
         .filter(|n| made(n).is_some())
         .collect();
-    names.sort();
+    // Копии одной секунды различаются номером: первая — без него, вторая — `-2-`.
+    let number = |n: &str| n.get(28..).and_then(|rest| rest.split('-').next()?.parse::<u32>().ok()).unwrap_or(1);
+    names.sort_by_cached_key(|n| (made(n), number(n), n.clone()));
     names
 }
 
@@ -153,6 +167,10 @@ fn columns(conn: &Connection) -> AppResult<HashSet<(String, String)>> {
 struct Prepared(PathBuf);
 
 impl Prepared {
+    fn beside(journal: &Path) -> Self {
+        Self(journal.with_file_name("journal-восстановление.tmp"))
+    }
+
     fn clean(&self) {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut path = self.0.as_os_str().to_owned();
@@ -172,9 +190,12 @@ impl Drop for Prepared {
 /// состава, завершение уроков, шедших в момент копии (иначе ожили бы сданные работы и старые подписи).
 fn prepare(journal: &Path, name: &str, now: u64) -> AppResult<Prepared> {
     let copy = open_copy(journal, name)?;
-    let ready = Prepared(journal.with_file_name("journal-восстановление.tmp"));
+    let ready = Prepared::beside(journal);
     ready.clean();
     let failed = |e: AppError| {
+        if e.0 == NO_SPACE {
+            return e;
+        }
         eprintln!("копия {name} не годится: {e}");
         AppError("Не удалось восстановить журнал из этой копии. Журнал остался прежним.".into(), ErrorKind::Internal)
     };
@@ -202,19 +223,49 @@ fn prepare(journal: &Path, name: &str, now: u64) -> AppResult<Prepared> {
 }
 
 /// Дневные копии прежнего журнала выходят из очереди: копии нового их не вытеснят.
+/// Метка замены в имени: у каждого заменённого журнала свой счёт копий.
 fn keep_old_copies(journal: &Path) {
     let dir = backups_dir(journal);
-    let mut newest = None;
+    let mark = crate::now_ms();
     for name in names(&dir) {
         if let Some(start) = name.strip_suffix(&format!("-{DAY}.db")) {
-            let to = dir.join(format!("{start}-{OLD_JOURNAL}.db"));
-            if std::fs::rename(dir.join(&name), &to).is_ok() {
-                newest = Some(to);
-            }
+            let _ = std::fs::rename(dir.join(&name), dir.join(format!("{start}-{OLD_JOURNAL}-{mark}.db")));
         }
     }
-    if let Some(newest) = newest {
-        prune_to(&dir, OLD_JOURNAL, KEEP_DAYS, &newest);
+    // Номер замены — всё, что после вида; у копий прежних версий программы он пустой.
+    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for name in names(&dir) {
+        if let Some((_, mark)) = name.split_once(OLD_JOURNAL) {
+            groups.entry(mark.to_string()).or_default().push(name);
+        }
+    }
+    for (i, copies) in groups.values().rev().enumerate() {
+        let keep = if i == 0 { KEEP_DAYS } else { KEEP_OLDER_JOURNAL };
+        for name in copies.iter().rev().skip(keep) {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+}
+
+/// Копии перед действием: последние `KEEP_LAST` и первая за каждый из недавних дней.
+fn prune_series(dir: &Path, kind: &str, fresh: &Path) {
+    let list: Vec<String> = names(dir).into_iter().filter(|n| n.ends_with(&format!("-{kind}.db"))).collect();
+    let day = |name: &str| made(name).unwrap_or_default().chars().take(10).collect::<String>();
+    let days: BTreeSet<String> = list.iter().map(|n| day(n)).collect();
+    let recent: Vec<&String> = days.iter().rev().take(KEEP_FIRST_DAYS).collect();
+    for (i, name) in list.iter().enumerate() {
+        let first = i == 0 || day(&list[i - 1]) != day(name);
+        let keep = i + KEEP_LAST >= list.len() || (first && recent.contains(&&day(name)));
+        if !keep && dir.join(name) != fresh {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+}
+
+/// Переименования в папке — на диск. На Windows папку так не открыть, там это делает сама система.
+fn sync_folder(file: &Path) {
+    if let Some(dir) = file.parent().filter(|_| cfg!(unix)) {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
     }
 }
 
@@ -223,11 +274,14 @@ fn keep_old_copies(journal: &Path) {
 pub fn open(journal: &Path) -> AppResult<Journal> {
     let aside = || {
         let list = journal.parent().and_then(|dir| std::fs::read_dir(dir).ok());
-        list.into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("journal-повреждён-"))
+        list.into_iter().flatten().flatten().any(|e| file_name(&e).is_some_and(|n| n.starts_with("journal-повреждён-")))
     };
     if !journal.exists() && (aside() || !names(&backups_dir(journal)).is_empty()) {
         return Err(damaged("файла нет на месте"));
     }
+    // Остатки прошлых обрывов: восстановление и копирование заново начнут с чистого места.
+    Prepared::beside(journal).clean();
+    remove_unfinished(&backups_dir(journal));
     Journal::open(journal)
 }
 
@@ -262,8 +316,10 @@ pub fn restore_damaged(journal: &Path, name: &str, now: u64) -> AppResult<()> {
     let _busy = busy();
     let ready = prepare(journal, name, now)?;
     clear_place(journal)?;
-    std::fs::rename(&ready.0, journal)?;
+    // До замены: обрыв сразу после неё не должен оставить копии прежнего журнала в общей очереди.
     keep_old_copies(journal);
+    std::fs::rename(&ready.0, journal)?;
+    sync_folder(journal);
     Ok(())
 }
 
@@ -321,16 +377,39 @@ impl Journal {
         Ok(Some(copy))
     }
 
-    /// Копия перед удалением работ и уроков. Второй за день не нужно, если новых уроков с тех пор не было.
+    fn changes(&self) -> AppResult<i64> {
+        Ok(self.conn().query_row("SELECT total_changes()", [], |r| r.get(0))?)
+    }
+
+    fn saved(&self) -> MutexGuard<'_, Option<i64>> {
+        self.saved_changes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Копия перед удалением работ и уроков. Не нужна, если с прошлой в журнале ничего не меняли, кроме удалений.
     pub fn backup_before_delete(&self) -> AppResult<()> {
         let _busy = busy();
-        let path = self.path()?;
-        let conn = read_only(&path)?;
-        if !covered(&conn, &path, BEFORE_DELETE)? {
-            let copy = backup(&conn, &path, BEFORE_DELETE)?;
-            prune_backups(&backups_dir(&path), BEFORE_DELETE, &copy);
+        let changes = self.changes()?;
+        if *self.saved() == Some(changes) {
+            return Ok(());
         }
+        let path = self.path()?;
+        let copy = backup(&read_only(&path)?, &path, BEFORE_DELETE)?;
+        prune_series(&backups_dir(&path), BEFORE_DELETE, &copy);
+        *self.saved() = Some(changes);
         Ok(())
+    }
+
+    /// Удаление с копией перед ним. Серия удалений подряд обходится одной копией — в ней есть всё удалённое.
+    pub fn deleting<T>(&self, delete: impl FnOnce(&Self) -> AppResult<T>) -> AppResult<T> {
+        self.backup_before_delete()?;
+        // Соединение держим: чужая запись между удалением и отметкой осталась бы без копии.
+        let _conn = self.conn();
+        let nothing_new = *self.saved() == Some(self.changes()?);
+        let result = delete(self)?;
+        if nothing_new {
+            *self.saved() = Some(self.changes()?);
+        }
+        Ok(result)
     }
 
     /// Возвращает журнал к копии. Нынешнее состояние перед этим тоже копируется.
@@ -358,7 +437,8 @@ impl Journal {
         // WAL вырос на размер журнала. Не сожмётся — не беда.
         let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        prune_backups(&backups_dir(&path), BEFORE_RESTORE, &before);
+        *self.saved() = None;
+        prune_series(&backups_dir(&path), BEFORE_RESTORE, &before);
         Ok(())
     }
 }
@@ -369,7 +449,11 @@ pub fn watch(journal: Arc<Journal>) {
         if let Err(e) = &result {
             eprintln!("копия журнала не сделана: {e}");
         }
-        *FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = result.err().map(|e| e.0);
+        // Идёт урок — копии всё ещё нет, прежняя неудача остаётся на виду.
+        let waiting = matches!(result, Ok(None)) && journal.active_lesson().is_ok_and(|l| l.is_some());
+        if !waiting {
+            *FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = result.err().map(|e| e.0);
+        }
         std::thread::sleep(CHECK_EVERY);
     });
 }
@@ -601,5 +685,73 @@ mod tests {
         assert!(!path.exists());
         restore_damaged(&path, &copy, 5000).unwrap();
         assert_eq!(classes(&open(&path).unwrap()), ["5А"]);
+    }
+
+    fn copies_with(path: &Path, class: &str) -> usize {
+        let dir = backups_dir(path);
+        let has = |n: &String| {
+            let sql = "SELECT EXISTS (SELECT 1 FROM classes WHERE name = ?1 AND archived = 0)";
+            read_only(&dir.join(n)).unwrap().query_row(sql, [class], |r| r.get::<_, bool>(0)).unwrap()
+        };
+        names(&dir).iter().filter(|n| has(n)).count()
+    }
+
+    /// Внесённое между двумя удалениями должно попасть в копию, а подряд идущие удаления — не плодить копии.
+    #[test]
+    fn every_deletion_leaves_a_way_back() {
+        let (_dir, path, j) = journal();
+        let ids: Vec<_> = (0..4)
+            .map(|i| {
+                let l = j.start_lesson(LessonMode::Open, None, None, 1000 + i).unwrap();
+                j.end_lesson(&l.id, 2000 + i).unwrap();
+                l.id
+            })
+            .collect();
+        j.deleting(|j| j.delete_lesson(&ids[0])).unwrap();
+        j.deleting(|j| j.delete_lesson(&ids[1])).unwrap();
+        assert_eq!(names(&backups_dir(&path)).len(), 1);
+        j.create_class("между", 1).unwrap();
+        j.deleting(|j| j.delete_lesson(&ids[2])).unwrap();
+        assert_eq!((names(&backups_dir(&path)).len(), copies_with(&path, "между")), (2, 1));
+        // После возврата к копии журнал другой — счёт начинается заново.
+        let first = names(&backups_dir(&path))[0].clone();
+        j.restore(&first, 1).unwrap();
+        j.deleting(|j| j.delete_lesson(&ids[3])).unwrap();
+        assert_eq!(list(&path).list.iter().filter(|c| c.kind == CopyKind::BeforeDelete).count(), 3);
+    }
+
+    /// Учитель перебирает копии одну за другой: состояние до первого возврата остаётся.
+    #[test]
+    fn trying_copies_keeps_the_original_state() {
+        let (_dir, path, j) = journal();
+        j.create_class("5А", 1).unwrap();
+        let name = j.daily_backup().unwrap().unwrap().file_name().unwrap().to_str().unwrap().to_string();
+        j.create_class("последний", 1).unwrap();
+        for _ in 0..8 {
+            j.restore(&name, 1).unwrap();
+        }
+        assert_eq!(copies_with(&path, "последний"), 1);
+        assert_eq!(names(&backups_dir(&path)).len(), 1 + KEEP_LAST + 1);
+    }
+
+    /// Новый журнал тоже повредился: копии первого остаются.
+    #[test]
+    fn second_damage_keeps_copies_of_the_first_journal() {
+        let (_dir, path, _) = journal();
+        for class in ["первый", "второй", "третий"] {
+            let j = Journal::open(&path).unwrap();
+            j.create_class(class, 1).unwrap();
+            for d in 1..=KEEP_DAYS {
+                let copy = backup(&j.conn(), &path, DAY).unwrap();
+                std::fs::rename(copy, backups_dir(&path).join(format!("journal-2026-01-{d:02}_10-00-00-{DAY}.db"))).unwrap();
+            }
+            drop(j);
+            std::fs::write(&path, "это не база данных ".repeat(200)).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            start_new(&path).unwrap();
+        }
+        let left = ["первый", "второй", "третий"].map(|c| copies_with(&path, c));
+        assert_eq!(left, [KEEP_OLDER_JOURNAL, KEEP_OLDER_JOURNAL, KEEP_DAYS]);
+        assert!(list(&path).list.iter().all(|c| c.kind == CopyKind::OldJournal));
     }
 }

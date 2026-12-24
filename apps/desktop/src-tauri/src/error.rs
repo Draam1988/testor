@@ -49,16 +49,23 @@ impl Serialize for AppError {
     }
 }
 
+/// Отдельная фраза: человек может исправить это сам.
+pub const NO_SPACE: &str = "Не хватает места на диске компьютера. Освободите место и попробуйте ещё раз.";
+
 impl From<std::io::Error> for AppError {
     fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::StorageFull {
+            return Self::internal(NO_SPACE);
+        }
         Self::internal(format!("Ошибка файла: {e}"))
     }
 }
 
 impl From<rusqlite::Error> for AppError {
     fn from(e: rusqlite::Error) -> Self {
-        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        use rusqlite::ErrorCode::{DatabaseCorrupt, DiskFull, NotADatabase};
         let kind = match e.sqlite_error_code() {
+            Some(DiskFull) => return Self::internal(NO_SPACE),
             Some(DatabaseCorrupt | NotADatabase) => ErrorKind::Damaged,
             _ => ErrorKind::Internal,
         };
