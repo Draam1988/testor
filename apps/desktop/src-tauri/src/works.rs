@@ -1272,7 +1272,7 @@ impl Journal {
             let mut stmt = conn.prepare(
                 "SELECT a.participant_id, a.status, a.score,
                         (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id), a.id, a.variant
-                 FROM attempts a WHERE a.work_id = ?1",
+                 FROM attempts a WHERE a.work_id = ?1 AND a.discarded = 0",
             )?;
             let rows = stmt
                 .query_map(params![work.id], |r| {
@@ -1454,10 +1454,10 @@ impl Journal {
         Ok(())
     }
 
-    /// Все попытки работы.
+    /// Все попытки работы, кроме начатых заново.
     pub fn attempts(&self, work_id: &str) -> AppResult<Vec<Attempt>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(&format!("SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE work_id = ?1"))?;
+        let mut stmt = conn.prepare(&format!("SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE work_id = ?1 AND discarded = 0"))?;
         let list = stmt.query_map(params![work_id], attempt_from_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(list)
     }

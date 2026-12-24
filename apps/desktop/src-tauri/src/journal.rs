@@ -134,6 +134,19 @@ CREATE TABLE late_answers (
     PRIMARY KEY (attempt_id, question_id)
 );
 ALTER TABLE attempts ADD COLUMN report_seen_at INTEGER;
+", "
+-- Попытка, начатая заново: в итоги не входит.
+ALTER TABLE attempts ADD COLUMN discarded INTEGER NOT NULL DEFAULT 0;
+-- Кто продолжил работу сброшенного участника.
+ALTER TABLE participants ADD COLUMN continued_by TEXT;
+-- Раньше каждый сброс оставлял вторую строку того же ученика: в итогах остаётся последняя.
+UPDATE attempts SET discarded = 1 WHERE EXISTS (
+    SELECT 1 FROM participants old
+    JOIN participants new ON new.lesson_id = old.lesson_id AND new.rowid > old.rowid
+        AND (new.student_id = old.student_id OR (old.student_id IS NULL AND new.student_id IS NULL AND new.name = old.name))
+    JOIN attempts a ON a.participant_id = new.id AND a.work_id = attempts.work_id
+    WHERE old.id = attempts.participant_id AND old.removed = 1
+);
 "];
 
 pub struct Journal {
@@ -766,5 +779,31 @@ mod tests {
         let id = Journal::open(&path).unwrap().create_class("5А", 1).unwrap().id;
         let j = Journal::open(&path).unwrap();
         assert_eq!(j.classes().unwrap()[0].id, id);
+    }
+
+    #[test]
+    fn migration_keeps_one_attempt_of_a_reset_pupil() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..14] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO lessons (id, mode, join_code, started_at) VALUES ('l', 'open', 'AAAAA', 1);
+             INSERT INTO works (id, lesson_id, title, test_snapshot, settings, question_count, max_score, started_at)
+                VALUES ('w', 'l', 'Т', '{}', '{}', 1, 1, 1);
+             INSERT INTO participants (id, lesson_id, name, token, joined_at, removed) VALUES
+                ('ivan1', 'l', 'Иванов', 't1', 1, 1), ('ivan2', 'l', 'Иванов', 't2', 2, 0),
+                ('petr', 'l', 'Петров', 't3', 3, 1);
+             INSERT INTO attempts (id, work_id, participant_id, status, started_at, question_order, option_order) VALUES
+                ('a1', 'w', 'ivan1', 'expired', 1, '[]', '{}'), ('a2', 'w', 'ivan2', 'submitted', 2, '[]', '{}'),
+                ('a3', 'w', 'petr', 'expired', 3, '[]', '{}');",
+        )
+        .unwrap();
+        conn.execute_batch(MIGRATIONS[14]).unwrap();
+        let kept: String = conn
+            .query_row("SELECT group_concat(id) FROM (SELECT id FROM attempts WHERE discarded = 0 ORDER BY id)", [], |r| r.get(0))
+            .unwrap();
+        // Петров не вернулся: его единственная работа остаётся в итогах.
+        assert_eq!(kept, "a2,a3");
     }
 }

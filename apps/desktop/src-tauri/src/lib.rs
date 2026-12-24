@@ -426,8 +426,13 @@ fn participant_remove(
     j: State<Arc<journal::Journal>>,
     room: State<Arc<room::Room>>,
     participant_id: String,
+    start_over: bool,
 ) -> AppResult<()> {
-    j.remove_participant(&participant_id)?;
+    if start_over {
+        j.remove_and_discard(&participant_id)?;
+    } else {
+        j.remove_participant(&participant_id)?;
+    }
     room.broadcast(room::RoomEvent::Kicked { participant_id });
     Ok(())
 }

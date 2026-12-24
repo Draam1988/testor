@@ -137,13 +137,9 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
     // Именной урок: ученики класса, которые не открыли работу.
     let mut absent = Vec::new();
     if let (LessonMode::Named, Some(class_id)) = (lesson.mode, lesson.class_id.as_deref()) {
-        let participants = journal.participants(&lesson.id)?;
         for s in journal.students(class_id)? {
-            let wrote = participants
-                .iter()
-                .filter(|p| p.student_id.as_deref() == Some(&s.id))
-                .any(|p| rows.iter().any(|r| r.participant_id == p.id));
-            if !wrote {
+            // По строкам, а не по подключённым: сброшенный мог написать работу и не вернуться.
+            if !rows.iter().any(|r| r.student_id.as_deref() == Some(&s.id)) {
                 absent.push(s.name);
             }
         }

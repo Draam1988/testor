@@ -427,11 +427,54 @@ impl Journal {
                     now as i64
                 ],
             )?;
+            self.continue_work(&participant)?;
             if let CodeTarget::Work(w) = &target {
                 self.assign_to_work(w, participant.student_id.as_deref().unwrap_or(&participant.id))?;
             }
+            let participant = self.participant(&participant.id)?.unwrap_or(participant);
             Ok(Joined { participant, token })
         })
+    }
+
+    /// Вернулся сброшенный ученик: его попытки, ответы, уходы и предупреждения переходят к новой подписи.
+    fn continue_work(&self, new: &Participant) -> AppResult<()> {
+        let removed: Vec<Participant> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {PARTICIPANT_COLUMNS} FROM participants
+                 WHERE lesson_id = ?1 AND removed = 1 AND continued_by IS NULL ORDER BY rowid DESC"
+            ))?;
+            let list = stmt.query_map([&new.lesson_id], participant_from_row)?.collect::<Result<_, _>>()?;
+            list
+        };
+        for old in removed {
+            let same = match &new.student_id {
+                Some(id) => old.student_id.as_ref() == Some(id),
+                None => old.student_id.is_none() && sort_key(&old.name) == sort_key(&new.name),
+            };
+            // Попытка в каждой работе одна: если их несколько, продолжается последняя.
+            let moved = same
+                && self.conn().execute(
+                    "UPDATE OR IGNORE attempts SET participant_id = ?2 WHERE participant_id = ?1 AND discarded = 0",
+                    [&old.id, &new.id],
+                )? > 0;
+            if !moved {
+                continue;
+            }
+            self.conn().execute("UPDATE attempts SET discarded = 1 WHERE participant_id = ?1", [&old.id])?;
+            self.conn().execute("UPDATE participants SET continued_by = ?2 WHERE id = ?1", [&old.id, &new.id])?;
+            self.conn().execute(
+                "UPDATE participants SET warnings = MAX(warnings, ?2) WHERE id = ?1",
+                params![new.id, old.warnings],
+            )?;
+            // В открытом режиме личная работа выдана подписи, а не ученику из списка.
+            for w in self.lesson_works(&new.lesson_id)? {
+                if w.assignees.as_ref().is_some_and(|l| l.contains(&old.id)) {
+                    self.assign_to_work(&w, &new.id)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Участник по токену телефона — только в идущем уроке и если его не сбросили.
@@ -466,6 +509,19 @@ impl Journal {
     }
 
     /// Сбрасывает подпись: телефон вернётся к выбору имени, имя снова свободно.
+    /// Сброс, после которого имя начинает идущие работы заново: под ним писал другой ученик.
+    pub fn remove_and_discard(&self, id: &str) -> AppResult<()> {
+        self.atomic(|| {
+            self.conn().execute(
+                "UPDATE attempts SET discarded = 1
+                 WHERE participant_id = ?1 AND work_id IN (SELECT id FROM works WHERE ended_at IS NULL)",
+                [id],
+            )?;
+            self.remove_participant(id)
+        })
+    }
+
+    /// Токен гаснет, имя свободно. Вернувшийся под тем же именем продолжит свою работу.
     pub fn remove_participant(&self, id: &str) -> AppResult<()> {
         self.conn()
             .execute("UPDATE participants SET removed = 1 WHERE id = ?1", params![id])?;
@@ -705,5 +761,89 @@ mod tests {
         assert_eq!(j.participant(&b.id).unwrap().unwrap().warnings, 0, "чужие напоминания не считаются");
         j.remove_participant(&a.id).unwrap();
         assert!(j.warn_participant(&a.id).is_err(), "сброшенному ученику не напоминают");
+    }
+
+    /// Урок с начатой работой: ученик ответил верно, ушёл со страницы и получил предупреждение.
+    fn started(mode: LessonMode) -> (Journal, Lesson, JoinRequest, Participant, crate::works::Work) {
+        let j = Journal::in_memory().unwrap();
+        let class = j.create_class("5А", 1).unwrap();
+        let student = j.add_students(&class.id, &["Иванов Иван".into()], 1).unwrap().added.remove(0);
+        let named = mode == LessonMode::Named;
+        let l = j.start_lesson(mode, named.then_some(class.id.as_str()), None, 1000).unwrap();
+        let req = JoinRequest {
+            lesson_id: l.id.clone(),
+            student_id: named.then_some(student.id),
+            name: (!named).then(|| "Иванов Иван".into()),
+            code: Some(l.join_code.clone()),
+        };
+        let p = j.join_lesson(&req, 1000).unwrap().participant;
+        let doc = crate::works::tests::sample_doc();
+        let w = j.start_work(&l.id, &doc, None, &Default::default(), None, 1000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 1100).unwrap();
+        let q = doc.questions.iter().find(|q| q.kind == "single").unwrap();
+        let right = q.options.iter().find(|o| o.correct).unwrap().id.clone();
+        j.save_answer(&w, &a, &q.id, &crate::answer::Answer::Choice(vec![right]), 1200).unwrap();
+        let event = |id: &str, at, hidden| crate::activity::ActivityEvent { id: id.into(), at, hidden };
+        j.record_activity(&a, &w, &[event("1", 1300, true), event("2", 1400, false)], 1500).unwrap();
+        j.warn_participant(&p.id).unwrap();
+        (j, l, req, p, w)
+    }
+
+    #[test]
+    fn returned_pupil_continues_the_same_work() {
+        for mode in [LessonMode::Named, LessonMode::Open] {
+            let (j, l, req, old, w) = started(mode);
+            let before = j.attempt(&w.id, &old.id).unwrap().unwrap();
+            // Два сброса подряд: продолжается всё та же попытка.
+            j.remove_participant(&old.id).unwrap();
+            let middle = j.join_lesson(&req, 1600).unwrap().participant;
+            j.remove_participant(&middle.id).unwrap();
+            let new = j.join_lesson(&req, 1700).unwrap().participant;
+            assert_eq!(new.warnings, 1);
+            let a = j.open_attempt(&w, &new.id, 1800).unwrap();
+            assert_eq!(a.id, before.id);
+            assert_eq!(j.answers(&a.id).unwrap().len(), 1);
+            assert_eq!(j.activity_summary(&a, &w, 2000).unwrap().count, 1);
+
+            j.end_lesson(&l.id, 3000).unwrap();
+            let r = crate::history::work_results(&j, &w.id).unwrap();
+            assert_eq!(r.rows.len(), 1);
+            assert!(r.rows[0].score.unwrap() > 0.0 && r.absent.is_empty());
+        }
+    }
+
+    #[test]
+    fn late_answers_of_the_old_phone_follow_the_pupil() {
+        let (j, l, req, old, w) = started(LessonMode::Named);
+        let token: String = j.conn().query_row("SELECT token FROM participants WHERE id = ?1", [&old.id], |r| r.get(0)).unwrap();
+        j.remove_participant(&old.id).unwrap();
+        let new = j.join_lesson(&req, 1600).unwrap().participant;
+        j.end_lesson(&l.id, 3000).unwrap();
+        let owner = j.participant_for_late_answers(&token).unwrap().unwrap();
+        assert_eq!(owner.id, new.id);
+        assert!(j.save_late_answers(&owner, &w.id, &Default::default(), 3100).is_ok());
+    }
+
+    #[test]
+    fn started_over_attempt_is_out_of_totals() {
+        let (j, l, req, old, w) = started(LessonMode::Named);
+        let first = j.attempt(&w.id, &old.id).unwrap().unwrap();
+        j.remove_and_discard(&old.id).unwrap();
+        assert!(j.work_progress(&w).unwrap().is_empty());
+        let new = j.join_lesson(&req, 1600).unwrap().participant;
+        assert_eq!(new.warnings, 0);
+        assert_ne!(j.open_attempt(&w, &new.id, 1700).unwrap().id, first.id);
+        j.end_lesson(&l.id, 3000).unwrap();
+        let r = crate::history::work_results(&j, &w.id).unwrap();
+        assert_eq!((r.rows.len(), r.rows[0].score), (1, Some(0.0)));
+    }
+
+    #[test]
+    fn removed_pupil_who_never_returned_keeps_the_result() {
+        let (j, l, _, old, w) = started(LessonMode::Named);
+        j.remove_participant(&old.id).unwrap();
+        j.end_lesson(&l.id, 3000).unwrap();
+        let r = crate::history::work_results(&j, &w.id).unwrap();
+        assert_eq!((r.rows.len(), r.absent.len()), (1, 0));
     }
 }

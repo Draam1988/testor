@@ -151,7 +151,14 @@ impl Journal {
     pub fn participant_for_late_answers(&self, token: &str) -> AppResult<Option<Participant>> {
         let id: Option<String> =
             self.conn().query_row("SELECT id FROM participants WHERE token = ?1", [token], |r| r.get(0)).optional()?;
-        id.map_or(Ok(None), |id| self.participant(&id))
+        let Some(mut id) = id else { return Ok(None) };
+        // Ученика сбросили, и он продолжил работу под новой подписью: ответы относятся к ней.
+        while let Some(next) =
+            self.conn().query_row("SELECT continued_by FROM participants WHERE id = ?1", [&id], |r| r.get::<_, Option<String>>(0))?
+        {
+            id = next;
+        }
+        self.participant(&id)
     }
 }
 

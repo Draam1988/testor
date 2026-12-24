@@ -78,7 +78,9 @@ export const lessonStart = (mode: LessonMode, classId: string | null, roomCodeId
 export const lessonEnd = () => invoke<void>("lesson_end");
 export const lessonNewCode = () => invoke<string>("lesson_new_code");
 export const lessonView = () => invoke<LessonView | null>("lesson_view");
-export const participantRemove = (participantId: string) => invoke<void>("participant_remove", { participantId });
+/** startOver — под этим именем писал другой ученик: начатая работа в итоги не войдёт. */
+export const participantRemove = (participantId: string, startOver: boolean) =>
+  invoke<void>("participant_remove", { participantId, startOver });
 export const participantWakeUp = (participantId: string) => invoke<void>("participant_wake_up", { participantId });
 
 // Коды кабинетов: постоянные QR-плакаты, которыми начинают уроки

@@ -285,15 +285,23 @@ function ActiveLesson({
     if (!e.participantId) return;
     const ok = await ask({
       title: `Сбросить «${e.name}»?`,
-      text: "Телефон, на котором выбрано это имя, вернётся к выбору имени, а само имя снова станет свободным. Используйте, если ученик ошибся или сменил телефон.",
-      buttons: [
-        { id: "cancel", label: "Отмена" },
-        { id: "reset", label: "Сбросить", kind: "danger" },
-      ],
+      text: e.progress
+        ? "Телефон вернётся к выбору имени, а имя снова станет свободным. Если ученик сменил телефон, он войдёт под тем же именем и продолжит с сохранёнными ответами. Если под этим именем писал другой, начните заново: эти ответы в итоги не войдут."
+        : "Телефон, на котором выбрано это имя, вернётся к выбору имени, а само имя снова станет свободным. Используйте, если ученик ошибся или сменил телефон.",
+      buttons: e.progress
+        ? [
+            { id: "cancel", label: "Отмена" },
+            { id: "restart", label: "Начать заново", kind: "danger" },
+            { id: "reset", label: "Продолжит на другом телефоне", kind: "primary" },
+          ]
+        : [
+            { id: "cancel", label: "Отмена" },
+            { id: "reset", label: "Сбросить", kind: "danger" },
+          ],
     });
-    if (ok !== "reset") return;
+    if (ok !== "reset" && ok !== "restart") return;
     try {
-      await participantRemove(e.participantId);
+      await participantRemove(e.participantId, ok === "restart");
       onChanged();
     } catch (err) {
       onError(String(err));
