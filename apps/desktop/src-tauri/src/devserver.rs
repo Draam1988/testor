@@ -242,6 +242,7 @@ pub fn run() {
             .merge(signals_routes());
 
         tokio::spawn(deadline_watcher(journal.clone(), room.clone()));
+        tokio::spawn(crate::connection::watcher(journal.clone(), room.clone()));
         let app = dev.merge(router(ServerCtx { app: None, journal, room }));
         let listener = tokio::net::TcpListener::bind("0.0.0.0:8765").await.expect("порт 8765 занят");
         println!("Отладочный сервер: http://localhost:8765  (команды: /dev/start, /dev/end, /dev/kick?name=, /dev/view)");

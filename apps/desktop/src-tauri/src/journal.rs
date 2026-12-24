@@ -191,6 +191,17 @@ ALTER TABLE activity_events ADD COLUMN load_id TEXT;
 ALTER TABLE activity_events ADD COLUMN mono INTEGER;
 ALTER TABLE activity_events ADD COLUMN question_id TEXT;
 ALTER TABLE activity_events ADD COLUMN received_at INTEGER;
+", "
+-- Обрывы связи во время работы: от последнего отзыва телефона. common — пропали почти все сразу.
+CREATE TABLE connection_gaps (
+    id INTEGER PRIMARY KEY,
+    attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER NOT NULL,
+    open INTEGER NOT NULL DEFAULT 0,
+    common INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX connection_gaps_attempt ON connection_gaps(attempt_id, started_at);
 "];
 
 pub struct Journal {
@@ -301,6 +312,8 @@ impl Journal {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&conn)?;
+        // Программа закрылась посреди обрыва: он кончился там, где его последний раз записали.
+        conn.execute("UPDATE connection_gaps SET open = 0 WHERE open = 1", [])?;
         Ok(Self { conn: ReentrantMutex::new(conn), work_doc_cache: Mutex::default() })
     }
 

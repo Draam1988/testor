@@ -52,6 +52,8 @@ pub struct Room {
     online: Mutex<HashMap<String, usize>>,
     /// Время последнего запроса состояния от участника (запасной путь без WebSocket).
     polled: Mutex<HashMap<String, Instant>>,
+    /// Когда программа последний раз слышала телефон (часы программы) — для журнала связи.
+    contacts: Mutex<HashMap<String, u64>>,
     app: Option<AppHandle>,
 }
 
@@ -62,6 +64,7 @@ impl Room {
             tx,
             online: Mutex::new(HashMap::new()),
             polled: Mutex::new(HashMap::new()),
+            contacts: Mutex::new(HashMap::new()),
             app,
         })
     }
@@ -86,7 +89,17 @@ impl Room {
         self.online.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Телефон отозвался: сообщением, ответом на ping или запросом.
+    pub fn heard(&self, participant_id: &str) {
+        self.contacts.lock().unwrap_or_else(|e| e.into_inner()).insert(participant_id.to_string(), crate::now_ms());
+    }
+
+    pub fn contacts(&self) -> HashMap<String, u64> {
+        self.contacts.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn connected(&self, participant_id: &str) {
+        self.heard(participant_id);
         *self.online().entry(participant_id.to_string()).or_default() += 1;
         self.notify_teacher();
     }
@@ -107,6 +120,7 @@ impl Room {
     /// Телефон запросил своё состояние — он на связи, даже если WebSocket недоступен.
     pub fn polled(&self, participant_id: &str) {
         let was_online = self.is_online(participant_id);
+        self.heard(participant_id);
         self.polled
             .lock()
             .unwrap_or_else(|e| e.into_inner())

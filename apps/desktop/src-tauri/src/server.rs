@@ -96,6 +96,7 @@ pub async fn deadline_watcher(journal: Arc<Journal>, room: Arc<Room>) {
 
 pub fn spawn(listener: TcpListener, ctx: ServerCtx) {
     tauri::async_runtime::spawn(deadline_watcher(ctx.journal.clone(), ctx.room.clone()));
+    tauri::async_runtime::spawn(crate::connection::watcher(ctx.journal.clone(), ctx.room.clone()));
     tauri::async_runtime::spawn(async move {
         let router = router(ctx);
         let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
@@ -549,7 +550,12 @@ async fn handle_socket(socket: WebSocket, ctx: ServerCtx, token: Option<String>)
             },
             msg = stream.next() => match msg {
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => last_seen = Instant::now(),
+                Some(Ok(_)) => {
+                    last_seen = Instant::now();
+                    if let Some(p) = &participant {
+                        ctx.room.heard(&p.id);
+                    }
+                }
             },
             _ = ping.tick() => {
                 if last_seen.elapsed() > DEAD_AFTER || sink.send(Message::Ping(Default::default())).await.is_err() {
