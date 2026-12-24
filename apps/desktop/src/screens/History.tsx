@@ -587,6 +587,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
             <AttemptDetail
               workId={r.work.id}
               participantId={detailOf}
+              onSaved={reload}
               onClose={() => {
                 setDetailOf(null);
                 reload();
@@ -597,6 +598,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
             <ReviewDialog
               workId={r.work.id}
               title={r.work.title}
+              onSaved={reload}
               onClose={() => {
                 setReviewing(false);
                 reload();

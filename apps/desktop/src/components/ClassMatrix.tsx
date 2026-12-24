@@ -46,11 +46,9 @@ export function ClassMatrix({
 
   useEffect(() => setData(null), [classId]);
 
-  // Пока открыта работа ученика, учитель мог изменить балл: после закрытия матрица перечитывается.
-  const reading = detail !== null;
+  // Перечитывается, когда в открытой работе ученика изменили балл, и после её закрытия: ответы могли прийти сами.
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (reading) return;
     let alive = true;
     historyClass(classId)
       .then((d) => {
@@ -63,7 +61,7 @@ export function ClassMatrix({
     return () => {
       alive = false;
     };
-  }, [classId, reading, attempt]);
+  }, [classId, attempt]);
 
   const selectedSubject = data?.columns.some((c) => subjectKey(c.subject) === subject) ? subject : "";
   const { columns, groups } = useMemo(() => {
@@ -220,8 +218,10 @@ export function ClassMatrix({
           <AttemptDetail
             workId={detail.workId}
             participantId={detail.participantId}
+            onSaved={() => setAttempt((n) => n + 1)}
             onClose={() => {
               setDetail(null);
+              setAttempt((n) => n + 1);
             }}
           />
         )}

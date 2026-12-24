@@ -2,6 +2,8 @@ import { ActivityFeed } from "./ActivityIndicator";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { formatScore, reviewLines, verdict, VERDICT_SIGN, VERDICT_TEXT, type AttemptReport, type QuestionReport } from "@testor/shared";
+import { parseReviewScore, scoreText } from "../reviewScore";
+import { useDialog } from "./Dialog";
 import { attemptDetail, lateAnswerDecide, reviewAnswer } from "../api";
 import { useAssetUrl } from "../serverUrl";
 import { count, POINTS } from "../text";
@@ -19,12 +21,15 @@ export function AttemptDetail({
   workId,
   participantId,
   offline,
-  onClose,
+  onSaved,
+  onClose: closePanel,
 }: {
   workId: string;
   participantId: string;
   /** Телефон не на связи — по пульту. */
   offline?: boolean;
+  /** Балл изменился: экран под панелью перечитывает своё. */
+  onSaved?: () => void;
   onClose: () => void;
 }) {
   const [report, setReport] = useState<AttemptReport | null>(null);
@@ -74,6 +79,25 @@ export function AttemptDetail({
     if (panel.current && panel.current.scrollTop > 0 && now !== null && height.current !== null) panel.current.scrollTop += now - height.current;
     height.current = now;
   }, [report]);
+
+  // Введённый, но не сохранённый балл или комментарий при закрытии не пропадает молча.
+  const unsaved = useRef(new Set<string>());
+  const [dialog, ask] = useDialog();
+  const onClose = async () => {
+    if (dialog) return;
+    if (unsaved.current.size) {
+      const choice = await ask({
+        title: "Закрыть работу ученика?",
+        text: "Балл или комментарий введён, но не сохранён.",
+        buttons: [
+          { id: "discard", label: "Не сохранять", kind: "danger" },
+          { id: "back", label: "Вернуться", kind: "primary" },
+        ],
+      });
+      if (choice !== "discard") return;
+    }
+    closePanel();
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -151,9 +175,11 @@ export function AttemptDetail({
                     max={q.points}
                     score={q.review?.score ?? null}
                     comment={q.review?.comment ?? ""}
+                    onDirty={(dirty) => (dirty ? unsaved.current.add(q.id) : unsaved.current.delete(q.id))}
                     onSave={async (score, comment) => {
                       try {
                         await reviewAnswer(workId, participantId, q.id, score, comment || null);
+                        onSaved?.();
                         await load();
                       } catch (e) {
                         setError(String(e));
@@ -167,6 +193,7 @@ export function AttemptDetail({
           </>
         )}
       </aside>
+      {dialog}
     </>
   );
 }
@@ -304,17 +331,23 @@ function EssayMark({
   max,
   score,
   comment,
+  onDirty,
   onSave,
 }: {
   max: number;
   score: number | null;
   comment: string;
+  onDirty: (dirty: boolean) => void;
   onSave: (score: number | null, comment: string) => void;
 }) {
-  const [value, setValue] = useState(score === null ? "" : String(score).replace(".", ","));
+  const [value, setValue] = useState(scoreText(score));
   const [text, setText] = useState(comment);
-  const n = value.trim() === "" ? null : Number(value.replace(",", "."));
-  const ok = n !== null && Number.isFinite(n) && n >= 0 && n <= max && (n === max || Math.abs(n * 2 - Math.round(n * 2)) < 1e-9);
+  const n = parseReviewScore(value, max);
+  const dirty = value.trim() !== scoreText(score) || text.trim() !== comment;
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty]);
   return (
     <div className="essay-mark">
       <label className="meta-field">
@@ -322,7 +355,7 @@ function EssayMark({
         <input className="input short num" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} />
       </label>
       <input className="input" placeholder="Комментарий" value={text} onChange={(e) => setText(e.target.value)} />
-      <button className="btn btn-secondary" disabled={!ok} onClick={() => onSave(n, text.trim())}>
+      <button className="btn btn-secondary" disabled={n === null} onClick={() => onSave(n, text.trim())}>
         Сохранить
       </button>
       {score !== null && (
