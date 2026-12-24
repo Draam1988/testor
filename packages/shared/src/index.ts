@@ -205,6 +205,8 @@ export interface QuestionHistory {
   works: number;
   answered: number;
   correct: number;
+  /** Развёрнутый ответ: средняя доля баллов, 0…1. */
+  avgShare: number | null;
   lastAt: number;
   lastClass: string | null;
   changed: boolean;
@@ -750,6 +752,8 @@ export interface QuestionStat {
   /** Развёрнутый ответ: сколько ответов оценено и средний балл. */
   reviewed: number;
   avgScore: number | null;
+  /** Сдано, но не оценено; кто ещё пишет — не в счёт. */
+  waiting: number;
   /** Частые неверные текстовые ответы. */
   wrongAnswers: { text: string; count: number }[];
 }

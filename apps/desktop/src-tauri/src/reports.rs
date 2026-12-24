@@ -250,6 +250,7 @@ fn question_report(
 pub fn late_reports(journal: &Journal, work: &Work, attempt: &Attempt) -> AppResult<Vec<LateReport>> {
     let doc = journal.work_doc(&work.id)?;
     let scores = journal.attempt_scores(&doc, &attempt.id)?;
+    let reviews = journal.reviews(&attempt.id)?;
     let mut list: Vec<LateReport> = journal
         .late_answers(&attempt.id)?
         .into_iter()
@@ -259,8 +260,12 @@ pub fn late_reports(journal: &Journal, work: &Work, attempt: &Attempt) -> AppRes
             // Засчитанный уже в балле — показываем записанное.
             let checked = scores.checked.get(&q.id).filter(|_| late.accepted == Some(true)).cloned();
             let checked = checked.unwrap_or_else(|| check(q, &late.answer));
+            // Засчитанный развёрнутый ответ уже мог получить балл; отклонённый проверки не ждёт.
+            let review = reviews.get(&q.id).filter(|_| late.accepted == Some(true)).cloned();
+            let mut question = question_report(q, number, attempt, Some(late.answer), checked, review, true);
+            question.pending &= late.accepted != Some(false);
             Some(LateReport {
-                question: question_report(q, number, attempt, Some(late.answer), checked, None, true),
+                question,
                 received_at: late.received_at,
                 after_report: late.after_report,
                 after_class_report: late.after_class_report,
@@ -381,6 +386,8 @@ pub struct QuestionStat {
     /// Развёрнутый ответ: сколько ответов оценено учителем и средний балл.
     pub reviewed: u32,
     pub avg_score: Option<f64>,
+    /// Сдано, но ещё не оценено. Ответы тех, кто пишет, сюда не входят.
+    pub waiting: u32,
 }
 
 /// Сводка по вопросам: сколько ответили верно, какие варианты выбирали.
@@ -432,6 +439,12 @@ pub fn question_stats(journal: &Journal, work: &Work) -> AppResult<Vec<QuestionS
                     given.iter().filter(|(_, c)| c.earned > 0.0).count() as u32
                 },
                 reviewed: scores.len() as u32,
+                waiting: if essay {
+                    let done = attempts.iter().zip(all_answers.iter().zip(&all_reviews)).filter(|(a, _)| a.status != AttemptStatus::InProgress);
+                    done.filter(|(_, (given, reviews))| given.contains_key(&q.id) && !reviews.contains_key(&q.id)).count() as u32
+                } else {
+                    0
+                },
                 avg_score: (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64),
                 options: q
                     .options

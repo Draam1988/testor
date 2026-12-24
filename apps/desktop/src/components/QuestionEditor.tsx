@@ -186,7 +186,7 @@ export function QuestionEditor({ question: q, index, total, assets, onChange, ad
           {historyHint(hint)}
           {hint.changed && " · вопрос изменён после последней работы"}
           {hint.answered >= 5 && historyPercent(hint) !== null && historyPercent(hint)! < 30 && (
-            <span className="warn-text"> · Мало кто решает: проверьте правильный ответ</span>
+            <span className="warn-text"> · {hint.avgShare != null ? "Мало баллов: возможно, задание непонятно" : "Мало кто решает: проверьте правильный ответ"}</span>
           )}
         </div>
       )}

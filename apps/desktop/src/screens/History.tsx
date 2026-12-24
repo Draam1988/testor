@@ -398,7 +398,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
     }
   };
 
-  // Работы с непроверенными ответами в итог не входят: их балл ещё вырастет.
+  // Работы с непроверенными ответами в итог не входят: их балл ещё может измениться.
   const graded = r?.rows.filter((x) => x.grade !== null && !x.pendingReview) ?? [];
   const unreviewed = r?.rows.filter((x) => x.pendingReview).length ?? 0;
   const avg = graded.length ? graded.reduce((s, x) => s + (x.percent ?? 0), 0) / graded.length : null;
@@ -500,7 +500,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                   </span>
                   <span className="num">{row.score === null ? "—" : `${formatScore(row.score)} / ${formatScore(row.variant ? row.perQuestionMax.reduce((a, b) => a + b, 0) : r.work.maxScore)}`}</span>
                   <span className="num">{row.percent === null ? "—" : Math.round(row.percent)}</span>
-                  <span>{row.grade !== null && <span className={`grade g${row.grade}${row.pendingReview ? " provisional" : ""}`} title={row.pendingReview ? "Предварительно: есть непроверенные ответы" : undefined}>{row.grade}</span>}</span>
+                  <span>{row.grade !== null && <span className={`grade g${row.grade}${row.pendingReview || row.lateAnswers > 0 ? " provisional" : ""}`} title={row.pendingReview ? "Предварительно: есть непроверенные ответы" : row.lateAnswers > 0 ? "Предварительно: есть ответы после конца работы" : undefined}>{row.grade}</span>}</span>
                   <span className="res-qs marks">
                     {row.status !== "in_progress" &&
                       row.perQuestion.map((v, q) =>
@@ -522,6 +522,11 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                 </button>
               ))}
               {r.rows.length === 0 && <p className="empty-note">Никто не открывал эту работу.</p>}
+              {r.rows.some((x) => x.status !== "in_progress" && x.perQuestion.some((v, q) => x.perQuestionPending[q] || (v > 0 && v < x.perQuestionMax[q]))) && (
+                <p className="small muted">
+                  {VERDICT_SIGN.partial} — {VERDICT_TEXT.partial}, {VERDICT_SIGN.pending} — {VERDICT_TEXT.pending}
+                </p>
+              )}
               {r.absent.length > 0 && (
                 <div className="italic small muted" style={{ paddingTop: 12 }}>
                   Не писали ({r.absent.length}): {r.absent.join(", ")}
@@ -533,7 +538,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                 <div className="section-head" style={{ fontSize: 24 }}>
                   По вопросам
                 </div>
-                <QuestionStats workId={r.work.id} version={r.rows.map((x) => `${x.score}${x.pendingReview}`).join()} stacked />
+                <QuestionStats workId={r.work.id} version={JSON.stringify(r.rows.map((x) => [x.perQuestion, x.perQuestionPending, x.status]))} stacked />
               </div>
             )}
           </div>

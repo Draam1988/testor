@@ -24,7 +24,6 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
         const pct = essay
           ? q.avgScore !== null && q.points > 0 ? Math.round((100 * q.avgScore) / q.points) : null
           : q.answered ? Math.round((100 * q.correct) / q.answered) : null;
-        const waiting = essay ? q.answered - q.reviewed : 0;
         const tone = pct === null ? "" : pct >= 70 ? "good" : pct >= 40 ? "mid" : "bad";
         const bar = (
           <span className={`bar ${tone}`}>
@@ -37,7 +36,7 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
               <span className="qstat-num">{q.number}</span>
               <span className="qstat-text">{q.text ? <MathText text={q.text} /> : "Вопрос с картинкой"}</span>
               {!stacked && bar}
-              <span className="qstat-val num">{q.answered === 0 ? "нет ответов" : !essay ? `${q.correct} из ${q.answered}` : q.avgScore === null ? "ждёт проверки" : `в среднем ${formatScore(q.avgScore)} из ${formatScore(q.points)}`}</span>
+              <span className="qstat-val num">{q.answered === 0 ? "нет ответов" : !essay ? `${q.correct} из ${q.answered}` : q.avgScore === null ? (q.waiting ? "ждёт проверки" : "ещё пишут") : `ср. балл ${formatScore(q.avgScore)} из ${formatScore(q.points)}`}</span>
             </button>
             {stacked && bar}
             {open === q.id && (
@@ -57,20 +56,20 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
                     <span className="num">{w.count}</span>
                   </div>
                 ))}
-                {essay && q.answered > 0 && (
+                {essay && q.reviewed + q.waiting > 0 && (
                   <>
                     <div>
                       <span>проверено</span>
-                      <span className="num">{q.reviewed} из {q.answered}</span>
+                      <span className="num">{q.reviewed} из {q.reviewed + q.waiting}</span>
                     </div>
                     <div>
                       <span>полный балл</span>
                       <span className="num">{q.correct}</span>
                     </div>
-                    {waiting > 0 && (
+                    {q.waiting > 0 && (
                       <div className="warn-text">
                         <span>ждут проверки</span>
-                        <span className="num">{waiting}</span>
+                        <span className="num">{q.waiting}</span>
                       </div>
                     )}
                   </>

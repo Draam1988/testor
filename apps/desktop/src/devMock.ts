@@ -224,6 +224,7 @@ const handlers: Record<string, (args: any) => unknown> = {
       wrongAnswers: q.type === "short" ? [{ text: "0,25", count: 2 }] : [],
       reviewed: q.type === "essay" ? 1 : 0,
       avgScore: q.type === "essay" ? q.points / 2 : null,
+      waiting: q.type === "essay" ? 1 : 0,
     })),
   late_answer_decide: ({ decision: { questionId, senderId, accept } }) => {
     lateDecisions[questionId + senderId] = accept;

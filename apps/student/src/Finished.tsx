@@ -34,7 +34,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
   );
 
   useEffect(() => {
-    if (!work.resultsAvailable) { setReport(null); return; }
+    if (!work.resultsAvailable || work.pendingReview) { setReport(null); return; }
     // Сначала уходят задержавшиеся ответы: после открытого разбора учитель не сможет им верить.
     if (unsent) return;
     let alive = true;

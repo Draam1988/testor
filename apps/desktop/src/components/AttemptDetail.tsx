@@ -106,12 +106,12 @@ export function AttemptDetail({
             </div>
             <div className="panel-score">
               {report.status !== "in_progress" && (
-                <span className={`grade xl g${report.grade}${report.pendingReview ? " provisional" : ""}`}>{report.grade}</span>
+                <span className={`grade xl g${report.grade}${report.pendingReview || undecided(report) ? " provisional" : ""}`}>{report.grade}</span>
               )}
               <span className="num">
                 {formatScore(report.score)} / {count(report.maxScore, POINTS)} · {Math.round(report.percent)}%
               </span>
-              {report.pendingReview && report.status !== "in_progress" && <span className="small warn-text">предварительно: есть непроверенные ответы</span>}
+              {report.pendingReview && report.status !== "in_progress" && <span className="panel-note small warn-text">предварительно: есть непроверенные ответы</span>}
             </div>
             <div ref={activity} className="panel-activity">
               <ActivityFeed watch={report.watch} offline={offline && report.status === "in_progress"} />
@@ -134,7 +134,7 @@ export function AttemptDetail({
             {report.questions.map((q) => (
               <div key={q.id} className="panel-q">
                 <div className="panel-q-head">
-                  <VerdictMark q={q} />
+                  {!(q.pending && report.status === "in_progress") && <VerdictMark q={q} />}
                   <span className="kicker" style={{ color: "var(--n700)" }}>
                     Вопрос {q.number}
                   </span>
@@ -170,6 +170,9 @@ export function AttemptDetail({
     </>
   );
 }
+
+/** Пришли ответы после конца работы, и учитель ещё не решил, засчитать ли. */
+const undecided = (r: AttemptReport) => r.late.some((l) => l.accepted === null);
 
 /** Отметка вопроса: непроверенный развёрнутый ответ и часть баллов — не ошибка. */
 function VerdictMark({ q }: { q: QuestionReport }) {
@@ -311,11 +314,11 @@ function EssayMark({
   const [value, setValue] = useState(score === null ? "" : String(score).replace(".", ","));
   const [text, setText] = useState(comment);
   const n = value.trim() === "" ? null : Number(value.replace(",", "."));
-  const ok = n !== null && Number.isFinite(n) && n >= 0 && n <= max && Math.abs(n * 2 - Math.round(n * 2)) < 1e-9;
+  const ok = n !== null && Number.isFinite(n) && n >= 0 && n <= max && (n === max || Math.abs(n * 2 - Math.round(n * 2)) < 1e-9);
   return (
     <div className="essay-mark">
       <label className="meta-field">
-        <span className="label">Балл из {formatScore(max)}</span>
+        <span className="label">Балл из {String(max).replace(".", ",")}</span>
         <input className="input short num" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} />
       </label>
       <input className="input" placeholder="Комментарий" value={text} onChange={(e) => setText(e.target.value)} />

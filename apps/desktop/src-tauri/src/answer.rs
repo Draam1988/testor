@@ -19,7 +19,14 @@ pub enum Answer {
 
 /// Ни одного видимого знака.
 fn blank(s: &str) -> bool {
-    crate::answer_check::visible_text(s).trim().is_empty()
+    // Знаки, которые сами по себе ничего не показывают: пустой Брайль, заглушка вложения, служебные, одиночные ударения.
+    let nothing = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\u{0300}'..='\u{036F}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{2065}' | '\u{206A}'..='\u{206F}'
+                | '\u{2800}' | '\u{FFF0}'..='\u{FFFC}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+    };
+    crate::answer_check::visible_text(s).chars().all(nothing)
 }
 
 impl Answer {

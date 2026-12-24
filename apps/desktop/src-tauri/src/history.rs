@@ -432,6 +432,8 @@ pub struct QuestionHistory {
     /// Сколько учеников ответили и сколько — верно (по всем работам).
     pub answered: u32,
     pub correct: u32,
+    /// Развёрнутый ответ: средняя доля набранных баллов, 0…1. Верного ответа у него нет.
+    pub avg_share: Option<f64>,
     pub last_at: u64,
     pub last_class: Option<String>,
     /// Вопрос в файле отличается от того, что был в последней работе.
@@ -460,8 +462,16 @@ pub fn question_history(journal: &Journal, path: &str, current: &TestDoc) -> App
             if answered == 0 {
                 continue;
             }
+            let share = stat.avg_score.filter(|_| stat.points > 0.0).map(|s| s / stat.points);
             match list.iter_mut().find(|h| h.question_id == stat.id) {
                 Some(h) => {
+                    h.avg_share = match (h.avg_share, share) {
+                        (Some(a), Some(b)) => {
+                            let (n, m) = (f64::from(h.answered), f64::from(answered));
+                            Some((a * n + b * m) / (n + m))
+                        }
+                        _ => None,
+                    };
                     h.works += 1;
                     h.answered += answered;
                     h.correct += stat.correct;
@@ -471,6 +481,7 @@ pub fn question_history(journal: &Journal, path: &str, current: &TestDoc) -> App
                     works: 1,
                     answered,
                     correct: stat.correct,
+                    avg_share: share,
                     last_at: last.started_at,
                     last_class: last_class.clone(),
                     changed: false,
@@ -653,7 +664,11 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
             "{started} · {class}{subject} · вопросов: {}, баллов: {}{}",
             r.work.question_count,
             num(r.work.max_score),
-            if r.rows.iter().any(|x| x.pending_review) { " · ? — ждёт проверки, итог курсивом предварительный" } else { "" }
+            match () {
+                _ if r.rows.iter().any(|x| x.pending_review) => " · ? — ждёт проверки, итог курсивом предварительный",
+                _ if r.rows.iter().any(|x| x.late_answers > 0) => " · итог курсивом предварительный: есть ответы после конца работы",
+                _ => "",
+            }
         ),
         &sub,
     )?;
@@ -733,9 +748,9 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     // ── По вопросам ──
     let ws = wb.add_worksheet().set_name("По вопросам")?;
     ws.write_string_with_format(0, 0, &r.work.title, &title)?;
-    ws.write_string_with_format(1, 0, "Сколько учеников ответили на вопрос верно", &sub)?;
-    // У развёрнутых «верно» — полный балл, а процент — от проверенных.
     let essays = stats.iter().any(|q| q.kind == "essay");
+    let note = if essays { ". У развёрнутых «верно» — полный балл, процент — от проверенных" } else { "" };
+    ws.write_string_with_format(1, 0, format!("Сколько учеников ответили на вопрос верно{note}"), &sub)?;
     let mut heads = vec!["№", "Вопрос", "Баллы", "Ответили", "Верно", "% верно"];
     if essays {
         heads.extend(["Проверено", "Средний балл"]);
@@ -891,6 +906,14 @@ mod tests {
         assert_eq!([correct(0), correct(1), correct(2)], [(true, 4.0, false), (false, 1.5, false), (false, 0.0, true)]);
         let s = crate::reports::question_stats(&j, &w).unwrap().remove(1);
         assert_eq!((s.answered, s.reviewed, s.correct, s.avg_score), (3, 2, 1, Some(2.75)));
+
+        // Ученик ещё пишет: проверять нечего, хотя ответ уже есть.
+        let req = JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Яшин Лев".into()), code: Some(l.join_code.clone()) };
+        let p = j.join_lesson(&req, 30).unwrap().participant;
+        let a = j.open_attempt(&w, &p.id, 31).unwrap();
+        j.save_answer(&w, &a, "q2", &Answer::Text("Пишу".into()), 32).unwrap();
+        assert_eq!(crate::reports::question_stats(&j, &w).unwrap()[1].waiting, 1);
+        assert_eq!(overview(&j).unwrap()[0].works[0].pending, 1);
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Работа.xlsx");

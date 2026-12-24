@@ -1417,7 +1417,8 @@ impl Journal {
             p.max_score = attempt_max(&doc, variant.as_deref());
             p.grade = p.score.map(|s| work.settings.grade_scale.grade(percent(s, p.max_score)));
             p.variant = variant.as_ref().and_then(|id| doc.variants.iter().find(|v| &v.id == id)).map(|v| v.name.clone());
-            if !essays.is_empty() {
+            // Пока ученик пишет, проверять ещё нечего.
+            if !essays.is_empty() && p.status != AttemptStatus::InProgress {
                 p.pending_review = self.has_pending(attempt_id, &essays)?;
             }
         }
@@ -1524,7 +1525,7 @@ impl Journal {
             }
             if let Some(s) = score {
                 let halves = s * 2.0;
-                if !s.is_finite() || s < 0.0 || s > q.points || (halves - halves.round()).abs() > 1e-9 {
+                if !s.is_finite() || s < 0.0 || s > q.points || (s != q.points && (halves - halves.round()).abs() > 1e-9) {
                     return Err(AppError::new(format!("Балл — от 0 до {} с шагом 0,5", crate::history::num(q.points))));
                 }
             }

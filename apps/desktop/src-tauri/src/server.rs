@@ -491,6 +491,10 @@ async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
         };
         return Err(ApiError(StatusCode::FORBIDDEN, msg.into()));
     }
+    // Оценка до проверки предварительная: телефон её не получает, и разбор открытым не считается.
+    if ctx.journal.pending_review(&work, &attempt.id)? {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Развёрнутые ответы проверяет учитель".into()));
+    }
     let mut report = crate::reports::attempt_report(
         &ctx.journal,
         &work,
@@ -1144,6 +1148,36 @@ mod tests {
         let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
         let report: serde_json::Value = res.json().await.unwrap();
         assert_eq!(report["score"], 3.0);
+    }
+
+    #[tokio::test]
+    async fn preliminary_grade_does_not_leave_the_computer() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        let mut doc = crate::works::tests::sample_doc();
+        let e = &mut doc.questions[1];
+        (e.kind, e.options) = ("essay".into(), Vec::new());
+        let settings = crate::works::WorkSettings { show_correct: true, ..Default::default() };
+        let w = s.journal.start_work(&lesson.id, &doc, None, &settings, None, now_ms()).unwrap();
+        s.post("/api/work/open", &token, serde_json::json!({})).await;
+        let id = doc.questions[1].id.clone();
+        let (code, _) = s.post("/api/work/answer", &token, serde_json::json!({ "questionId": id, "answer": "Потому что" })).await;
+        assert_eq!(code, 200);
+        s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        let result = || async {
+            let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
+            (res.status().as_u16(), res.json::<serde_json::Value>().await.unwrap())
+        };
+        let (code, body) = result().await;
+        assert_eq!(code, 403);
+        assert_eq!(body.as_object().unwrap().keys().collect::<Vec<_>>(), ["error"]);
+        let pid = body_participant(&s, &token);
+        let attempt = s.journal.attempt(&w.id, &pid).unwrap().unwrap();
+        s.journal.review_answer(&w, &attempt, &id, Some(0.5), None, now_ms()).unwrap();
+        let (code, body) = result().await;
+        assert_eq!((code, body["score"].as_f64()), (200, Some(0.5)));
     }
 
     #[tokio::test]

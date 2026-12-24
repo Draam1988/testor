@@ -101,6 +101,8 @@ export function ClassMatrix({
     return percents.length ? Math.round(percents.reduce((a, b) => a + b, 0) / percents.length) : null;
   };
 
+  const waitingOf = (workId: string) => (data?.cells ?? []).filter((c) => c.workId === workId && c.pendingReview).length;
+
   if (error) return <div className="alert">{error}</div>;
   if (!data) return <p className="empty-note">Загружаю…</p>;
   if (data.columns.length === 0)
@@ -198,13 +200,14 @@ export function ClassMatrix({
                 return (
                   <td key={c.workId} className="jm-cell num">
                     {avg === null ? <span className="muted">—</span> : `${avg}%`}
+                    {waitingOf(c.workId) > 0 && <div className="jm-wait warn-text">ждут: {waitingOf(c.workId)}</div>}
                   </td>
                 );
               })}
             </tr>
           </tbody>
         </table>
-        <p className="muted small jmatrix-hint">Клик по оценке — разбор попытки ученика, клик по колонке — результаты работы.</p>
+        <p className="muted small jmatrix-hint">Клик по оценке — разбор попытки ученика, клик по колонке — результаты работы. Оценка курсивом с точкой — предварительная: есть непроверенные ответы или ответы после конца работы. «Ждут» — работы, которые не вошли в средний результат.</p>
         {detail && (
           <AttemptDetail
             workId={detail.workId}

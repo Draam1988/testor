@@ -402,7 +402,7 @@ textarea.input { resize: none; }
 .qstat-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qstat .bar { width: 90px; }
 .qstats.stacked .bar { width: auto; }
-.qstat-val { font-size: 12px; color: var(--n700); width: 76px; text-align: right; flex: none; }
+.qstat-val { font-size: 12px; color: var(--n700); width: 116px; text-align: right; flex: none; }
 .qstat-options { display: flex; flex-direction: column; gap: 4px; padding-left: 28px; font-size: 13px; }
 .qstat-options > div { display: flex; justify-content: space-between; gap: 12px; }
 
@@ -410,7 +410,8 @@ textarea.input { resize: none; }
 .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .panel-head .title-block { display: flex; flex-direction: column; gap: 4px; }
 .panel-title { font-size: 32px; }
-.panel-score { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--text); border-bottom: 1px solid var(--divider); font-family: var(--font-heading); font-size: 24px; font-weight: 600; }
+.panel-note { flex: 0 0 100%; font-family: var(--font-body, inherit); font-weight: 400; }
+.panel-score { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 12px 0; border-top: 1px solid var(--text); border-bottom: 1px solid var(--divider); font-family: var(--font-heading); font-size: 24px; font-weight: 600; }
 .panel-q { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 12px; border-bottom: 1px solid var(--divider); }
 .panel-q-head { display: flex; align-items: center; gap: 8px; }
 .panel-q-head .kicker { letter-spacing: 0.12em; }
@@ -764,6 +765,8 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .jm-grade.g4 { background: rgba(63, 122, 77, 0.08); color: var(--ok); border-color: transparent; }
 .jm-grade.g3 { background: rgba(182, 130, 53, 0.12); color: var(--accent-700); border-color: transparent; }
 .jm-grade.g2 { background: rgba(158, 58, 44, 0.12); color: var(--bad); border-color: transparent; }
+.jm-grade.pending { font-style: italic; }
+.jm-wait { font-size: 11px; font-weight: 400; }
 .jm-grade.pending::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 .jm-grade:hover { border-color: var(--accent); }
 .jm-avg td { font-weight: 600; font-size: 13px; color: var(--n700); background: var(--surface); }
