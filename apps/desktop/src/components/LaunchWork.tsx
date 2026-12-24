@@ -144,7 +144,9 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   const launch = async () => {
     if (!doc || dialog) return;
     if (lesson && newLessonNeeded && running.length) {
-      const writing = lesson.entries.filter((e) => e.progress?.status === "in_progress" && running.some((w) => w.id === e.workId)).length;
+      // Пока окно было открыто, ученики могли начать писать.
+      const now = await lessonView().catch(() => null);
+      const writing = (now ?? lesson).entries.filter((e) => e.progress?.status === "in_progress" && running.some((w) => w.id === e.workId)).length;
       const ok = await ask({
         title: "Завершить урок и начать новый?",
         text:

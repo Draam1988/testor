@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { formatScore, reviewLines, verdict, VERDICT_SIGN, VERDICT_TEXT, type AttemptReport, type QuestionReport } from "@testor/shared";
 import { parseReviewScore, scoreText } from "../reviewScore";
+import { useUnsaved } from "../unsaved";
 import { useDialog } from "./Dialog";
 import { attemptDetail, lateAnswerDecide, reviewAnswer } from "../api";
 import { useAssetUrl } from "../serverUrl";
@@ -343,7 +344,9 @@ function EssayMark({
   const [value, setValue] = useState(scoreText(score));
   const [text, setText] = useState(comment);
   const n = parseReviewScore(value, max);
-  const dirty = value.trim() !== scoreText(score) || text.trim() !== comment;
+  // «1.5» и «1,50» — тот же балл.
+  const dirty = (n === null ? value.trim() !== scoreText(score) : n !== score) || text.trim() !== comment;
+  useUnsaved(dirty);
   useEffect(() => {
     onDirty(dirty);
     return () => onDirty(false);
@@ -354,7 +357,7 @@ function EssayMark({
         <span className="label">Балл из {String(max).replace(".", ",")}</span>
         <input className="input short num" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} />
       </label>
-      <input className="input" placeholder="Комментарий" value={text} onChange={(e) => setText(e.target.value)} />
+      <input className="input" placeholder="Комментарий" maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} />
       <button className="btn btn-secondary" disabled={n === null} onClick={() => onSave(n, text.trim())}>
         Сохранить
       </button>

@@ -4,7 +4,9 @@ import { TopNav, type LiveLesson, type Section } from "./components/TopNav";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { lessonView, takeOpenedFiles, testOpen } from "./api";
+import { useDialog } from "./components/Dialog";
 import { newTest } from "./model";
+import { hasUnsaved, useHasUnsaved } from "./unsaved";
 import { Classes } from "./screens/Classes";
 import { Connect } from "./screens/Connect";
 import { Editor } from "./screens/Editor";
@@ -61,12 +63,35 @@ export function App() {
   const editorOpen = useRef(false);
   editorOpen.current = editor !== null;
 
+  // Закрытие программы с введённым, но не сохранённым баллом. В редакторе — свой вопрос.
+  const unsaved = useHasUnsaved();
+  const [dialog, ask] = useDialog();
+  useEffect(() => {
+    if (!unsaved) return;
+    const win = getCurrentWindow();
+    const unlisten = win.onCloseRequested(async (e) => {
+      e.preventDefault();
+      const choice = await ask({
+        title: "Закрыть программу?",
+        text: "Балл или комментарий введён, но не сохранён.",
+        buttons: [
+          { id: "discard", label: "Закрыть без сохранения", kind: "danger" },
+          { id: "back", label: "Вернуться", kind: "primary" },
+        ],
+      });
+      if (choice === "discard") await win.destroy();
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [unsaved, ask]);
+
   const openFile = async (path: string) => {
     setWaiting(null);
     try {
       const doc = await testOpen(path);
       // Пока файл читался, могли открыть другой тест — его не закрываем.
-      if (editorOpen.current) return setWaiting(path);
+      if (editorOpen.current || hasUnsaved()) return setWaiting(path);
       setEditor({ doc, path, key: Date.now() });
     } catch (e) {
       setOpenError(`Не удалось открыть файл: ${e}`);
@@ -79,7 +104,7 @@ export function App() {
       const files = await takeOpenedFiles().catch(() => [] as string[]);
       const path = files[files.length - 1];
       if (!path) return;
-      if (editorOpen.current) {
+      if (editorOpen.current || hasUnsaved()) {
         setWaiting(path);
         return;
       }
@@ -150,6 +175,7 @@ export function App() {
         {section === "history" && <History />}
         {section === "connect" && <Connect />}
       </div>
+      {dialog}
     </div>
   );
 }

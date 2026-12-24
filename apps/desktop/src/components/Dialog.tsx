@@ -38,10 +38,12 @@ export function useDialog() {
 }
 
 function Dialog({ req, onClose }: { req: DialogRequest<string>; onClose: (id: string | null) => void }) {
-  const primaryRef = useRef<HTMLButtonElement>(null);
+  // Фокус всегда в окне, иначе Enter достанется полю под ним. Нет главной кнопки — на первой безопасной.
+  const focusRef = useRef<HTMLButtonElement>(null);
+  const focused = req.buttons.find((b) => b.kind === "primary") ?? req.buttons.find((b) => b.kind !== "danger");
 
   useEffect(() => {
-    primaryRef.current?.focus();
+    focusRef.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose(null);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -56,7 +58,7 @@ function Dialog({ req, onClose }: { req: DialogRequest<string>; onClose: (id: st
           {req.buttons.map((b) => (
             <button
               key={b.id}
-              ref={b.kind === "primary" ? primaryRef : undefined}
+              ref={b === focused ? focusRef : undefined}
               className={b.kind === "primary" ? "btn btn-primary" : b.kind === "danger" ? "btn btn-secondary danger" : "btn btn-secondary"}
               onClick={() => onClose(b.id)}
             >

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { formatScore, type ReviewItem } from "@testor/shared";
 import { reviewAnswer, reviewQueue } from "../api";
 import { editMark, parseReviewScore, scoreText, type Mark, type Marks } from "../reviewScore";
+import { useUnsaved } from "../unsaved";
 import { useDialog } from "./Dialog";
 import { Icon } from "./Icon";
 import { LoadError } from "./LoadError";
@@ -59,6 +60,8 @@ export function ReviewDialog({ workId, title, onSaved, onClose }: Props) {
     };
   }, [load]);
 
+  useUnsaved(Object.keys(marks).length > 0);
+
   const index = Math.max(0, items?.findIndex((i) => keyOf(i) === current) ?? 0);
   const item = items?.[index];
   const mark = item ? (marks[keyOf(item)] ?? savedMark(item)) : { score: "", comment: "" };
@@ -92,13 +95,14 @@ export function ReviewDialog({ workId, title, onSaved, onClose }: Props) {
   };
 
   const save = async () => {
-    if (!item || !items || busy) return;
+    if (!item || !items || busy || dialog) return;
     setBusy(true);
     setError(null);
     if (await store(item, mark)) {
       const open = (i: ReviewItem) => !i.review && keyOf(i) !== keyOf(item);
       const next = items.slice(index + 1).find(open) ?? items.find(open);
-      if (next) setCurrent(keyOf(next));
+      // Пока сохранялось, учитель мог сам перейти к другому ответу.
+      if (next) setCurrent((cur) => (cur === keyOf(item) ? keyOf(next) : cur));
       load();
     }
     setBusy(false);
@@ -208,7 +212,7 @@ export function ReviewDialog({ workId, title, onSaved, onClose }: Props) {
                 </div>
                 <label className="meta-field">
                   <span className="label">Комментарий (увидит ученик)</span>
-                  <textarea className="input" rows={2} value={mark.comment} onChange={(e) => edit({ comment: e.target.value })} />
+                  <textarea className="input" rows={2} maxLength={1000} value={mark.comment} onChange={(e) => edit({ comment: e.target.value })} />
                 </label>
                 {error && <p className="error-text">{error}</p>}
                 <div className="review-actions">
