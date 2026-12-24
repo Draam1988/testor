@@ -7,6 +7,7 @@ use crate::error::{AppError, AppResult, ErrorKind};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
 use std::sync::Mutex;
 
 /// Миграции схемы по порядку. Индекс + 1 = версия (PRAGMA user_version).
@@ -124,7 +125,8 @@ ALTER TABLE participants ADD COLUMN warnings INTEGER NOT NULL DEFAULT 0;
 "];
 
 pub struct Journal {
-    conn: Mutex<Connection>,
+    /// Повторно входимая блокировка: метод журнала может вызывать другие, уже держа соединение.
+    conn: ReentrantMutex<Connection>,
     /// Разобранные копии тестов недавних работ: их читают на каждый ответ.
     pub(crate) work_doc_cache: Mutex<std::collections::HashMap<String, std::sync::Arc<crate::test_file::TestDoc>>>,
 }
@@ -191,12 +193,27 @@ impl Journal {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migrate(&conn)?;
-        Ok(Self { conn: Mutex::new(conn), work_doc_cache: Mutex::default() })
+        Ok(Self { conn: ReentrantMutex::new(conn), work_doc_cache: Mutex::default() })
     }
 
-    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        // Если поток упал с захваченной блокировкой, соединение всё равно пригодно.
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    pub(crate) fn conn(&self) -> ReentrantMutexGuard<'_, Connection> {
+        self.conn.lock()
+    }
+
+    /// Составная операция целиком: проверка и запись в одной транзакции, другие потоки ждут.
+    /// Всё, что зависит от состояния («имя свободно», «работа идёт»), читать заново внутри:
+    /// переданные снаружи копии к этому моменту могли устареть. Вложенный вызов входит в ту же
+    /// транзакцию, ошибка отменяет её целиком.
+    pub(crate) fn atomic<T>(&self, f: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+        let conn = self.conn();
+        if !conn.is_autocommit() {
+            return f();
+        }
+        // При ошибке и при панике транзакция откатывается сама, когда `tx` уничтожается.
+        let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+        let result = f()?;
+        tx.commit()?;
+        Ok(result)
     }
 
     // ── Классы ──────────────────────────────────────────────────────────
@@ -281,7 +298,7 @@ impl Journal {
 
     /// Добавляет учеников списком. Пустые строки и уже существующие имена пропускаются.
     pub fn add_students(&self, class_id: &str, names: &[String], now: u64) -> AppResult<AddStudentsResult> {
-        let mut conn = self.conn();
+        let conn = self.conn();
         let class_exists = conn
             .query_row(
                 "SELECT 1 FROM classes WHERE id = ?1 AND archived = 0",
@@ -302,7 +319,7 @@ impl Journal {
             .map(|n| sort_key(n))
             .collect();
 
-        let tx = conn.transaction()?;
+        let tx = conn.unchecked_transaction()?;
         let mut result = AddStudentsResult { added: Vec::new(), skipped: Vec::new() };
         {
             let mut insert = tx.prepare(

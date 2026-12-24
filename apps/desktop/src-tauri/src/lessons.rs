@@ -169,36 +169,38 @@ impl Journal {
         room_code_id: Option<&str>,
         now: u64,
     ) -> AppResult<Lesson> {
-        if self.active_lesson()?.is_some() {
-            return Err(AppError::new("Урок уже идёт — сначала завершите его"));
-        }
-        let class_id = match mode {
-            LessonMode::Open => None,
-            LessonMode::Named => {
-                let id = class_id.ok_or_else(|| AppError::new("Выберите класс"))?;
-                if self.students(id)?.is_empty() {
-                    return Err(AppError::new("В классе нет учеников — добавьте их в разделе «Классы»"));
+        self.atomic(|| {
+            if self.active_lesson()?.is_some() {
+                return Err(AppError::new("Урок уже идёт — сначала завершите его"));
+            }
+            let class_id = match mode {
+                LessonMode::Open => None,
+                LessonMode::Named => {
+                    let id = class_id.ok_or_else(|| AppError::new("Выберите класс"))?;
+                    if self.students(id)?.is_empty() {
+                        return Err(AppError::new("В классе нет учеников — добавьте их в разделе «Классы»"));
+                    }
+                    Some(id)
                 }
-                Some(id)
-            }
-        };
-        let join_code = match room_code_id {
-            Some(id) => {
-                let code = self.room_code(id)?.ok_or_else(|| AppError::new("Этот код кабинета уже удалён — выберите другой"))?;
-                self.conn().execute(
-                    "UPDATE room_codes SET last_used_at = ?2 WHERE id = ?1",
-                    params![id, now as i64],
-                )?;
-                code.code
-            }
-            None => new_join_code(),
-        };
-        self.conn().execute(
-            "INSERT INTO lessons (id, mode, class_id, started_at, join_code) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![new_id(), mode.as_str(), class_id, now as i64, join_code],
-        )?;
-        self.active_lesson()?
-            .ok_or_else(|| AppError::new("Не удалось начать урок"))
+            };
+            let join_code = match room_code_id {
+                Some(id) => {
+                    let code = self.room_code(id)?.ok_or_else(|| AppError::new("Этот код кабинета уже удалён — выберите другой"))?;
+                    self.conn().execute(
+                        "UPDATE room_codes SET last_used_at = ?2 WHERE id = ?1",
+                        params![id, now as i64],
+                    )?;
+                    code.code
+                }
+                None => new_join_code(),
+            };
+            self.conn().execute(
+                "INSERT INTO lessons (id, mode, class_id, started_at, join_code) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![new_id(), mode.as_str(), class_id, now as i64, join_code],
+            )?;
+            self.active_lesson()?
+                .ok_or_else(|| AppError::new("Не удалось начать урок"))
+        })
     }
 
     pub fn active_lesson(&self) -> AppResult<Option<Lesson>> {
@@ -260,36 +262,38 @@ impl Journal {
     /// Создать код кабинета. Без `code` — случайный; свой код проходит нормализацию
     /// (верхний регистр) и не должен совпадать с уже созданными или активным уроком.
     pub fn room_code_create(&self, label: &str, code: Option<&str>, now: u64) -> AppResult<RoomCode> {
-        let label = label.trim();
-        if label.is_empty() {
-            return Err(AppError::new("Напишите подпись, например «Кабинет 302»"));
-        }
-        let code = match code.map(str::trim).filter(|c| !c.is_empty()) {
-            Some(custom) => {
-                let code = clean_room_code(custom).ok_or_else(|| {
-                    AppError::new("Код — из букв и цифр, от 3 до 10 знаков, без пробелов")
-                })?;
-                if self.room_code_taken(&code)? {
-                    return Err(AppError::new("Такой код уже есть"));
-                }
-                code
+        self.atomic(|| {
+            let label = label.trim();
+            if label.is_empty() {
+                return Err(AppError::new("Напишите подпись, например «Кабинет 302»"));
             }
-            None => {
-                // Столкновение маловероятно, но проверяем — код уникален среди кабинетов и урока.
-                loop {
-                    let code = new_join_code();
-                    if !self.room_code_taken(&code)? {
-                        break code;
+            let code = match code.map(str::trim).filter(|c| !c.is_empty()) {
+                Some(custom) => {
+                    let code = clean_room_code(custom).ok_or_else(|| {
+                        AppError::new("Код — из букв и цифр, от 3 до 10 знаков, без пробелов")
+                    })?;
+                    if self.room_code_taken(&code)? {
+                        return Err(AppError::new("Такой код уже есть"));
+                    }
+                    code
+                }
+                None => {
+                    // Столкновение маловероятно, но проверяем — код уникален среди кабинетов и урока.
+                    loop {
+                        let code = new_join_code();
+                        if !self.room_code_taken(&code)? {
+                            break code;
+                        }
                     }
                 }
-            }
-        };
-        let id = new_id();
-        self.conn().execute(
-            "INSERT INTO room_codes (id, code, label, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, NULL)",
-            params![id, code, label, now as i64],
-        )?;
-        Ok(RoomCode { id, code, label: label.to_string(), created_at: now, last_used_at: None })
+            };
+            let id = new_id();
+            self.conn().execute(
+                "INSERT INTO room_codes (id, code, label, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, NULL)",
+                params![id, code, label, now as i64],
+            )?;
+            Ok(RoomCode { id, code, label: label.to_string(), created_at: now, last_used_at: None })
+        })
     }
 
     /// Код занят: уже создан как код кабинета или это код идущего урока.
@@ -318,25 +322,14 @@ impl Journal {
     }
 
     pub fn end_lesson(&self, id: &str, now: u64) -> AppResult<()> {
-        let works = self.running_works(id)?;
-        let mut results = Vec::new();
-        for work in &works {
-            let doc = self.work_doc(&work.id)?;
-            for attempt in self.attempts(&work.id)? {
-                if attempt.status == crate::works::AttemptStatus::InProgress {
-                    results.push((attempt.id.clone(), self.attempt_score(&doc, &attempt.id)?));
-                }
+        self.atomic(|| {
+            for work in self.running_works(id)? {
+                self.end_work(&work.id, now)?;
             }
-        }
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        for (attempt_id, score) in results {
-            tx.execute("UPDATE attempts SET status = 'closed', submitted_at = ?2, score = ?3 WHERE id = ?1 AND status = 'in_progress'", params![attempt_id, now as i64, score])?;
-        }
-        tx.execute("UPDATE works SET ended_at = ?2 WHERE lesson_id = ?1 AND ended_at IS NULL", params![id, now as i64])?;
-        tx.execute("UPDATE lessons SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL", params![id, now as i64])?;
-        tx.commit()?;
-        Ok(())
+            self.conn()
+                .execute("UPDATE lessons SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL", params![id, now as i64])?;
+            Ok(())
+        })
     }
 
     /// Close stale lessons through the ordinary grading path.
@@ -360,75 +353,77 @@ impl Journal {
     }
 
     pub fn join_lesson(&self, req: &JoinRequest, now: u64) -> AppResult<Joined> {
-        let lesson = self
-            .active_lesson()?
-            .filter(|l| l.id == req.lesson_id)
-            .ok_or_else(|| AppError::new("Урок уже завершён"))?;
-        let target = self
-            .code_target(&lesson, req.code.as_deref())?
-            .ok_or_else(|| AppError::new("Этот QR-код устарел — отсканируйте QR-код на экране учителя ещё раз"))?;
-        let taken = self.participants(&lesson.id)?;
+        self.atomic(|| {
+            let lesson = self
+                .active_lesson()?
+                .filter(|l| l.id == req.lesson_id)
+                .ok_or_else(|| AppError::new("Урок уже завершён"))?;
+            let target = self
+                .code_target(&lesson, req.code.as_deref())?
+                .ok_or_else(|| AppError::new("Этот QR-код устарел — отсканируйте QR-код на экране учителя ещё раз"))?;
+            let taken = self.participants(&lesson.id)?;
 
-        let (student_id, name) = match lesson.mode {
-            LessonMode::Named => {
-                let student_id = req.student_id.as_deref().ok_or_else(|| AppError::new("Выберите себя из списка"))?;
-                let class_id = lesson.class_id.as_deref().unwrap_or_default();
-                let student = self
-                    .students(class_id)?
-                    .into_iter()
-                    .find(|s| s.id == student_id)
-                    .ok_or_else(|| AppError::new("Такого ученика нет в списке класса"))?;
-                if let CodeTarget::Work(w) = &target {
-                    if !self.work_open_to(w, student_id)? {
-                        return Err(AppError::new("Эта работа выдана другим ученикам — отсканируйте свой QR-код"));
+            let (student_id, name) = match lesson.mode {
+                LessonMode::Named => {
+                    let student_id = req.student_id.as_deref().ok_or_else(|| AppError::new("Выберите себя из списка"))?;
+                    let class_id = lesson.class_id.as_deref().unwrap_or_default();
+                    let student = self
+                        .students(class_id)?
+                        .into_iter()
+                        .find(|s| s.id == student_id)
+                        .ok_or_else(|| AppError::new("Такого ученика нет в списке класса"))?;
+                    if let CodeTarget::Work(w) = &target {
+                        if !self.work_open_to(w, student_id)? {
+                            return Err(AppError::new("Эта работа выдана другим ученикам — отсканируйте свой QR-код"));
+                        }
                     }
+                    if taken.iter().any(|p| p.student_id.as_deref() == Some(student_id)) {
+                        return Err(AppError::new(
+                            "Это имя уже выбрано на другом телефоне. Если это вы — попросите учителя сбросить его.",
+                        ));
+                    }
+                    (Some(student.id), student.name)
                 }
-                if taken.iter().any(|p| p.student_id.as_deref() == Some(student_id)) {
-                    return Err(AppError::new(
-                        "Это имя уже выбрано на другом телефоне. Если это вы — попросите учителя сбросить его.",
-                    ));
+                LessonMode::Open => {
+                    let name = clean_name(req.name.as_deref().unwrap_or_default());
+                    if name.chars().count() < MIN_NAME_LEN {
+                        return Err(AppError::new("Введите фамилию и имя"));
+                    }
+                    if taken.iter().any(|p| sort_key(&p.name) == sort_key(&name)) {
+                        return Err(AppError::new(
+                            "Ученик с таким именем уже подключён. Если это вы — попросите учителя сбросить его.",
+                        ));
+                    }
+                    (None, name)
                 }
-                (Some(student.id), student.name)
-            }
-            LessonMode::Open => {
-                let name = clean_name(req.name.as_deref().unwrap_or_default());
-                if name.chars().count() < MIN_NAME_LEN {
-                    return Err(AppError::new("Введите фамилию и имя"));
-                }
-                if taken.iter().any(|p| sort_key(&p.name) == sort_key(&name)) {
-                    return Err(AppError::new(
-                        "Ученик с таким именем уже подключён. Если это вы — попросите учителя сбросить его.",
-                    ));
-                }
-                (None, name)
-            }
-        };
+            };
 
-        let participant = Participant {
-            id: new_id(),
-            lesson_id: lesson.id,
-            student_id,
-            name,
-            joined_at: now,
-            warnings: 0,
-        };
-        let token = new_id();
-        self.conn().execute(
-            "INSERT INTO participants (id, lesson_id, student_id, name, token, joined_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                participant.id,
-                participant.lesson_id,
-                participant.student_id,
-                participant.name,
-                token,
-                now as i64
-            ],
-        )?;
-        if let CodeTarget::Work(w) = &target {
-            self.assign_to_work(w, participant.student_id.as_deref().unwrap_or(&participant.id))?;
-        }
-        Ok(Joined { participant, token })
+            let participant = Participant {
+                id: new_id(),
+                lesson_id: lesson.id,
+                student_id,
+                name,
+                joined_at: now,
+                warnings: 0,
+            };
+            let token = new_id();
+            self.conn().execute(
+                "INSERT INTO participants (id, lesson_id, student_id, name, token, joined_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    participant.id,
+                    participant.lesson_id,
+                    participant.student_id,
+                    participant.name,
+                    token,
+                    now as i64
+                ],
+            )?;
+            if let CodeTarget::Work(w) = &target {
+                self.assign_to_work(w, participant.student_id.as_deref().unwrap_or(&participant.id))?;
+            }
+            Ok(Joined { participant, token })
+        })
     }
 
     /// Участник по токену телефона — только в идущем уроке и если его не сбросили.

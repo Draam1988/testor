@@ -14,8 +14,8 @@ pub struct ActivitySummary { pub count: u32, pub hidden_ms: u64, pub hidden: boo
 impl Journal {
     pub fn record_activity(&self, attempt: &Attempt, work: &Work, events: &[ActivityEvent], now: u64) -> AppResult<()> {
         if events.len() > 100 { return Err(AppError::new("Слишком много событий в запросе")); }
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
         let count: u32 = tx.query_row("SELECT COUNT(*) FROM activity_events WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
         let mut added = 0;
         for event in events {

@@ -4300,6 +4300,7 @@ dependencies = [
  "futures-util",
  "local-ip-address",
  "mime_guess",
+ "parking_lot",
  "qrcode",
  "reqwest",
  "rusqlite",

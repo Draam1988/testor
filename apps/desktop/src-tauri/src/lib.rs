@@ -9,6 +9,8 @@ mod journal;
 mod lessons;
 mod library;
 mod net;
+#[cfg(test)]
+mod race_tests;
 mod recent;
 mod reports;
 mod room;

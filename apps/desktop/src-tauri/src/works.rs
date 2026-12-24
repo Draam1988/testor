@@ -791,72 +791,74 @@ impl Journal {
         assignees: Option<&[String]>,
         now: u64,
     ) -> AppResult<Work> {
-        let lesson_active = self.active_lesson()?.is_some_and(|l| l.id == lesson_id);
-        if !lesson_active {
-            return Err(AppError::new("Урок не идёт — начните урок"));
-        }
-        let running = self.running_works(lesson_id)?;
-        match assignees {
-            None => {
-                if running.iter().any(|w| w.assignees.is_none()) {
-                    return Err(AppError::new(
-                        "Работа для всех уже идёт — новую можно выдать только отмеченным ученикам",
-                    ));
-                }
+        self.atomic(|| {
+            let lesson_active = self.active_lesson()?.is_some_and(|l| l.id == lesson_id);
+            if !lesson_active {
+                return Err(AppError::new("Урок не идёт — начните урок"));
             }
-            Some(list) => {
-                // Ученик пишет одну работу за раз: занят, если работа выдана ему явно
-                // или он уже начал работу «для всех».
-                let participants = self.participants(lesson_id)?;
-                let key_of = |k: &String| participants.iter().find(|p| p.id == *k || p.student_id.as_ref() == Some(k));
-                for k in list {
-                    let p = key_of(k);
-                    for w in &running {
-                        let busy = match (&w.assignees, p) {
-                            (Some(l), _) => l.contains(k) || p.is_some_and(|p| w.lists(p)),
-                            (None, Some(p)) => self.attempt(&w.id, &p.id)?.is_some(),
-                            (None, None) => false,
-                        };
-                        if busy {
-                            let name = p.map(|p| p.name.clone()).or(self.student_name(k)?).unwrap_or_default();
-                            return Err(AppError::new(format!("{name} уже пишет «{}»", w.title)));
+            let running = self.running_works(lesson_id)?;
+            match assignees {
+                None => {
+                    if running.iter().any(|w| w.assignees.is_none()) {
+                        return Err(AppError::new(
+                            "Работа для всех уже идёт — новую можно выдать только отмеченным ученикам",
+                        ));
+                    }
+                }
+                Some(list) => {
+                    // Ученик пишет одну работу за раз: занят, если работа выдана ему явно
+                    // или он уже начал работу «для всех».
+                    let participants = self.participants(lesson_id)?;
+                    let key_of = |k: &String| participants.iter().find(|p| p.id == *k || p.student_id.as_ref() == Some(k));
+                    for k in list {
+                        let p = key_of(k);
+                        for w in &running {
+                            let busy = match (&w.assignees, p) {
+                                (Some(l), _) => l.contains(k) || p.is_some_and(|p| w.lists(p)),
+                                (None, Some(p)) => self.attempt(&w.id, &p.id)?.is_some(),
+                                (None, None) => false,
+                            };
+                            if busy {
+                                let name = p.map(|p| p.name.clone()).or(self.student_name(k)?).unwrap_or_default();
+                                return Err(AppError::new(format!("{name} уже пишет «{}»", w.title)));
+                            }
                         }
                     }
                 }
             }
-        }
-        validate_test(doc)?;
-        if settings.timer_minutes == Some(0) {
-            return Err(AppError::new("Время на работу должно быть больше нуля"));
-        }
+            validate_test(doc)?;
+            if settings.timer_minutes == Some(0) {
+                return Err(AppError::new("Время на работу должно быть больше нуля"));
+            }
 
-        let id = new_id();
-        let title = if doc.title.trim().is_empty() { "Без названия".to_string() } else { doc.title.trim().to_string() };
-        let max_score = variants_max_score(doc);
-        let deadline = settings.timer_minutes.map(|m| now + u64::from(m) * 60_000);
-        // Код считается до записи: внутри execute соединение уже занято.
-        let join_code = self.fresh_code(lesson_id)?;
-        self.conn().execute(
-            "INSERT INTO works (id, lesson_id, title, source_path, test_snapshot, settings,
-                                question_count, max_score, started_at, deadline_at, assignees, join_code, qr_open)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                id,
-                lesson_id,
-                title,
-                source_path,
-                serde_json::to_string(doc)?,
-                serde_json::to_string(settings)?,
-                variant_ids(doc).iter().map(|v| doc.variant_questions(v.as_deref()).len()).max().unwrap_or(0) as i64,
-                max_score,
-                now as i64,
-                deadline.map(|d| d as i64),
-                assignees.map(serde_json::to_string).transpose()?,
-                join_code,
-                assignees.is_none_or(|list| list.is_empty()),
-            ],
-        )?;
-        self.work(&id)?.ok_or_else(|| AppError::new("Не удалось запустить работу"))
+            let id = new_id();
+            let title = if doc.title.trim().is_empty() { "Без названия".to_string() } else { doc.title.trim().to_string() };
+            let max_score = variants_max_score(doc);
+            let deadline = settings.timer_minutes.map(|m| now + u64::from(m) * 60_000);
+            // Код считается до записи: внутри execute соединение уже занято.
+            let join_code = self.fresh_code(lesson_id)?;
+            self.conn().execute(
+                "INSERT INTO works (id, lesson_id, title, source_path, test_snapshot, settings,
+                                    question_count, max_score, started_at, deadline_at, assignees, join_code, qr_open)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    id,
+                    lesson_id,
+                    title,
+                    source_path,
+                    serde_json::to_string(doc)?,
+                    serde_json::to_string(settings)?,
+                    variant_ids(doc).iter().map(|v| doc.variant_questions(v.as_deref()).len()).max().unwrap_or(0) as i64,
+                    max_score,
+                    now as i64,
+                    deadline.map(|d| d as i64),
+                    assignees.map(serde_json::to_string).transpose()?,
+                    join_code,
+                    assignees.is_none_or(|list| list.is_empty()),
+                ],
+            )?;
+            self.work(&id)?.ok_or_else(|| AppError::new("Не удалось запустить работу"))
+        })
     }
 
     pub fn work(&self, id: &str) -> AppResult<Option<Work>> {
@@ -887,10 +889,12 @@ impl Journal {
 
     /// «Новый QR» работы: старый QR работы больше не пускает.
     pub fn new_work_code(&self, work_id: &str) -> AppResult<String> {
-        let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
-        let code = self.fresh_code(&work.lesson_id)?;
-        self.conn().execute("UPDATE works SET join_code = ?2 WHERE id = ?1", params![work_id, code])?;
-        Ok(code)
+        self.atomic(|| {
+            let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+            let code = self.fresh_code(&work.lesson_id)?;
+            self.conn().execute("UPDATE works SET join_code = ?2 WHERE id = ?1", params![work_id, code])?;
+            Ok(code)
+        })
     }
 
     /// Куда пускает код из адреса. None — код устарел или чужой.
@@ -922,15 +926,18 @@ impl Journal {
 
     /// Ученик подключился по QR работы — работа теперь выдана и ему.
     pub fn assign_to_work(&self, work: &Work, key: &str) -> AppResult<()> {
-        let Some(mut list) = work.assignees.clone() else { return Ok(()) };
-        if !list.iter().any(|k| k == key) {
-            list.push(key.to_string());
-            self.conn().execute(
-                "UPDATE works SET assignees = ?2 WHERE id = ?1",
-                params![work.id, serde_json::to_string(&list)?],
-            )?;
-        }
-        Ok(())
+        self.atomic(|| {
+            // Список читается заново: пока ученик подписывался, в работу мог войти другой.
+            let Some(mut list) = self.work(&work.id)?.and_then(|w| w.assignees) else { return Ok(()) };
+            if !list.iter().any(|k| k == key) {
+                list.push(key.to_string());
+                self.conn().execute(
+                    "UPDATE works SET assignees = ?2 WHERE id = ?1",
+                    params![work.id, serde_json::to_string(&list)?],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Идущие работы урока (по порядку запуска).
@@ -982,9 +989,10 @@ impl Journal {
     /// Копия теста, с которой запущена работа (с правильными ответами). Кэшируется:
     /// копия неизменна, а читают её на каждый ответ каждого ученика.
     pub fn work_doc(&self, work_id: &str) -> AppResult<Arc<TestDoc>> {
-        let mut cache = self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(doc) = cache.get(work_id) {
-            return Ok(doc.clone());
+        // Кэш и соединение не держим вместе: иначе два потока могут ждать друг друга вечно.
+        let cached = self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()).get(work_id).cloned();
+        if let Some(doc) = cached {
+            return Ok(doc);
         }
         let json: String = self.conn().query_row(
             "SELECT test_snapshot FROM works WHERE id = ?1",
@@ -992,6 +1000,7 @@ impl Journal {
             |r| r.get(0),
         )?;
         let doc = Arc::new(serde_json::from_str::<TestDoc>(&json)?);
+        let mut cache = self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= 8 {
             cache.clear();
         }
@@ -1001,54 +1010,60 @@ impl Journal {
 
     /// Завершает работу: незаконченные попытки закрываются и проверяются по сохранённым ответам.
     pub fn end_work(&self, work_id: &str, now: u64) -> AppResult<()> {
-        let doc = self.work_doc(work_id)?;
-        let open: Vec<String> = self
-            .conn()
-            .prepare("SELECT id FROM attempts WHERE work_id = ?1 AND status = 'in_progress'")?
-            .query_map(params![work_id], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        for attempt_id in open {
-            self.finish_attempt(&attempt_id, &doc, AttemptStatus::Closed, now)?;
-        }
-        self.conn().execute(
-            "UPDATE works SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
-            params![work_id, now as i64],
-        )?;
-        Ok(())
+        self.atomic(|| {
+            let doc = self.work_doc(work_id)?;
+            let open: Vec<String> = self
+                .conn()
+                .prepare("SELECT id FROM attempts WHERE work_id = ?1 AND status = 'in_progress'")?
+                .query_map(params![work_id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            for attempt_id in open {
+                self.finish_attempt(&attempt_id, &doc, AttemptStatus::Closed, now)?;
+            }
+            self.conn().execute(
+                "UPDATE works SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
+                params![work_id, now as i64],
+            )?;
+            Ok(())
+        })
     }
 
     /// Добавляет время к работе с таймером.
     /// Сдвигает срок работы: `minutes` > 0 — добавить время, < 0 — убавить.
     /// Убавлять можно, пока до конца остаётся хотя бы 10 секунд (`now` — текущее время).
     pub fn extend_work(&self, work_id: &str, minutes: i32, now: u64) -> AppResult<Work> {
-        let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
-        if work.ended_at.is_some() {
-            return Err(AppError::new("Работа уже завершена"));
-        }
-        if work.deadline_at.is_none() {
-            return Err(AppError::new("У работы нет ограничения по времени"));
-        }
-        let deadline = work.deadline_at.unwrap_or(0) as i64 + i64::from(minutes) * 60_000;
-        if minutes < 0 && deadline < now as i64 + 10_000 {
-            return Err(AppError::new("Нельзя убавить: до конца останется слишком мало времени"));
-        }
-        self.conn().execute(
-            "UPDATE works SET deadline_at = ?2 WHERE id = ?1",
-            params![work_id, deadline],
-        )?;
-        self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))
+        self.atomic(|| {
+            let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+            if work.ended_at.is_some() {
+                return Err(AppError::new("Работа уже завершена"));
+            }
+            if work.deadline_at.is_none() {
+                return Err(AppError::new("У работы нет ограничения по времени"));
+            }
+            let deadline = work.deadline_at.unwrap_or(0) as i64 + i64::from(minutes) * 60_000;
+            if minutes < 0 && deadline < now as i64 + 10_000 {
+                return Err(AppError::new("Нельзя убавить: до конца останется слишком мало времени"));
+            }
+            self.conn().execute(
+                "UPDATE works SET deadline_at = ?2 WHERE id = ?1",
+                params![work_id, deadline],
+            )?;
+            self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))
+        })
     }
 
     /// Закрывает работы, у которых вышло время. Возвращает id закрытых.
     pub fn close_expired_works(&self, now: u64) -> AppResult<Vec<String>> {
-        let mut closed = Vec::new();
-        for w in self.active_works()? {
-            if w.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) {
-                self.end_work(&w.id, now)?;
-                closed.push(w.id);
+        self.atomic(|| {
+            let mut closed = Vec::new();
+            for w in self.active_works()? {
+                if w.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) {
+                    self.end_work(&w.id, now)?;
+                    closed.push(w.id);
+                }
             }
-        }
-        Ok(closed)
+            Ok(closed)
+        })
     }
 
     pub fn attempt(&self, work_id: &str, participant_id: &str) -> AppResult<Option<Attempt>> {
@@ -1062,64 +1077,73 @@ impl Journal {
             .optional()?)
     }
 
+    fn attempt_by_id(&self, id: &str) -> AppResult<Option<Attempt>> {
+        Ok(self
+            .conn()
+            .query_row(&format!("SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE id = ?1"), params![id], attempt_from_row)
+            .optional()?)
+    }
+
     /// Попытка ученика: существующая или новая (со своим порядком вопросов и вариантов).
     pub fn open_attempt(&self, work: &Work, participant_id: &str, now: u64) -> AppResult<Attempt> {
-        if let Some(a) = self.attempt(&work.id, participant_id)? {
-            return Ok(a);
-        }
-        if work.ended_at.is_some() {
-            return Err(AppError::new("Работа уже завершена"));
-        }
-        let doc = self.work_doc(&work.id)?;
-        // Вариант теста: по кругу в порядке входа или случайно.
-        let variants = variant_ids(&doc);
-        let variant: Option<String> = if variants.len() < 2 {
-            variants.into_iter().next().flatten()
-        } else {
-            let index = match work.settings.variant_mode {
-                VariantMode::Off => 0,
-                VariantMode::Circle => self.attempts(&work.id)?.len() % variants.len(),
-                VariantMode::Random => fastrand::usize(..variants.len()),
+        self.atomic(|| {
+            if let Some(a) = self.attempt(&work.id, participant_id)? {
+                return Ok(a);
+            }
+            if self.work(&work.id)?.is_none_or(|w| w.ended_at.is_some()) {
+                return Err(AppError::new("Работа уже завершена"));
+            }
+            let doc = self.work_doc(&work.id)?;
+            // Вариант теста: по кругу в порядке входа или случайно.
+            let variants = variant_ids(&doc);
+            let variant: Option<String> = if variants.len() < 2 {
+                variants.into_iter().next().flatten()
+            } else {
+                let index = match work.settings.variant_mode {
+                    VariantMode::Off => 0,
+                    VariantMode::Circle => self.attempts(&work.id)?.len() % variants.len(),
+                    VariantMode::Random => fastrand::usize(..variants.len()),
+                };
+                variants[index].clone()
             };
-            variants[index].clone()
-        };
-        let questions = doc.variant_questions(variant.as_deref());
-        let mut question_order: Vec<String> = questions.iter().map(|q| q.id.clone()).collect();
-        if work.settings.shuffle_questions {
-            fastrand::shuffle(&mut question_order);
-        }
-        let option_order: HashMap<String, Vec<String>> = questions
-            .iter()
-            .flat_map(|q| {
-                let mut entries = vec![(q.id.clone(), shown_order(q, work.settings.shuffle_options))];
-                if q.kind == "cloze" {
-                    // Варианты пропусков с выбором перемешиваются у каждого ученика свои.
-                    for g in ClozeData::of(q).gaps.iter().filter(|g| g.kind == "select") {
-                        let mut ids: Vec<String> = g.options.iter().map(|o| o.id.clone()).collect();
-                        fastrand::shuffle(&mut ids);
-                        entries.push((gap_order_key(&q.id, &g.id), ids));
+            let questions = doc.variant_questions(variant.as_deref());
+            let mut question_order: Vec<String> = questions.iter().map(|q| q.id.clone()).collect();
+            if work.settings.shuffle_questions {
+                fastrand::shuffle(&mut question_order);
+            }
+            let option_order: HashMap<String, Vec<String>> = questions
+                .iter()
+                .flat_map(|q| {
+                    let mut entries = vec![(q.id.clone(), shown_order(q, work.settings.shuffle_options))];
+                    if q.kind == "cloze" {
+                        // Варианты пропусков с выбором перемешиваются у каждого ученика свои.
+                        for g in ClozeData::of(q).gaps.iter().filter(|g| g.kind == "select") {
+                            let mut ids: Vec<String> = g.options.iter().map(|o| o.id.clone()).collect();
+                            fastrand::shuffle(&mut ids);
+                            entries.push((gap_order_key(&q.id, &g.id), ids));
+                        }
                     }
-                }
-                entries
-            })
-            .collect();
+                    entries
+                })
+                .collect();
 
-        self.conn().execute(
-            "INSERT OR IGNORE INTO attempts (id, work_id, participant_id, status, started_at, question_order, option_order, variant)
-             VALUES (?1, ?2, ?3, 'in_progress', ?4, ?5, ?6, ?7)",
-            params![
-                new_id(),
-                work.id,
-                participant_id,
-                now as i64,
-                serde_json::to_string(&question_order)?,
-                serde_json::to_string(&option_order)?,
-                variant
-            ],
-        )?;
-        // INSERT OR IGNORE: при одновременном открытии с двух вкладок выживет одна попытка.
-        self.attempt(&work.id, participant_id)?
-            .ok_or_else(|| AppError::new("Не удалось начать работу"))
+            self.conn().execute(
+                "INSERT OR IGNORE INTO attempts (id, work_id, participant_id, status, started_at, question_order, option_order, variant)
+                 VALUES (?1, ?2, ?3, 'in_progress', ?4, ?5, ?6, ?7)",
+                params![
+                    new_id(),
+                    work.id,
+                    participant_id,
+                    now as i64,
+                    serde_json::to_string(&question_order)?,
+                    serde_json::to_string(&option_order)?,
+                    variant
+                ],
+            )?;
+            // INSERT OR IGNORE: при одновременном открытии с двух вкладок выживет одна попытка.
+            self.attempt(&work.id, participant_id)?
+                .ok_or_else(|| AppError::new("Не удалось начать работу"))
+        })
     }
 
     pub fn answers(&self, attempt_id: &str) -> AppResult<HashMap<String, Answer>> {
@@ -1144,54 +1168,62 @@ impl Journal {
         answer: &Answer,
         now: u64,
     ) -> AppResult<()> {
-        if attempt.status != AttemptStatus::InProgress || work.ended_at.is_some() {
-            return Err(AppError::new("Работа уже сдана"));
-        }
-        if work.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) {
-            return Err(AppError::new("Время вышло"));
-        }
-        let doc = self.work_doc(&work.id)?;
-        let q = doc
-            .questions
-            .iter()
-            .find(|q| q.id == question_id)
-            .filter(|q| attempt.question_order.contains(&q.id)) // вопрос другого варианта — чужой
-            .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
-        check_answer(q, answer)?;
-        if work.settings.lock_answers {
-            if answer.is_empty() {
-                let msg = if matches!(answer, Answer::Text(_)) { "Введите ответ" } else { "Выберите ответ" };
-                return Err(AppError::new(msg));
+        self.atomic(|| {
+            // Попытку и работу могли закрыть, пока запрос шёл: решает состояние в журнале.
+            let work = &self.work(&work.id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+            let attempt = &self.attempt_by_id(&attempt.id)?.ok_or_else(|| AppError::new("Работа не открыта"))?;
+            if attempt.status != AttemptStatus::InProgress || work.ended_at.is_some() {
+                return Err(AppError::new("Работа уже сдана"));
             }
-            if let Some(saved) = self.answers(&attempt.id)?.get(question_id) {
-                // A lost acknowledgement is a retry, not an attempt to change the answer.
-                if saved == answer { return Ok(()); }
-                return Err(AppError::new("Ответ уже принят — изменить его нельзя"));
+            if work.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) {
+                return Err(AppError::new("Время вышло"));
             }
-        }
+            let doc = self.work_doc(&work.id)?;
+            let q = doc
+                .questions
+                .iter()
+                .find(|q| q.id == question_id)
+                .filter(|q| attempt.question_order.contains(&q.id)) // вопрос другого варианта — чужой
+                .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
+            check_answer(q, answer)?;
+            if work.settings.lock_answers {
+                if answer.is_empty() {
+                    let msg = if matches!(answer, Answer::Text(_)) { "Введите ответ" } else { "Выберите ответ" };
+                    return Err(AppError::new(msg));
+                }
+                if let Some(saved) = self.answers(&attempt.id)?.get(question_id) {
+                    // A lost acknowledgement is a retry, not an attempt to change the answer.
+                    if saved == answer { return Ok(()); }
+                    return Err(AppError::new("Ответ уже принят — изменить его нельзя"));
+                }
+            }
 
-        if answer.is_empty() {
-            self.conn().execute(
-                "DELETE FROM answers WHERE attempt_id = ?1 AND question_id = ?2",
-                params![attempt.id, question_id],
-            )?;
-        } else {
-            self.conn().execute(
-                "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = ?3, answered_at = ?4",
-                params![attempt.id, question_id, serde_json::to_string(answer)?, now as i64],
-            )?;
-        }
-        Ok(())
+            if answer.is_empty() {
+                self.conn().execute(
+                    "DELETE FROM answers WHERE attempt_id = ?1 AND question_id = ?2",
+                    params![attempt.id, question_id],
+                )?;
+            } else {
+                self.conn().execute(
+                    "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = ?3, answered_at = ?4",
+                    params![attempt.id, question_id, serde_json::to_string(answer)?, now as i64],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Ученик сдаёт работу. Возвращает набранные баллы.
     pub fn submit_attempt(&self, work: &Work, attempt: &Attempt, now: u64) -> AppResult<f64> {
-        if attempt.status != AttemptStatus::InProgress {
-            return Ok(attempt.score.unwrap_or(0.0));
-        }
-        let doc = self.work_doc(&work.id)?;
-        self.finish_attempt(&attempt.id, &doc, AttemptStatus::Submitted, now)
+        self.atomic(|| {
+            let attempt = &self.attempt_by_id(&attempt.id)?.ok_or_else(|| AppError::new("Работа не открыта"))?;
+            if attempt.status != AttemptStatus::InProgress {
+                return Ok(attempt.score.unwrap_or(0.0));
+            }
+            let doc = self.work_doc(&work.id)?;
+            self.finish_attempt(&attempt.id, &doc, AttemptStatus::Submitted, now)
+        })
     }
 
     fn finish_attempt(&self, attempt_id: &str, doc: &TestDoc, status: AttemptStatus, now: u64) -> AppResult<f64> {
@@ -1345,39 +1377,41 @@ impl Journal {
         comment: Option<&str>,
         now: u64,
     ) -> AppResult<f64> {
-        let doc = self.work_doc(&work.id)?;
-        let q = doc
-            .questions
-            .iter()
-            .find(|q| q.id == question_id)
-            .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
-        if q.kind != "essay" {
-            return Err(AppError::new("Этот вопрос проверяется автоматически"));
-        }
-        if attempt.status == AttemptStatus::InProgress {
-            return Err(AppError::new("Ученик ещё пишет работу"));
-        }
-        if let Some(s) = score {
-            let halves = s * 2.0;
-            if !s.is_finite() || s < 0.0 || s > q.points || (halves - halves.round()).abs() > 1e-9 {
-                return Err(AppError::new(format!("Балл — от 0 до {} с шагом 0,5", crate::history::num(q.points))));
+        self.atomic(|| {
+            let doc = self.work_doc(&work.id)?;
+            let q = doc
+                .questions
+                .iter()
+                .find(|q| q.id == question_id)
+                .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
+            if q.kind != "essay" {
+                return Err(AppError::new("Этот вопрос проверяется автоматически"));
             }
-        }
-        let has_answer = self.answers(&attempt.id)?.get(question_id).is_some_and(|a| !a.is_empty());
-        if !has_answer {
-            return Err(AppError::new("Ученик не ответил на этот вопрос"));
-        }
-        let comment = comment.map(str::trim).filter(|c| !c.is_empty()).map(|c| c.chars().take(1000).collect::<String>());
-        let reviewed_at = score.map(|_| now as i64);
-        let comment = score.and(comment);
-        self.conn().execute(
-            "UPDATE answers SET manual_score = ?3, comment = ?4, reviewed_at = ?5
-             WHERE attempt_id = ?1 AND question_id = ?2",
-            params![attempt.id, question_id, score, comment, reviewed_at],
-        )?;
-        let total = self.attempt_score(&doc, &attempt.id)?;
-        self.conn().execute("UPDATE attempts SET score = ?2 WHERE id = ?1", params![attempt.id, total])?;
-        Ok(total)
+            if attempt.status == AttemptStatus::InProgress {
+                return Err(AppError::new("Ученик ещё пишет работу"));
+            }
+            if let Some(s) = score {
+                let halves = s * 2.0;
+                if !s.is_finite() || s < 0.0 || s > q.points || (halves - halves.round()).abs() > 1e-9 {
+                    return Err(AppError::new(format!("Балл — от 0 до {} с шагом 0,5", crate::history::num(q.points))));
+                }
+            }
+            let has_answer = self.answers(&attempt.id)?.get(question_id).is_some_and(|a| !a.is_empty());
+            if !has_answer {
+                return Err(AppError::new("Ученик не ответил на этот вопрос"));
+            }
+            let comment = comment.map(str::trim).filter(|c| !c.is_empty()).map(|c| c.chars().take(1000).collect::<String>());
+            let reviewed_at = score.map(|_| now as i64);
+            let comment = score.and(comment);
+            self.conn().execute(
+                "UPDATE answers SET manual_score = ?3, comment = ?4, reviewed_at = ?5
+                 WHERE attempt_id = ?1 AND question_id = ?2",
+                params![attempt.id, question_id, score, comment, reviewed_at],
+            )?;
+            let total = self.attempt_score(&doc, &attempt.id)?;
+            self.conn().execute("UPDATE attempts SET score = ?2 WHERE id = ?1", params![attempt.id, total])?;
+            Ok(total)
+        })
     }
 
     /// Учитель открывает результаты ученикам (политика «по кнопке»).

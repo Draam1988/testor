@@ -307,8 +307,8 @@ impl Journal {
         if self.work(work_id)?.is_some_and(|w| w.ended_at.is_none()) {
             return Err(AppError::new("Работа ещё идёт — сначала завершите её"));
         }
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE work_id = ?1)",
             [work_id],
@@ -326,8 +326,8 @@ impl Journal {
         if self.active_lesson()?.is_some_and(|l| l.id == lesson_id) {
             return Err(AppError::new("Урок ещё идёт — сначала завершите его"));
         }
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM answers WHERE attempt_id IN
                (SELECT a.id FROM attempts a JOIN works w ON w.id = a.work_id WHERE w.lesson_id = ?1)",

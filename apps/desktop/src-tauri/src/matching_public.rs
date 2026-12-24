@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 pub fn aliases(j: &Journal, attempt: &Attempt, q: &Question) -> AppResult<HashMap<String, String>> {
-    let mut conn = j.conn();
-    let tx = conn.transaction()?;
+    let conn = j.conn();
+    let tx = conn.unchecked_transaction()?;
     for item in MatchingData::of(q).rights() {
         tx.execute("INSERT OR IGNORE INTO matching_aliases (attempt_id, question_id, canonical_id, public_id) VALUES (?1, ?2, ?3, ?4)", params![attempt.id, q.id, item.id, new_id()])?;
     }
