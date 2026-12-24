@@ -492,16 +492,9 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                           Разбор по вопросам — со своими ответами и правильными
                         </Check>
                         {settings.showCorrect && (
-                          <>
-                            <Check checked={!!settings.reviewAfterEnd} onChange={(v) => setSettings({ ...settings, reviewAfterEnd: v })}>
-                              Правильные ответы — только после конца работы
-                            </Check>
-                            <div className={settings.reviewAfterEnd ? "hint indent" : "hint indent warn-text"}>
-                              {settings.reviewAfterEnd
-                                ? `Разбор откроется, когда выйдет время или вы завершите работу${settings.results === "manual" ? " и откроете результаты" : ""}, если не идёт другая работа с теми же вопросами. Новая работа или конец урока его закроют.${settings.results === "immediate" ? " Балл виден сразу: входя под разными именами, по нему можно подбирать ответы." : ""}`
-                                : "Сдавшие увидят ответы, пока другие пишут. Можно войти второй раз под чужим именем, сдать пустую работу и прочитать ключ."}
-                            </div>
-                          </>
+                          <div className="hint indent">
+                            {`Разбор откроется, когда выйдет время или вы завершите работу${settings.results === "manual" ? " и откроете результаты" : ""}, если не идёт другая работа с теми же вопросами. До этого верных ответов не увидит никто, даже сдавшие. Новая работа или конец урока разбор закроют.${settings.results === "immediate" ? " Балл виден сразу: входя под разными именами, по нему можно подбирать ответы." : ""}`}
+                          </div>
                         )}
                         {settings.showCorrect && (
                           <Check checked={settings.allowDownload} onChange={(v) => setSettings({ ...settings, allowDownload: v })}>

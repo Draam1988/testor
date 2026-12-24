@@ -383,6 +383,7 @@ fn work_start(
     assignees: Option<Vec<String>>,
     new_lesson: Option<works::NewLesson>,
 ) -> AppResult<works::Work> {
+    let settings = settings.for_launch();
     let done = j.launch_work(&doc, source_path.as_deref(), &settings, assignees.as_deref(), new_lesson.as_ref(), now_ms())?;
     if done.lesson_ended {
         room.broadcast(room::RoomEvent::LessonEnded);
