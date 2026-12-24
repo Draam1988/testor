@@ -202,13 +202,18 @@ fn question_report(
         key,
         parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze").then(|| {
             let mut parts = public_data(q, &attempt.option_order);
-            // Какие пропуски верны — только если учитель показывает правильные ответы.
-            if reveal_correct && q.kind == "cloze" {
-                let results: serde_json::Map<String, serde_json::Value> = ClozeData::of(q)
-                    .ordered()
-                    .into_iter()
-                    .map(|g| (g.id.clone(), checked.parts.get(&g.id).copied().unwrap_or(false).into()))
-                    .collect();
+            // Какие пропуски и пары верны — только если учитель показывает правильные ответы.
+            if reveal_correct && q.kind != "ordering" {
+                let results: serde_json::Map<String, serde_json::Value> = match q.kind.as_str() {
+                    "matching" => MatchingData::of(q).pairs.into_iter().map(|p| p.id).collect::<Vec<_>>(),
+                    _ => ClozeData::of(q).ordered().into_iter().map(|g| g.id.clone()).collect(),
+                }
+                .into_iter()
+                .map(|id| {
+                    let right = checked.parts.get(&id).copied().unwrap_or(false);
+                    (id, right.into())
+                })
+                .collect();
                 parts["results"] = serde_json::Value::Object(results);
             }
             parts
@@ -447,7 +452,7 @@ fn wrong_answers(q: &Question, answers: &[(&Answer, &Checked)]) -> Vec<WrongAnsw
                 if let Answer::Map(m) = a {
                     for p in &d.pairs {
                         let chosen = m.get(&p.id).map(String::as_str).unwrap_or("");
-                        if chosen.is_empty() || chosen == p.id {
+                        if chosen.is_empty() || checked.parts.get(&p.id) == Some(&true) {
                             continue;
                         }
                         if let Some(r) = rights.iter().find(|r| r.id == chosen) {

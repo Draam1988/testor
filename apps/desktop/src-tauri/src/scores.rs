@@ -8,7 +8,7 @@ use crate::answer::Answer;
 use crate::error::{AppError, AppResult};
 use crate::journal::Journal;
 use crate::test_file::{Question, TestDoc};
-use crate::works::{gap_is_right, grade_question, AttemptStatus, ClozeData};
+use crate::works::{gap_is_right, grade_question, matching_results, AttemptStatus, ClozeData, MatchingData};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 pub struct Checked {
     #[serde(rename = "p")]
     pub earned: f64,
-    /// Верны ли части ответа по отдельности: пропуск → верен.
+    /// Верны ли части ответа по отдельности: пропуск или пара → верна.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<String, bool>,
 }
@@ -35,7 +35,9 @@ pub struct AttemptScores {
 
 pub fn check(q: &Question, answer: &Answer) -> Checked {
     let mut parts = BTreeMap::new();
-    if let ("cloze", Answer::Map(m)) = (q.kind.as_str(), answer) {
+    if q.kind == "matching" {
+        parts = matching_results(&MatchingData::of(q), answer);
+    } else if let ("cloze", Answer::Map(m)) = (q.kind.as_str(), answer) {
         for g in ClozeData::of(q).ordered() {
             parts.insert(g.id.clone(), m.get(&g.id).is_some_and(|v| gap_is_right(g, v)));
         }

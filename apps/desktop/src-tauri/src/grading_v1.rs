@@ -16,7 +16,11 @@ pub fn check(q: &Question, answer: &Answer) -> Checked {
             let d = ShortData::of(q);
             text_answer_matches(answer.text(), &d.answers, d.numeric, d.tolerance)
         }
-        ("matching", Answer::Map(m)) => MatchingData::of(q).pairs.iter().all(|p| m.get(&p.id) == Some(&p.id)),
+        ("matching", Answer::Map(m)) => {
+            parts = MatchingData::of(q).pairs.iter().map(|p| (p.id.clone(), m.get(&p.id) == Some(&p.id))).collect();
+            parts.values().all(|r| *r)
+        }
+        ("matching", _) => false,
         ("ordering", _) => {
             let d = OrderingData::of(q);
             answer.choice().iter().map(String::as_str).eq(d.items.iter().map(|i| i.id.as_str()))

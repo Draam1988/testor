@@ -486,6 +486,34 @@ pub fn gap_is_right(g: &Gap, value: &str) -> bool {
     }
 }
 
+/// Как элемент выглядит для ученика: одинаковые на вид элементы взаимозаменяемы.
+fn looks_like(i: &Item) -> (String, Option<String>) {
+    let text = crate::answer_check::visible_text(&i.text);
+    (text.split_whitespace().collect::<Vec<_>>().join(" "), i.image_id.clone())
+}
+
+/// Какие пары «соответствия» составлены верно: id пары → верно ли. Сравнивается содержимое,
+/// а не id: «2 — чётное» и «4 — чётное» — ученик не может знать, какое «чётное» чьё.
+pub fn matching_results(d: &MatchingData, answer: &Answer) -> std::collections::BTreeMap<String, bool> {
+    let Answer::Map(given) = answer else { return Default::default() };
+    let rights = d.rights();
+    let left_of = |p: &Pair| looks_like(&Item { id: String::new(), text: p.left.clone(), image_id: p.left_image_id.clone() });
+    let right_of = |id: &str| rights.iter().find(|i| i.id == id).map(looks_like);
+    // Верные правые части для каждой левой; у одинаковых левых они общие.
+    let mut expected: Vec<_> = d.pairs.iter().map(|p| (left_of(p), right_of(&p.id))).collect();
+    d.pairs
+        .iter()
+        .map(|p| {
+            let chosen = given.get(&p.id).and_then(|id| right_of(id));
+            let found = chosen.and_then(|c| expected.iter().position(|(l, r)| *l == left_of(p) && r.as_ref() == Some(&c)));
+            if let Some(i) = found {
+                expected.remove(i);
+            }
+            (p.id.clone(), found.is_some())
+        })
+        .collect()
+}
+
 /// Ключ порядка вариантов пропуска с выбором в `option_order` попытки.
 pub fn gap_order_key(question_id: &str, gap_id: &str) -> String {
     format!("{question_id}/{gap_id}")
@@ -681,16 +709,14 @@ pub fn grade_question(q: &Question, answer: &Answer) -> f64 {
             }
         }
         "matching" => {
-            let d = MatchingData::of(q);
-            match answer {
-                Answer::Map(m) => d.pairs.iter().all(|p| m.get(&p.id) == Some(&p.id)),
-                _ => false,
-            }
+            let results = matching_results(&MatchingData::of(q), answer);
+            !results.is_empty() && results.values().all(|right| *right)
         }
         "ordering" => {
             let d = OrderingData::of(q);
-            let order: Vec<&str> = d.items.iter().map(|i| i.id.as_str()).collect();
-            answer.choice().iter().map(String::as_str).eq(order)
+            let given: Option<Vec<_>> =
+                answer.choice().iter().map(|id| d.items.iter().find(|i| &i.id == id).map(looks_like)).collect();
+            given == Some(d.items.iter().map(looks_like).collect())
         }
         // Развёрнутый ответ проверяет учитель: автоматически — ноль.
         "essay" => false,
@@ -2260,5 +2286,41 @@ pub(crate) mod tests {
             (j, w, p.id)
         };
         assert_eq!(j2.open_attempt(&w2, &pid2, 11_000).unwrap().variant.as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn items_that_look_the_same_are_interchangeable() {
+        let mut m = matching_question();
+        m.data = serde_json::json!({
+            "pairs": [
+                { "id": "a", "left": "2", "right": "чётное" },
+                { "id": "b", "left": "4", "right": "чётное " },
+                { "id": "c", "left": "3", "right": "нечётное" }
+            ],
+            "extras": [{ "id": "x", "text": "дробное" }]
+        });
+        let results = |m: &Question, pairs: &[(&str, &str)]| matching_results(&MatchingData::of(m), &map(pairs)).into_values().collect::<Vec<_>>();
+        assert_eq!(results(&m, &[("a", "b"), ("b", "a"), ("c", "c")]), [true, true, true]);
+        assert_eq!(results(&m, &[("a", "b"), ("b", "c"), ("c", "a")]), [true, false, false]);
+        assert_eq!(results(&m, &[("a", "x"), ("c", "c")]), [false, false, true]);
+        assert_eq!(grade_question(&m, &map(&[("a", "b"), ("b", "a"), ("c", "c")])), m.points);
+
+        // Одинаковые левые: любой из двух ответов на своём месте, но не один и тот же дважды.
+        m.data = serde_json::json!({ "pairs": [
+            { "id": "a", "left": "корень x²=4", "right": "2" }, { "id": "b", "left": "корень x²=4", "right": "−2" }
+        ] });
+        assert_eq!(results(&m, &[("a", "b"), ("b", "a")]), [true, true]);
+        assert_eq!(results(&m, &[("a", "b"), ("b", "b")]), [true, false]);
+
+        let mut o = matching_question();
+        o.kind = "ordering".into();
+        o.data = serde_json::json!({ "items": [{ "id": "1", "text": "ма" }, { "id": "2", "text": "ма" }, { "id": "3", "text": "!" }] });
+        assert_eq!(grade_question(&o, &pick(&["2", "1", "3"])), o.points);
+        assert_eq!(grade_question(&o, &pick(&["1", "3", "2"])), 0.0);
+        assert_eq!(grade_question(&o, &pick(&["1", "2"])), 0.0);
+
+        // Разные картинки с одинаковой подписью — разные элементы.
+        o.data = serde_json::json!({ "items": [{ "id": "1", "text": "", "imageId": "i1" }, { "id": "2", "text": "", "imageId": "i2" }] });
+        assert_eq!(grade_question(&o, &pick(&["2", "1"])), 0.0);
     }
 }

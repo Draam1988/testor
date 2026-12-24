@@ -19,13 +19,14 @@ export function reviewLines(q: QuestionReport): ReviewLine[] {
     }
     if (Array.isArray(q.key) && !q.isCorrect) lines.push({ text: q.key.join(" · "), state: "right", note: "верный" });
   } else if (q.type === "matching" && q.parts) {
-    const parts = q.parts as MatchingParts;
+    const parts = q.parts as MatchingParts & { results?: Record<string, boolean> };
     const given = q.given && typeof q.given === "object" && !Array.isArray(q.given) ? (q.given as Record<string, string>) : {};
     const key = q.key && !Array.isArray(q.key) ? q.key : null;
     const rightText = (id: string | undefined) => parts.right.find((r) => r.id === id)?.text ?? "";
     parts.left.forEach((l, i) => {
       const chosen = given[l.id];
-      const ok = key ? chosen === key[l.id] : null;
+      // Одинаковые на вид элементы взаимозаменяемы, поэтому верность пары решает сервер.
+      const ok = parts.results ? parts.results[l.id] === true : key ? chosen === key[l.id] : null;
       lines.push({
         text: `${i + 1}. ${l.text} → ${rightText(chosen) || "—"}`,
         state: ok === null ? (q.isCorrect ? "right" : "plain") : ok ? "right" : "wrong",
