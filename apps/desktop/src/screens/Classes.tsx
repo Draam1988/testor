@@ -81,7 +81,7 @@ export function Classes() {
     if (!selected) return;
     const ok = await ask({
       title: `Удалить класс «${selected.name}»?`,
-      text: "Класс и список учеников пропадут из программы. Результаты уже проведённых работ сохранятся в журнале.",
+      text: "Класс и список учеников пропадут из программы. Результаты уже проведённых работ останутся в журнале, на вкладке с пометкой «удалён».",
       buttons: [
         { id: "cancel", label: "Отмена" },
         { id: "delete", label: "Удалить", kind: "danger" },
@@ -109,6 +109,7 @@ export function Classes() {
   const removeStudent = async (s: Student) => {
     const ok = await ask({
       title: `Удалить ученика «${s.name}» из класса?`,
+      text: "Результаты уже проведённых работ останутся в журнале с пометкой «удалён из класса».",
       buttons: [
         { id: "cancel", label: "Отмена" },
         { id: "delete", label: "Удалить", kind: "danger" },

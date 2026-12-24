@@ -1,7 +1,7 @@
 import { ActivityIndicator } from "../components/ActivityIndicator";
 import { useEffect, useState } from "react";
-import { formatScore, type LessonSummary, type WorkResults } from "@testor/shared";
-import { classesList, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, openDataFolder } from "../api";
+import { formatScore, type JournalClass, type LessonSummary, type WorkResults } from "@testor/shared";
+import { historyClasses, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, openDataFolder } from "../api";
 import { Radio } from "../components/Controls";
 import { useDialog } from "../components/Dialog";
 import { Backups } from "../components/Backups";
@@ -22,7 +22,7 @@ const dateTime = (ms: number) => {
 
 /** Журнал: «ученики × работы» по классам и лента всех работ. */
 export function History() {
-  const [classes, setClasses] = useState<{ id: string; name: string }[]>([]);
+  const [classes, setClasses] = useState<JournalClass[]>([]);
   const [classId, setClassId] = useState<string | null | undefined>(undefined);
   const [subject, setSubject] = useState("");
   const [mode, setMode] = useState<"class" | "works">("class");
@@ -39,9 +39,9 @@ export function History() {
       .catch((e) => setError(String(e)));
 
   useEffect(() => {
-    classesList()
+    historyClasses()
       .then((list) => {
-        setClasses(list.map((c) => ({ id: c.id, name: c.name })));
+        setClasses(list);
         setClassId((cur) => cur === undefined ? list[0]?.id ?? null : cur);
       })
       .catch((e) => setError(String(e)));
@@ -108,6 +108,7 @@ export function History() {
             {classes.map((c) => (
               <button key={c.id} className={`journal-tab${c.id === classId ? " on" : ""}`} onClick={() => selectClass(c.id)}>
                 {c.name}
+                {c.removed && <span className="muted small"> удалён</span>}
               </button>
             ))}
             <button className={`journal-tab${classId === null ? " on" : ""}`} onClick={() => selectClass(null)}>

@@ -356,14 +356,15 @@ const handlers: Record<string, (args: any) => unknown> = {
     lesson && work
       ? [{ lesson: { ...lesson, endedAt: null }, works: [{ work, subject: work.doc.subject.trim(), participants: 3, finished: 2, pending: 0, late: 1, avgPercent: 72.5 }] }]
       : [],
+  history_classes: () => [...classes.map((c) => ({ id: c.id, name: c.name, removed: false })), { id: "old", name: "4Б", removed: true }],
   history_class: ({ classId }) => {
-    const row = (id: string, name: string) => ({ id, name });
+    const row = (id: string, name: string, removed = false) => ({ id, name, removed });
     const cell = (rowId: string, workId: string, patch: Partial<any> = {}) => ({
       rowId, workId, participantId: `p-${rowId}`, grade: 4, score: 2, percent: 75, status: "submitted", pendingReview: false, lateAnswers: 0, variant: null, ...patch,
     });
     return {
       className: classId ? classes.find((c) => c.id === classId)?.name ?? "5А" : null,
-      rows: [row("s1", "Иванов Иван"), row("s2", "Петрова Анна"), row("s3", "Сидоров Олег")],
+      rows: [row("s1", "Иванов Иван"), row("s2", "Петрова Анна"), row("s3", "Сидоров Олег", true)],
       columns: work ? [{ workId: work.id, startedAt: work.startedAt, title: work.title, subject: work.doc.subject.trim() }] : [],
       cells: work
         ? [cell("s1", work.id, { grade: 5, score: 3, percent: 100 }), cell("s2", work.id, { grade: 2, score: 1, percent: 33 }), cell("s3", work.id, { grade: null, score: null, percent: null, status: "in_progress" })]

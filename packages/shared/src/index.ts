@@ -779,6 +779,15 @@ export interface JournalStudent {
   /** Ученик из списка класса; для открытых уроков — имя-идентификатор. */
   id: string;
   name: string;
+  /** Удалён из списка класса: строка есть, только если он писал работы. */
+  removed: boolean;
+}
+
+/** Класс во вкладках журнала; удалённый остаётся, пока в журнале есть его работы. */
+export interface JournalClass {
+  id: string;
+  name: string;
+  removed: boolean;
 }
 
 export interface JournalColumn {

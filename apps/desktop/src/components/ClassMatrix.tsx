@@ -152,6 +152,7 @@ export function ClassMatrix({
               <tr key={row.id}>
                 <td className="jm-name">
                   <span className="muted num jm-n">{i + 1}</span> {row.name}
+                  {row.removed && <div className="muted small">удалён из класса</div>}
                 </td>
                 {columns.map((c) => {
                   const cell = cellFor(row.id, c.workId);

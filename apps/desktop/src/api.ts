@@ -17,6 +17,7 @@ import type {
   LessonView,
   RecentTest,
   RoomCode,
+  JournalClass,
   SchoolClass,
   ServerInfo,
   Student,
@@ -123,6 +124,7 @@ export const attemptDetail = (workId: string, participantId: string) =>
 
 // Журнал работ
 export const historyOverview = () => invoke<LessonSummary[]>("history_overview");
+export const historyClasses = () => invoke<JournalClass[]>("history_classes");
 export const historyClass = (classId: string | null) => invoke<ClassJournal>("history_class", { classId });
 export const historyWork = (workId: string) => invoke<WorkResults>("history_work", { workId });
 export const historyExportXlsx = (workId: string, started: string, path: string) =>

@@ -173,6 +173,17 @@ pub struct JournalStudent {
     /// Ученик из списка класса; для открытых уроков — имя-идентификатор.
     pub id: String,
     pub name: String,
+    /// Удалён из списка класса: строка есть, только если он писал работы.
+    pub removed: bool,
+}
+
+/// Класс во вкладках журнала. Удалённый остаётся, пока в журнале есть его работы.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalClass {
+    pub id: String,
+    pub name: String,
+    pub removed: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -212,15 +223,34 @@ pub struct ClassJournal {
     pub cells: Vec<JournalCell>,
 }
 
-/// Строки журнала: список класса по алфавиту или уникальные имена открытых уроков.
-fn journal_rows(journal: &Journal, class_id: Option<&str>, named: &[(String, String)]) -> AppResult<Vec<JournalStudent>> {
+/// Классы журнала: сначала нынешние, потом удалённые с работами.
+pub fn journal_classes(journal: &Journal) -> AppResult<Vec<JournalClass>> {
+    let mut list: Vec<JournalClass> =
+        journal.classes()?.into_iter().map(|c| JournalClass { id: c.id, name: c.name, removed: false }).collect();
+    let conn = journal.conn();
+    let mut stmt = conn.prepare(
+        "SELECT id, name FROM classes c WHERE archived = 1
+           AND EXISTS (SELECT 1 FROM lessons l JOIN works w ON w.lesson_id = l.id WHERE l.class_id = c.id)
+         ORDER BY created_at",
+    )?;
+    let removed = stmt.query_map([], |r| Ok(JournalClass { id: r.get(0)?, name: r.get(1)?, removed: true }))?;
+    for class in removed {
+        list.push(class?);
+    }
+    Ok(list)
+}
+
+/// Строки журнала: список класса по алфавиту (и удалённые, у кого есть работы) или уникальные имена
+/// открытых уроков.
+fn journal_rows(journal: &Journal, class_id: Option<&str>, named: &[(String, String)], cells: &[JournalCell]) -> AppResult<Vec<JournalStudent>> {
     match class_id {
         Some(id) => {
-            let mut rows: Vec<JournalStudent> = journal
-                .students(id)?
-                .into_iter()
-                .map(|s| JournalStudent { id: s.id, name: s.name })
-                .collect();
+            let conn = journal.conn();
+            let mut stmt = conn.prepare("SELECT id, name, archived FROM students WHERE class_id = ?1")?;
+            let mut rows = stmt
+                .query_map([id], |r| Ok(JournalStudent { id: r.get(0)?, name: r.get(1)?, removed: r.get(2)? }))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.retain(|s| !s.removed || cells.iter().any(|c| c.row_id == s.id));
             rows.sort_by_key(|s| sort_key(&s.name));
             Ok(rows)
         }
@@ -228,7 +258,7 @@ fn journal_rows(journal: &Journal, class_id: Option<&str>, named: &[(String, Str
             let mut seen: Vec<JournalStudent> = Vec::new();
             for (id, name) in named {
                 if !seen.iter().any(|s| &s.id == id) {
-                    seen.push(JournalStudent { id: id.clone(), name: name.clone() });
+                    seen.push(JournalStudent { id: id.clone(), name: name.clone(), removed: false });
                 }
             }
             seen.sort_by_key(|s| sort_key(&s.name));
@@ -258,7 +288,7 @@ pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<Cla
     };
 
     let class_name = match class_id {
-        Some(id) => journal.classes()?.into_iter().find(|c| c.id == id).map(|c| c.name),
+        Some(id) => journal_classes(journal)?.into_iter().find(|c| c.id == id).map(|c| if c.removed { format!("{} (удалён)", c.name) } else { c.name }),
         None => None,
     };
 
@@ -300,7 +330,7 @@ pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<Cla
             subject: results.subject,
         });
     }
-    let rows = journal_rows(journal, class_id, &names)?;
+    let rows = journal_rows(journal, class_id, &names, &cells)?;
     Ok(ClassJournal { class_name, rows, columns, cells })
 }
 
@@ -560,7 +590,8 @@ pub fn export_class_xlsx(
         }
     }
     for (i, student) in matrix.rows.iter().enumerate() {
-        sheet.write_string_with_format(FIRST_STUDENT_ROW + i as u32, 0, &student.name, &name)?;
+        let label = if student.removed { format!("{} (удалён из класса)", student.name) } else { student.name.clone() };
+        sheet.write_string_with_format(FIRST_STUDENT_ROW + i as u32, 0, label, &name)?;
     }
     sheet.set_freeze_panes(FIRST_STUDENT_ROW, 1)?;
     workbook.save(path)?;
@@ -974,6 +1005,48 @@ mod tests {
         assert_eq!(m.columns.len(), 2);
         let row_id = &m.rows[0].id;
         assert_eq!(m.cells.iter().filter(|c| c.row_id == *row_id).count(), 2, "обе работы в строке");
+    }
+
+    #[test]
+    fn removed_pupils_and_classes_keep_their_grades() {
+        use calamine::{DataType, Reader};
+        let j = Journal::in_memory().unwrap();
+        let c = j.create_class("5А", 1).unwrap();
+        let st = j.add_students(&c.id, &["Белова Анна".into(), "Иванов Иван".into(), "Сидоров Олег".into()], 1).unwrap().added;
+        let empty = j.create_class("9Я", 1).unwrap();
+        let l = j.start_lesson(LessonMode::Named, Some(&c.id), None, 10).unwrap();
+        let req = JoinRequest { lesson_id: l.id.clone(), student_id: Some(st[1].id.clone()), name: None, code: Some(l.join_code.clone()) };
+        let p = j.join_lesson(&req, 11).unwrap().participant;
+        let w = j.start_work(&l.id, &sample_doc(), None, &WorkSettings::default(), None, 100).unwrap();
+        let a = j.open_attempt(&w, &p.id, 120).unwrap();
+        j.submit_attempt(&w, &a, 123).unwrap();
+        j.end_lesson(&l.id, 130).unwrap();
+        // Писавший остаётся с пометкой, не писавший — уходит.
+        j.delete_student(&st[1].id).unwrap();
+        j.delete_student(&st[2].id).unwrap();
+        let rows = || {
+            let m = class_journal(&j, Some(&c.id)).unwrap();
+            m.rows.into_iter().map(|r| (r.name, r.removed)).collect::<Vec<_>>()
+        };
+        let expected = [("Белова Анна".to_string(), false), ("Иванов Иван".to_string(), true)];
+        assert_eq!(rows(), expected);
+        // Новый ученик с тем же именем — отдельная строка.
+        j.add_students(&c.id, &["Иванов Иван".into()], 200).unwrap();
+        assert_eq!(rows().len(), 3);
+        // Удалённый класс с работами виден, без работ — нет; новый с тем же названием — рядом.
+        j.delete_class(&c.id).unwrap();
+        j.delete_class(&empty.id).unwrap();
+        assert!(j.start_lesson(LessonMode::Named, Some(&c.id), None, 300).is_err());
+        j.create_class("5А", 300).unwrap();
+        let classes: Vec<_> = journal_classes(&j).unwrap().into_iter().map(|c| (c.name, c.removed)).collect();
+        assert_eq!(classes, [("5А".to_string(), false), ("5А".to_string(), true)]);
+        assert_eq!(rows().len(), 3);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Журнал.xlsx");
+        export_class_xlsx(&j, Some(&c.id), &[ClassExportWork { work_id: w.id, timezone_offset_minutes: 0 }], &path).unwrap();
+        let sheet = calamine::open_workbook::<calamine::Xlsx<_>, _>(&path).unwrap().worksheet_range("Журнал").unwrap();
+        assert_eq!(sheet[(0, 0)].get_string(), Some("Журнал · 5А (удалён)"));
+        assert!((5..8).any(|r| sheet[(r, 0)].get_string() == Some("Иванов Иван (удалён из класса)") && sheet[(r, 1)].get_float().is_some()));
     }
 
     /// В старом журнале в одной работе бывают двое с неотличимыми именами: обе оценки видны.

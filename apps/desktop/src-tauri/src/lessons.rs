@@ -182,6 +182,9 @@ impl Journal {
                 LessonMode::Open => None,
                 LessonMode::Named => {
                     let id = class_id.ok_or_else(|| AppError::new("Выберите класс"))?;
+                    if !self.classes()?.iter().any(|c| c.id == id) {
+                        return Err(AppError::new("Этот класс удалён — выберите другой"));
+                    }
                     if self.students(id)?.is_empty() {
                         return Err(AppError::new("В классе нет учеников — добавьте их в разделе «Классы»"));
                     }
