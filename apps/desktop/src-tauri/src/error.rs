@@ -2,14 +2,31 @@
 
 use serde::Serialize;
 
+/// Что стоит за ошибкой: от этого зависит, повторять ли запрос и что предложить человеку.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ErrorKind {
+    /// Отказ по правилам программы: фраза для учителя или ученика.
+    Refusal,
+    /// Сбой программы, диска или базы: запрос можно повторить.
+    Internal,
+    /// Файл журнала повреждён или это не журнал.
+    Damaged,
+    /// Файл создан более новой версией программы.
+    Newer,
+}
+
 #[derive(Debug)]
-pub struct AppError(pub String);
+pub struct AppError(pub String, pub ErrorKind);
 
 pub type AppResult<T> = Result<T, AppError>;
 
 impl AppError {
     pub fn new(msg: impl Into<String>) -> Self {
-        Self(msg.into())
+        Self(msg.into(), ErrorKind::Refusal)
+    }
+
+    pub fn internal(msg: impl Into<String>) -> Self {
+        Self(msg.into(), ErrorKind::Internal)
     }
 }
 
@@ -27,25 +44,30 @@ impl Serialize for AppError {
 
 impl From<std::io::Error> for AppError {
     fn from(e: std::io::Error) -> Self {
-        Self(format!("Ошибка файла: {e}"))
+        Self::internal(format!("Ошибка файла: {e}"))
     }
 }
 
 impl From<rusqlite::Error> for AppError {
     fn from(e: rusqlite::Error) -> Self {
-        Self(format!("Ошибка базы данных: {e}"))
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        let kind = match e.sqlite_error_code() {
+            Some(DatabaseCorrupt | NotADatabase) => ErrorKind::Damaged,
+            _ => ErrorKind::Internal,
+        };
+        Self(format!("Ошибка базы данных: {e}"), kind)
     }
 }
 
 impl From<serde_json::Error> for AppError {
     fn from(e: serde_json::Error) -> Self {
-        Self(format!("Ошибка формата данных: {e}"))
+        Self::internal(format!("Ошибка формата данных: {e}"))
     }
 }
 
 impl From<tauri::Error> for AppError {
     fn from(e: tauri::Error) -> Self {
-        Self(e.to_string())
+        Self::internal(e.to_string())
     }
 }
 

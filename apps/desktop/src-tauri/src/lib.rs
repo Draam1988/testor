@@ -40,6 +40,90 @@ struct ServerState {
     port: u16,
 }
 
+/// Почему программа не смогла начать работу. Пока это не `None`, окно показывает только
+/// экран с объяснением: журнала и сервера ещё нет, остальные команды недоступны.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct StartupProblem {
+    kind: &'static str,
+    message: String,
+    folder: String,
+}
+
+struct Startup(Mutex<Option<StartupProblem>>);
+
+fn journal_path(app: &AppHandle) -> AppResult<PathBuf> {
+    Ok(app.path().app_data_dir()?.join("journal.db"))
+}
+
+/// Открывает журнал и запускает сервер для учеников.
+fn start_services(app: &AppHandle) -> AppResult<()> {
+    let journal = Arc::new(journal::Journal::open(&journal_path(app)?)?);
+    let listener = server::bind()?;
+    let port = listener.local_addr()?.port();
+    // Забытый старый урок — не повод не пустить учителя к журналу: его можно завершить вручную.
+    if let Err(e) = journal.end_stale_lessons(now_ms(), STALE_LESSON_MS) {
+        eprintln!("не удалось закрыть старый урок: {e}");
+    }
+    let room = room::Room::new(Some(app.clone()));
+    app.manage(journal.clone());
+    app.manage(room.clone());
+    app.manage(ServerState { port });
+    server::spawn(listener, server::ServerCtx { app: Some(app.clone()), journal, room });
+    Ok(())
+}
+
+/// Пробует запустить программу и запоминает, что помешало.
+fn try_start(app: &AppHandle) -> Option<StartupProblem> {
+    let state = app.state::<Startup>();
+    let mut problem = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    if app.try_state::<ServerState>().is_none() {
+        *problem = start_services(app).err().map(|e| StartupProblem {
+            kind: match e.1 {
+                error::ErrorKind::Damaged => "damaged",
+                error::ErrorKind::Newer => "newer",
+                _ => "other",
+            },
+            message: e.0,
+            folder: app.path().app_data_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+        });
+    }
+    problem.clone()
+}
+
+#[tauri::command]
+fn startup_problem(state: State<Startup>) -> Option<StartupProblem> {
+    state.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[tauri::command]
+fn startup_retry(app: AppHandle) -> Option<StartupProblem> {
+    try_start(&app)
+}
+
+/// Повреждённый журнал отложить в сторону и начать новый.
+#[tauri::command]
+fn startup_new_journal(app: AppHandle) -> AppResult<Option<StartupProblem>> {
+    if app.try_state::<ServerState>().is_none() {
+        journal::set_aside_damaged(&journal_path(&app)?)?;
+    }
+    Ok(try_start(&app))
+}
+
+/// Показать папку с журналом и копиями в Finder / Проводнике.
+#[tauri::command]
+fn open_data_folder(app: AppHandle) -> AppResult<()> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program).arg(app.path().app_data_dir()?).spawn()?;
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ServerInfo {
@@ -539,19 +623,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(OpenedFiles(Mutex::new(test_paths(std::env::args().skip(1)))))
         .setup(|app| {
-            let journal = Arc::new(journal::Journal::open(&app.path().app_data_dir()?.join("journal.db"))?);
-            journal.end_stale_lessons(now_ms(), STALE_LESSON_MS)?;
-            let room = room::Room::new(Some(app.handle().clone()));
-            app.manage(journal.clone());
-            app.manage(room.clone());
-
-            let listener = server::bind()?;
-            let port = listener.local_addr()?.port();
-            app.manage(ServerState { port });
-            server::spawn(listener, server::ServerCtx { app: Some(app.handle().clone()), journal, room });
+            // Ошибка здесь не должна закрывать программу: окно объяснит, что случилось.
+            app.manage(Startup(Mutex::new(None)));
+            if let Some(p) = try_start(app.handle()) {
+                eprintln!("программа не начала работу: {}", p.message);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            startup_problem,
+            startup_retry,
+            startup_new_journal,
+            open_data_folder,
             server_info,
             qr_svg,
             test_open,

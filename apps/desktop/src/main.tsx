@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
+import { StartupGate } from "./screens/StartupProblem";
 import "./style.css";
 import { applyTheme, loadTheme } from "./theme";
 
@@ -10,7 +11,9 @@ applyTheme(loadTheme());
 const render = () =>
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-      <App />
+      <StartupGate>
+        <App />
+      </StartupGate>
     </React.StrictMode>,
   );
 

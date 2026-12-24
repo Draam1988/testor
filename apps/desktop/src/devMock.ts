@@ -17,6 +17,14 @@ const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
 
 const handlers: Record<string, (args: any) => unknown> = {
+  // Экран сбоя запуска: http://localhost:1420/?startup=damaged|newer|other
+  startup_problem: () => {
+    const kind = new URLSearchParams(location.search).get("startup");
+    return kind ? { kind, message: "Ошибка базы данных: file is not a database", folder: "/Users/demo/Library/ru.testor.app" } : null;
+  },
+  startup_retry: () => null,
+  startup_new_journal: () => null,
+  open_data_folder: () => {},
   server_info: () => ({
     port: 8765,
     addresses: [{ iface: "en0", label: "Wi‑Fi", ip: "192.168.1.73", url: "http://192.168.1.73:8765" }],

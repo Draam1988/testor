@@ -25,6 +25,17 @@ import type {
   WorkSettings,
 } from "@testor/shared";
 
+/** Почему программа не смогла начать работу: журнал повреждён, создан новой версией или другой сбой. */
+export interface StartupProblem {
+  kind: "damaged" | "newer" | "other";
+  message: string;
+  folder: string;
+}
+export const startupProblem = () => invoke<StartupProblem | null>("startup_problem");
+export const startupRetry = () => invoke<StartupProblem | null>("startup_retry");
+export const startupNewJournal = () => invoke<StartupProblem | null>("startup_new_journal");
+export const openDataFolder = () => invoke<void>("open_data_folder");
+
 export const serverInfo = () => invoke<ServerInfo>("server_info");
 export const qrSvg = (text: string) => invoke<string>("qr_svg", { text });
 
