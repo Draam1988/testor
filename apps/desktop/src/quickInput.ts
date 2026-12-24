@@ -40,8 +40,11 @@ export interface ParsedQuestion {
 const RU_LETTERS = "абвгдежзиклмнопрстуфхцчшщэюя";
 const EN_LETTERS = "abcdefghijklmnopqrstuvwxyz";
 
-/** Номер вопроса в начале строки: «1.», «1)», «Вопрос 1.», «№1». */
-const QUESTION_NUM = /^\s*(?:вопрос\s*|№\s*)?(\d+)\s*[.):]\s*/i;
+/**
+ * Номер вопроса в начале строки: «1.», «1)», «1: », «Вопрос 1.», «№1».
+ * Начало примера номером не считается: «12:4 = ?», «0.5 + 0.5 = ?», «0.(3) = ?».
+ */
+const QUESTION_NUM = /^\s*(?:(?:вопрос\s*|№\s*)\d+\s*[.):]\s*|[1-9]\d*(?:\s*\)|\s*\.(?![\d(])|:(?=\s+[^\s\d]))\s*)/i;
 /** Отметка правильного ответа. */
 const CORRECT_MARK = /^[*+]\s*/;
 /** Маркер варианта: «а)», «a.», «1)», «-», «•», «–». */
@@ -141,14 +144,26 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     return { question: short, warnings: answers.length ? [] : ["Не указан верный ответ"] };
   }
 
+  const optionLines = lines.slice(firstOption);
+  // «+3» — отметка или число со знаком? Число, если верный ответ отмечен иначе или рядом другие числа со знаком.
+  const bare = optionLines.map((l) => l.replace(OPTION_MARKER, ""));
+  const plusIsSign =
+    answerSpec !== null || bare.some((l) => l.startsWith("*") || /^[-−–]\d/.test(l)) || bare.every((l) => /^\+\d/.test(l));
+
   const optionKeys: string[] = [];
-  q.options = lines.slice(firstOption).map((line) => {
+  q.options = optionLines.map((line) => {
     let rest = line;
     let correct = false;
-    if (CORRECT_MARK.test(rest)) {
+    const takeMark = () => {
+      if (!CORRECT_MARK.test(rest)) return;
+      if (/^\+\d/.test(rest)) {
+        if (plusIsSign) return;
+        warnings.push(`«${rest}»: плюс принят за отметку верного ответа. Если это число со знаком, отметьте верный ответ звёздочкой`);
+      }
       correct = true;
       rest = rest.replace(CORRECT_MARK, "");
-    }
+    };
+    takeMark();
     const m = OPTION_MARKER.exec(rest);
     let key = "";
     if (m) {
@@ -156,16 +171,16 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
       rest = rest.slice(m[0].length);
     }
     // Отметка может стоять и после маркера: «а) *3/4».
-    if (CORRECT_MARK.test(rest)) {
-      correct = true;
-      rest = rest.replace(CORRECT_MARK, "");
-    }
+    takeMark();
     optionKeys.push(key);
     return { ...newOption(), text: rest.trim(), correct };
   });
 
   // Все строки «слева = справа» — соответствие; «= текст» — лишний вариант справа.
-  if (q.options.length >= 2 && q.options.every((o) => o.text.startsWith("= ") || o.text.includes(" = "))) {
+  // Отмечен верный или слева везде одно и то же («x = 1», «x = 2») — это выбор ответа.
+  const lefts = q.options.filter((o) => !o.text.startsWith("= ")).map((o) => o.text.split(" = ")[0].trim());
+  const isChoice = answerSpec !== null || q.options.some((o) => o.correct) || (lefts.length > 1 && lefts.every((l) => l === lefts[0]));
+  if (!isChoice && q.options.length >= 2 && q.options.every((o) => o.text.startsWith("= ") || o.text.includes(" = "))) {
     const pairs = [];
     const extras = [];
     for (const o of q.options) {
@@ -244,8 +259,18 @@ function parseCloze(lines: string[]): ParsedQuestion {
   return { question: q, warnings: gaps.length ? [] : ["Нет ни одного пропуска"] };
 }
 
-/** «а, в» / «1 3» / «B» → отметить соответствующие варианты правильными. */
+/** «а, в» / «1 3» / «B» / «Париж» → отметить соответствующие варианты правильными. */
 function applyAnswerSpec(q: Question, keys: string[], spec: string, warnings: string[]) {
+  const same = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ").replace(/\.$/, "");
+  const byText = (s: string) => q.options.findIndex((o) => same(o.text) === same(s));
+
+  // Ответ записан текстом вариантов: «Париж», «0,5; 1/2». Метка варианта важнее текста.
+  const whole = byText(spec) >= 0 ? [spec] : spec.split(";").filter((s) => s.trim());
+  if (whole.every((s) => byText(s) >= 0 && !/^[a-zа-яё\d]+$/i.test(s.trim()))) {
+    whole.forEach((s) => (q.options[byText(s)].correct = true));
+    return;
+  }
+
   const tokens = spec
     .toLowerCase()
     .split(/[\s,;]+/)
@@ -258,6 +283,14 @@ function applyAnswerSpec(q: Question, keys: string[], spec: string, warnings: st
       if (/^\d+$/.test(token)) index = Number(token) - 1;
       else if (token.length === 1 && RU_LETTERS.includes(token)) index = RU_LETTERS.indexOf(token);
       else if (token.length === 1 && EN_LETTERS.includes(token)) index = EN_LETTERS.indexOf(token);
+      // «Ответ: 4» при вариантах 2, 4, 5, 3 — это «4», а не четвёртый вариант.
+      const text = byText(token);
+      if (text >= 0) {
+        if (index >= 0 && index < q.options.length && index !== text) {
+          warnings.push(`«Ответ: ${token}» — отмечен вариант «${q.options[text].text}», а не ${index + 1}-й по счёту. Проверьте`);
+        }
+        index = text;
+      }
     }
     if (index >= 0 && index < q.options.length) q.options[index].correct = true;
     else warnings.push(`В строке «Ответ» не найден вариант «${token}»`);
