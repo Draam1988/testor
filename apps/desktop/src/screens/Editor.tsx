@@ -631,7 +631,7 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
         />
       )}
       {quickInput && <QuickInput onAdd={addParsed} onClose={() => setQuickInput(false)} />}
-      {printing && <PrintView doc={doc} onClose={() => setPrinting(false)} />}
+      {printing && <PrintView doc={fullDoc} onClose={() => setPrinting(false)} />}
       {preview && <Preview doc={doc} startIndex={index} onClose={() => setPreview(false)} />}
       {dialog}
     </div>

@@ -24,11 +24,10 @@
 .print-hint { font-weight: 400; font-size: 0.9em; }
 .print-img { display: block; max-height: 60mm; max-width: 100%; margin: 4px 0; }
 .print-options { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 4px 0 0 18px; }
-.print-opt { white-space: nowrap; }
+.print-opt { max-width: 100%; overflow-wrap: anywhere; break-inside: avoid; }
 .print-opt img { max-height: 30mm; vertical-align: middle; }
 .print-circle, .print-box { display: inline-block; width: 0.8em; height: 0.8em; border: 1px solid #000; vertical-align: -0.1em; }
 .print-circle { border-radius: 50%; }
-.print-box.wide { width: 1.4em; }
 .print-answer { margin: 6px 0 0 18px; display: flex; align-items: flex-end; gap: 8px; }
 .print-match { margin-left: 18px; }
 .print-match-right { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-bottom: 6px; }

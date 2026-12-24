@@ -88,6 +88,7 @@ export function paperQuestion(q: Question, seed: number, shuffle: boolean): Pape
       for (let k = 1; shown.map((i) => i.id).join("|") === ids && items.length > 1 && k < 10; k++) {
         shown = seededShuffle(items, s + k);
       }
+      if (shown.map((i) => i.id).join("|") === ids) shown = [...items].reverse();
       return { kind: "ordering", items: shown };
     }
     case "cloze":

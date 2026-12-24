@@ -204,7 +204,7 @@ function typeHint(q: Question): string {
     case "multiple":
       return "несколько ответов";
     case "ordering":
-      return "впишите номера по порядку";
+      return "запишите номера в правильном порядке";
     case "matching":
       return "впишите букву";
     default:
@@ -266,14 +266,19 @@ function PaperBodyView({
       );
     case "ordering":
       return (
-        <div className="print-options">
-          {body.items.map((it) => (
-            <span key={it.id} className="print-opt">
-              <span className="print-box wide" /> <MathText text={it.text} />
-              {image(it.imageId)}
-            </span>
-          ))}
-        </div>
+        <>
+          <div className="print-options">
+            {body.items.map((it, i) => (
+              <span key={it.id} className="print-opt">
+                <b>{i + 1})</b> <MathText text={it.text} />
+                {image(it.imageId)}
+              </span>
+            ))}
+          </div>
+          <div className="print-answer">
+            Порядок: <span className="print-line wide" />
+          </div>
+        </>
       );
     case "cloze": {
       const d = clozeData(q);
