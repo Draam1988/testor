@@ -229,6 +229,7 @@ fn current_work(ctx: &ServerCtx, headers: &HeaderMap) -> Result<(Participant, Wo
         .transpose()?
         .flatten()
         .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+    ctx.room.heard(&participant.id);
     let work = match ctx.journal.work_for(&participant)? {
         Some((w, true)) => w,
         _ => return Err(ApiError(StatusCode::CONFLICT, "Работа уже завершена".into())),
@@ -422,9 +423,11 @@ struct ActivityRequest {
 async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<ActivityRequest>) -> ApiResult<()> {
     // На 401 и 403 телефон события больше не хранит: принять их некуда.
     let token = token(&headers).unwrap_or_default();
-    ctx.journal
+    let participant = ctx
+        .journal
         .participant_for_late_answers(token)?
         .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+    ctx.room.heard(&participant.id);
     ctx.journal
         .accept_activity_from(token, &req.work_id, &req.events, &req.page, now_ms())?
         .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Вы не участвовали в этой работе".into()))?;

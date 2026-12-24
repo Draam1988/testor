@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Телефон отзывается каждые 3 с. Молчание короче — помехи Wi‑Fi, а не обрыв.
-const GAP_AFTER_MS: u64 = 10_000;
+pub const GAP_AFTER_MS: u64 = 10_000;
 /// Наблюдение само прерывалось дольше (компьютер спал, часы перевели): судить не о чем.
 const MISSED_MS: u64 = 5_000;
 /// Как часто сохранять длину открытого обрыва: после сбоя программы останется она.
@@ -45,11 +45,27 @@ fn almost_all(n: usize, total: usize) -> bool {
     n >= 3 && n * 10 >= total * 7
 }
 
+impl Gap {
+    /// Пропал заметно раньше этого времени и до сих пор не вернулся.
+    fn before(&self, from: u64) -> bool {
+        self.closed.is_none() && self.from + TOGETHER_MS < from
+    }
+}
+
 impl ConnectionLog {
+    /// Сколько учеников было на связи к этому времени: давно пропавшие о сбое сети не говорят ничего.
+    fn online_before(&self, from: u64, working: usize) -> usize {
+        working.saturating_sub(self.gaps.iter().filter(|g| g.before(from)).count())
+    }
+
     /// `contacts` — когда программа последний раз слышала телефон участника. true — журнал изменился.
     pub fn tick(&mut self, journal: &Journal, contacts: &HashMap<String, u64>, now: u64) -> AppResult<bool> {
         journal.atomic(|| {
             let mut changed = false;
+            // Наблюдение начато заново: чьи обрывы ещё открыты в журнале, оно не помнит.
+            if self.last_tick.is_none() {
+                changed |= journal.conn().execute("UPDATE connection_gaps SET open = 0 WHERE open = 1", [])? > 0;
+            }
             if let Some(last) = self.last_tick.replace(now) {
                 if now < last || now - last > MISSED_MS {
                     for gap in self.gaps.drain(..).filter(|g| g.closed.is_none()) {
@@ -112,16 +128,25 @@ impl ConnectionLog {
             for i in 0..self.gaps.len() {
                 let from = self.gaps[i].from;
                 let together = |g: &Gap| g.from.abs_diff(from) <= TOGETHER_MS;
-                if !self.gaps[i].common && almost_all(self.gaps.iter().filter(|g| together(g)).count(), working.len()) {
+                if !self.gaps[i].common && almost_all(self.gaps.iter().filter(|g| together(g)).count(), self.online_before(from, working.len())) {
                     journal.conn().execute("UPDATE connection_gaps SET common = 1 WHERE id = ?1", params![self.gaps[i].id])?;
                     self.gaps[i].common = true;
                     changed = true;
                 }
             }
             // Сеть вернулась, почти все на связи, а этот телефон — нет: дальше это уже его обрыв.
-            let away = self.gaps.iter().filter(|g| g.closed.is_none()).count();
-            if away > 0 && away * 10 <= working.len() * 3 {
-                for gap in self.gaps.iter_mut().filter(|g| g.closed.is_none() && g.common) {
+            let back: Vec<i64> = self
+                .gaps
+                .iter()
+                .filter(|g| g.closed.is_none() && g.common)
+                .filter(|g| {
+                    let away = self.gaps.iter().filter(|o| o.closed.is_none() && !o.before(g.from)).count();
+                    away * 3 <= self.online_before(g.from, working.len())
+                })
+                .map(|g| g.id)
+                .collect();
+            if !back.is_empty() {
+                for gap in self.gaps.iter_mut().filter(|g| back.contains(&g.id)) {
                     close(journal, gap.id, now)?;
                     gap.closed = Some(now);
                     if let Some(w) = self.watched.get_mut(&gap.attempt_id) {
@@ -255,6 +280,29 @@ mod tests {
         c.run(5, &[0, 1, 2, 3, 4]);
         c.run(20, &[2, 3, 4]);
         assert_eq!(c.gaps(), [(0, 20, false, true), (1, 20, false, true)]);
+    }
+
+    #[test]
+    fn those_gone_earlier_do_not_hide_a_network_failure() {
+        let mut c = Class::new(5);
+        c.run(5, &[0, 1, 2, 3, 4]);
+        c.run(60, &[2, 3, 4]);
+        c.run(30, &[]);
+        assert_eq!(c.gaps().iter().map(|g| g.2).collect::<Vec<_>>(), [false, false, true, true, true]);
+        // Двое вернулись, третий — нет: это уже его обрыв, хотя первых двоих всё ещё нет.
+        c.run(30, &[2, 3]);
+        assert!(c.gaps().iter().any(|g| g.0 == 4 && !g.2 && g.3));
+    }
+
+    #[test]
+    fn a_new_watch_closes_forgotten_gaps() {
+        let mut c = Class::new(2);
+        c.run(5, &[0, 1]);
+        c.run(20, &[1]);
+        assert_eq!(c.gaps(), [(0, 20, false, true)]);
+        c.log = Default::default();
+        c.run(5, &[0, 1]);
+        assert!(c.gaps().len() == 1 && !c.gaps()[0].3);
     }
 
     #[test]

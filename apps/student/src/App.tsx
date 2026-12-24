@@ -21,7 +21,11 @@ export const splitName = (name: string): [string, string] => {
 
 export function App() {
   const { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt } = useRoom();
-  useActivity(token, state?.work?.id ?? null, !!state?.work?.active && state.work.myStatus === "in_progress", clockOffset);
+  /** Работа, вопросы которой уже на экране. */
+  const [opened, setOpened] = useState<string | null>(null);
+  const work = state?.work;
+  const tracking = !!work?.active && (work.myStatus === "in_progress" || (work.myStatus === null && opened === `${work.id}:${token}`));
+  useActivity(token, work?.id ?? null, tracking, clockOffset);
   const openWork = state?.me && state.work?.active && (state.work.myStatus === null || state.work.myStatus === "in_progress") ? state.work.id : null;
   const late = useLateAnswers(token, openWork, state !== null, refresh);
   /** Доставленное по другим работам: у текущей число знает сервер. */
@@ -109,6 +113,7 @@ export function App() {
           deadlineAt={work.deadlineAt}
           clockOffset={clockOffset}
           online={online}
+          onOpened={(id) => setOpened(`${id}:${token}`)}
           onFinished={refresh}
         />
       );

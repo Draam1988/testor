@@ -9,6 +9,12 @@ pub struct ActivityEvent { pub id: String, pub at: u64, pub hidden: bool }
 
 /// Часы телефона и счётчик разошлись больше — времени телефона верить нельзя.
 const CLOCK_DRIFT_MS: u64 = 5_000;
+/// Короче — перезагрузка страницы или переход между вкладками.
+const BRIEF_MS: u64 = 1_000;
+/// Столько запрос мог идти до программы. Больше — скорее перевели часы компьютера.
+const MAX_DELAY_MS: u64 = 30_000;
+/// Столько страница ждёт ответа на запрос; потом шлёт заново.
+const REQUEST_MS: u64 = 10_000;
 
 /// Один уход со страницы.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +26,8 @@ pub struct Leave {
     /// Мог длиться и столько: счётчик страницы, возможно, стоял.
     pub max_ms: Option<u64>,
     pub clock_wrong: bool,
+    /// Перезагрузка страницы, переход между вкладками.
+    pub brief: bool,
     pub question_id: Option<String>,
 }
 
@@ -119,7 +127,15 @@ impl Journal {
                 let at = match by_counter {
                     // Счётчик мог стоять, пока телефон спал: тогда событие было раньше, чем выходит по
                     // нему. После конца попытки такое событие пропало бы — верим часам.
-                    Some(at) if end.is_some_and(|end| at > end) => by_phone.unwrap_or(end.unwrap_or(now)),
+                    // Но не раньше, чем насчитал счётчик от прежнего события: убежать вперёд он не может.
+                    Some(at) if end.is_some_and(|end| at > end) => {
+                        let floor: Option<i64> = tx.query_row(
+                            "SELECT MAX(at + ?3 - mono) FROM activity_events WHERE attempt_id = ?1 AND load_id = ?2 AND mono <= ?3",
+                            params![attempt.id, load, mono],
+                            |r| r.get(0),
+                        )?;
+                        by_phone.unwrap_or(end.unwrap_or(now)).max(floor.unwrap_or(0) as u64)
+                    }
                     Some(at) => at.max(attempt.started_at),
                     None => {
                         // Прежняя загрузка кончилась раньше, чем началась нынешняя.
@@ -159,12 +175,23 @@ impl Journal {
 
     /// Время события по счётчику страницы — в часах программы. None — опереться не на что.
     fn place_by_counter(&self, attempt_id: &str, load: &str, mono: i64, page: &PageClock, now: u64) -> AppResult<Option<u64>> {
+        let own = short(&page.load) == Some(load);
+        if let (true, Some(sent)) = (own, page.mono) {
+            // Прежнее событие стоит позже, чем выходит по нынешнему: его запрос дольше шёл по сети.
+            let at = now.saturating_sub(sent.saturating_sub(mono as u64)) as i64;
+            self.conn().execute(
+                "UPDATE activity_events SET reported_at = COALESCE(reported_at, at),
+                     at = MAX(?4 - (?3 - mono), (SELECT started_at FROM attempts WHERE id = ?1))
+                 WHERE attempt_id = ?1 AND load_id = ?2 AND mono < ?3
+                   AND at > ?4 - (?3 - mono) AND at <= ?4 - (?3 - mono) + ?5",
+                params![attempt_id, load, mono, at, MAX_DELAY_MS as i64],
+            )?;
+        }
         let near = |sql: &str| -> AppResult<Option<(i64, i64)>> {
             Ok(self.conn().query_row(sql, params![attempt_id, load, mono], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
         };
         let before = near("SELECT at, mono FROM activity_events WHERE attempt_id = ?1 AND load_id = ?2 AND mono <= ?3 ORDER BY mono DESC, at DESC LIMIT 1")?;
         let after = near("SELECT at, mono FROM activity_events WHERE attempt_id = ?1 AND load_id = ?2 AND mono > ?3 ORDER BY mono, at LIMIT 1")?;
-        let own = short(&page.load) == Some(load);
         let at = match (page.mono, before, after) {
             // Страница ещё открыта и шлёт сама: событие было столько назад, сколько насчитал счётчик.
             (Some(sent), ..) if own => now.saturating_sub(sent.saturating_sub(mono as u64)) as i64,
@@ -192,7 +219,7 @@ impl Journal {
         let end = attempt_end(attempt, work, now);
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT at, hidden, reported_at, load_id, question_id FROM activity_events WHERE attempt_id = ?1
+            "SELECT at, hidden, reported_at, load_id, question_id, received_at, mono FROM activity_events WHERE attempt_id = ?1
              ORDER BY at, COALESCE(mono, 0), COALESCE(reported_at, at), event_id",
         )?;
         let events = stmt.query_map([&attempt.id], |r| {
@@ -202,13 +229,19 @@ impl Journal {
                 r.get::<_, Option<i64>>(2)?,
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
             ))
         })?;
         let mut leaves: Vec<Leave> = Vec::new();
         // Открытый уход: его начало по телефону и сбито ли оно (для событий без счётчика).
-        let mut open: Option<(i64, Option<i64>)> = None;
-        // До этого времени страница точно была на экране.
+        let mut open: Option<(i64, Option<i64>, Option<i64>)> = None;
+        // Загрузка и счётчик, при которых начался уход.
+        let mut left_page: Option<(Option<String>, Option<i64>)> = None;
+        // Когда страница точно была на экране: по событиям, пришедшим раньше нынешнего пакета. Времена
+        // внутри пакета отсчитаны одним счётчиком: стоял он — сбиты все.
         let mut seen = attempt.started_at;
+        let mut last_shown: Option<(u64, Option<i64>)> = None;
         // События со сбитыми часами из одного пакета стоят на одном времени получения. Их уходы
         // вместе не длиннее промежутка от предыдущего времени до этого.
         let (mut group, mut group_from) = (attempt.started_at, attempt.started_at);
@@ -216,7 +249,7 @@ impl Journal {
         // Вкладка, которую ученик видел последней. Скрытие другой вкладки — не уход.
         let mut shown: Option<Option<String>> = None;
         for event in events {
-            let (at, hidden, reported, load, question_id) = event?;
+            let (at, hidden, reported, load, question_id, received, mono) = event?;
             if at > end { continue; }
             if !hidden {
                 shown = Some(load.clone());
@@ -227,14 +260,19 @@ impl Journal {
             // Поправка на сбитые часы нужна только событиям без счётчика страницы.
             let shifted = reported.filter(|_| load.is_none());
             let at = at.max(attempt.started_at);
+            if !hidden {
+                if let Some((t, _)) = last_shown.filter(|(_, r)| *r != received) { seen = t; }
+                last_shown = Some((at, received));
+            }
             if at != group { (group_from, group) = (group, at); }
             match (hidden, open) {
                 (true, None) => {
-                    leaves.push(Leave { from: at, to: None, ms: end.saturating_sub(at), max_ms: None, clock_wrong: false, question_id });
-                    open = Some((said, shifted));
+                    leaves.push(Leave { from: at, to: None, ms: end.saturating_sub(at), max_ms: None, clock_wrong: false, brief: false, question_id });
+                    open = Some((said, shifted, received));
+                    left_page = Some((load, mono));
                     if from != group_from { (from, spent) = (group_from, 0); }
                 }
-                (false, Some((left_said, left))) => {
+                (false, Some((left_said, left, left_received))) => {
                     let Some(leave) = leaves.last_mut() else { continue };
                     leave.to = Some(at);
                     leave.ms = match (left, shifted) {
@@ -247,16 +285,25 @@ impl Journal {
                         _ => at.saturating_sub(leave.from),
                     };
                     let by_phone = said.saturating_sub(left_said);
+                    // Счётчик и часы телефона согласны, а у программы вышло больше: возврат дольше шёл по сети.
+                    if let (Some((left_load, Some(m))), Some(mono)) = (left_page.take(), mono) {
+                        let counted = mono.saturating_sub(m).max(0) as u64;
+                        if left_load == load && by_phone.abs_diff(counted as i64) < BRIEF_MS && leave.ms > counted && leave.ms - counted <= REQUEST_MS {
+                            leave.ms = counted;
+                            leave.to = Some(leave.from + counted);
+                        }
+                    }
                     leave.clock_wrong = by_phone.abs_diff(leave.ms as i64) > CLOCK_DRIFT_MS;
                     // Телефон называет больше: либо перевели часы, либо счётчик стоял во сне. Дольше, чем
                     // от последнего раза, когда страница была на экране, уход длиться не мог.
                     let limit = (by_phone.max(0) as u64).min(at.saturating_sub(seen));
-                    leave.max_ms = (leave.clock_wrong && limit > leave.ms + CLOCK_DRIFT_MS).then_some(limit);
+                    // Об уходе программа узнала раньше, чем ученик вернулся: длительность она измерила сама.
+                    let measured = load.is_some() && left_received.is_some_and(|t| t < at as i64);
+                    leave.brief = leave.ms < BRIEF_MS && (measured || by_phone.unsigned_abs() < BRIEF_MS);
+                    leave.max_ms = (!measured && leave.clock_wrong && limit > leave.ms + CLOCK_DRIFT_MS).then_some(limit);
                     open = None;
-                    seen = at;
                 }
-                (false, None) => seen = at,
-                (true, Some(_)) => {}
+                (false, None) | (true, Some(_)) => {}
             }
         }
         Ok(leaves)

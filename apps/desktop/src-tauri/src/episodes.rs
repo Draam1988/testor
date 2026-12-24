@@ -1,14 +1,12 @@
 //! Эпизоды: что учитель видит об отсутствии ученика. Складываются из рассказа телефона
 //! (уходы со страницы) и наблюдения программы (обрывы связи).
 use crate::activity::attempt_end;
+use crate::connection::GAP_AFTER_MS;
 use crate::error::AppResult;
 use crate::journal::Journal;
 use crate::works::{Attempt, AttemptStatus, Work};
 use rusqlite::params;
 use serde::Serialize;
-
-/// Короче — перезагрузка страницы или переход между вкладками: считается отдельно.
-const SHORT_LEAVE_MS: u64 = 1_000;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -29,10 +27,22 @@ pub struct Episode {
 }
 
 impl Episode {
-    fn short(&self) -> bool {
-        self.ended_at.is_some()
-            && self.offline_ms.is_none()
-            && self.hidden_max_ms.or(self.hidden_ms).is_some_and(|ms| ms < SHORT_LEAVE_MS)
+    /// Уход и обрыв пересеклись. Два ухода подряд без обрыва между ними — разные эпизоды.
+    fn touches(&self, next: &Episode) -> bool {
+        (self.offline_ms.is_some() || next.offline_ms.is_some()) && self.ended_at.is_none_or(|t| t >= next.started_at)
+    }
+
+    fn join(&mut self, next: Episode) {
+        let sum = |a: Option<u64>, b: Option<u64>| a.map_or(b, |a| Some(a + b.unwrap_or(0)));
+        self.hidden_max_ms = match (self.hidden_max_ms, next.hidden_max_ms) {
+            (None, None) => None,
+            (a, b) => sum(a.or(self.hidden_ms), b.or(next.hidden_ms)),
+        };
+        self.hidden_ms = sum(self.hidden_ms, next.hidden_ms);
+        self.offline_ms = sum(self.offline_ms, next.offline_ms);
+        self.ended_at = self.ended_at.zip(next.ended_at).map(|(a, b)| a.max(b));
+        self.clock_wrong |= next.clock_wrong;
+        self.question = self.question.or(next.question);
     }
 }
 
@@ -46,9 +56,11 @@ pub struct Watch {
     pub approximate: bool,
     /// Короткие уходы: перезагрузка, переход между вкладками.
     pub short: u32,
-    /// Обрывы связи без ухода со страницы.
+    /// Обрывы, которые уходом со страницы не объясняются, и их длительность за вычетом уходов.
     pub gaps: u32,
     pub offline_ms: u64,
+    /// Сбой сети: связь пропала почти у всех сразу.
+    pub network_ms: u64,
     /// Сейчас: страница скрыта / нет связи — с какого времени.
     pub hidden_since: Option<u64>,
     pub offline_since: Option<u64>,
@@ -64,8 +76,11 @@ impl Journal {
         let running = attempt.status == AttemptStatus::InProgress && work.ended_at.is_none();
         let found = self.leaves(attempt, work, now)?;
         let still_hidden = found.last().filter(|l| l.to.is_none()).map(|l| l.from);
+        // Короткий уход обрыва не объясняет и сам эпизодом не считается.
+        let short = found.iter().filter(|l| l.brief).count() as u32;
         let mut episodes: Vec<Episode> = found
             .into_iter()
+            .filter(|l| !l.brief)
             .map(|l| Episode {
                 started_at: l.from,
                 ended_at: l.to.or((!running).then_some(end)),
@@ -79,58 +94,58 @@ impl Journal {
                     .map(|i| i as u32 + 1),
             })
             .collect();
-        let gaps: Vec<(u64, u64, bool)> = self
+        let gaps: Vec<(u64, u64, bool, bool)> = self
             .conn()
-            .prepare("SELECT started_at, ended_at, open FROM connection_gaps WHERE attempt_id = ?1 AND common = 0 ORDER BY started_at, id")?
-            .query_map(params![attempt.id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get(2)?)))?
+            .prepare("SELECT started_at, ended_at, open, common FROM connection_gaps WHERE attempt_id = ?1 ORDER BY started_at, id")?
+            .query_map(params![attempt.id], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
-        let mut watch = Watch::default();
+        let mut watch = Watch { hidden_since: still_hidden.filter(|_| running), short, ..Default::default() };
+        for e in &episodes {
+            watch.leaves += 1;
+            watch.hidden_ms += e.hidden_ms.unwrap_or(0);
+            watch.approximate |= e.hidden_max_ms.is_some();
+        }
         let leaves = episodes.len();
-        for (from, to, open) in gaps {
+        for (from, to, open, common) in gaps {
             let open = open && running;
             let (from, to) = (from.max(attempt.started_at), if open { end } else { to.min(end) });
             if from >= to {
                 continue;
             }
-            let ms = to - from;
             if open {
                 watch.offline_since = Some(from);
             }
-            // Пересёкся с уходом — тот же эпизод: ушёл, и телефон замолчал.
-            match episodes[..leaves].iter_mut().find(|e| e.started_at <= to && e.ended_at.is_none_or(|t| t >= from)) {
-                Some(e) => {
-                    e.started_at = e.started_at.min(from);
-                    e.ended_at = if open { None } else { e.ended_at.map(|t| t.max(to)) };
-                    *e.offline_ms.get_or_insert(0) += ms;
-                }
-                None => {
-                    watch.gaps += 1;
-                    watch.offline_ms += ms;
-                    episodes.push(Episode {
-                        started_at: from,
-                        ended_at: (!open).then_some(to),
-                        hidden_ms: None,
-                        hidden_max_ms: None,
-                        offline_ms: Some(ms),
-                        clock_wrong: false,
-                        question: None,
-                    });
-                }
+            if common {
+                watch.network_ms += to - from;
+                continue;
             }
-        }
-        if running {
-            watch.hidden_since = still_hidden;
-        }
-        let all = episodes.len();
-        episodes.retain(|e| !e.short());
-        watch.short = (all - episodes.len()) as u32;
-        for e in episodes.iter().filter(|e| e.hidden_ms.is_some()) {
-            watch.leaves += 1;
-            watch.hidden_ms += e.hidden_ms.unwrap_or(0);
-            watch.approximate |= e.hidden_max_ms.is_some();
+            // Сколько телефон молчал, пока страница, по его же словам, была на экране.
+            let explained: u64 = episodes[..leaves]
+                .iter()
+                .map(|e| e.ended_at.unwrap_or(end).min(to).saturating_sub(e.started_at.max(from)))
+                .sum();
+            let alone = (to - from).saturating_sub(explained);
+            watch.offline_ms += alone;
+            if alone >= GAP_AFTER_MS || explained == 0 {
+                watch.gaps += 1;
+            }
+            episodes.push(Episode {
+                started_at: from,
+                ended_at: (!open).then_some(to),
+                hidden_ms: None,
+                hidden_max_ms: None,
+                offline_ms: Some(to - from),
+                clock_wrong: false,
+                question: None,
+            });
         }
         episodes.sort_by_key(|e| e.started_at);
-        watch.episodes = episodes;
+        for e in episodes {
+            match watch.episodes.last_mut() {
+                Some(last) if last.touches(&e) => last.join(e),
+                _ => watch.episodes.push(e),
+            }
+        }
         Ok(watch)
     }
 }
@@ -168,8 +183,12 @@ mod tests {
                     PhoneEvent { event, load: Some("a".into()), mono: Some(mono), question: Some(question.clone()) }
                 })
                 .collect();
+            self.send_late(sent, &events, sent);
+        }
+        /// То же, но запрос дошёл в `arrived` секунд.
+        fn send_late(&self, sent: u64, events: &[PhoneEvent], arrived: u64) {
             let page = PageClock { load: Some("a".into()), mono: Some(sent * 1000) };
-            self.j.record_activity_until(&self.attempt, &events, &page, None, 100_000 + sent * 1000).unwrap();
+            self.j.record_activity_until(&self.attempt, events, &page, None, 100_000 + arrived * 1000).unwrap();
         }
         fn gap(&self, from: u64, to: u64, open: bool, common: bool) {
             self.j
@@ -213,10 +232,85 @@ mod tests {
         let w = p.watch(300);
         assert_eq!((w.leaves, w.hidden_ms, w.gaps, w.offline_ms), (1, 40_000, 1, 40_000));
         assert_eq!(w.episodes.iter().map(|e| (e.hidden_ms, e.offline_ms)).collect::<Vec<_>>(), [(Some(40_000), Some(37_000)), (None, Some(40_000))]);
+        assert_eq!(w.network_ms, 60_000);
         // Обрыв, который ещё длится.
         p.gap(290, 295, true, false);
         let w = p.watch(310);
         assert_eq!((w.offline_since, w.episodes[2].offline_ms, w.episodes[2].ended_at), (Some(390_000), Some(20_000), None));
+    }
+
+    #[test]
+    fn short_leave_does_not_hide_a_long_gap() {
+        // Три секунды в настройках — и четверть часа без связи.
+        let p = Phone::new();
+        p.send(1000, &[(0.0, 0, false), (10.0, 0, true), (13.0, 0, false), (950.0, 0, true), (950.4, 0, false)]);
+        p.gap(11, 911, false, false);
+        p.gap(940, 980, false, false);
+        let w = p.watch(1000);
+        assert_eq!((w.leaves, w.short, w.gaps, w.offline_ms), (1, 1, 2, 938_000));
+        assert_eq!(w.episodes.iter().map(|e| (e.hidden_ms, e.offline_ms)).collect::<Vec<_>>(), [(Some(3000), Some(900_000)), (None, Some(40_000))]);
+        // Два ухода внутри одного обрыва — один эпизод.
+        let p = Phone::new();
+        p.send(60, &[(0.0, 0, false), (10.0, 0, true), (20.0, 0, false), (30.0, 0, true), (40.0, 0, false)]);
+        p.gap(5, 45, false, false);
+        let w = p.watch(60);
+        assert_eq!((w.leaves, w.gaps, w.offline_ms, w.episodes.len()), (2, 1, 20_000, 1));
+        assert_eq!((w.episodes[0].hidden_ms, w.episodes[0].offline_ms, w.episodes[0].ended_at), (Some(20_000), Some(40_000), Some(145_000)));
+    }
+
+    #[test]
+    fn slow_network_does_not_shorten_a_leave() {
+        let p = Phone::new();
+        p.send(1, &[(0.0, 0, false)]);
+        let hide = PhoneEvent {
+            event: ActivityEvent { id: "h".into(), at: 110_000, hidden: true },
+            load: Some("a".into()),
+            mono: Some(10_000),
+            question: None,
+        };
+        p.send_late(10, &[hide.clone()], 15);
+        p.send(16, &[(16.0, 0, false)]);
+        let w = p.watch(20);
+        assert_eq!((w.leaves, w.hidden_ms, w.short), (1, 6000, 0));
+        // Дольше шёл возврат.
+        let q = Phone::new();
+        q.send(10, &[(0.0, 0, false), (10.0, 0, true)]);
+        q.send(11, &[]);
+        let back = PhoneEvent {
+            event: ActivityEvent { id: "b".into(), at: 110_500, hidden: false },
+            load: Some("a".into()),
+            mono: Some(10_500),
+            question: None,
+        };
+        q.send_late(11, &[back], 17);
+        let w = q.watch(20);
+        assert_eq!((w.leaves, w.short, w.hidden_since), (0, 1, None));
+        // Повтор уже сдвинутого события принимается как прежний.
+        p.send_late(17, &[hide], 17);
+        assert_eq!(p.watch(20).hidden_ms, 6000);
+    }
+
+    #[test]
+    fn clock_set_back_does_not_erase_the_last_leave() {
+        let p = Phone::new();
+        p.send(30, &[(0.0, 100, false), (30.0, 100, true)]);
+        p.j.submit_attempt(&p.work, &p.attempt, 220_000).unwrap();
+        p.send(140, &[(140.0, 0, false)]);
+        let w = p.watch(200);
+        assert_eq!((w.leaves, w.hidden_ms, w.short), (1, 90_000, 0));
+    }
+
+    #[test]
+    fn open_gap_ends_when_the_program_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let mut p = Phone::new();
+        p.gap(10, 40, true, false);
+        p.j.conn().execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+        assert_eq!(p.watch(100).offline_ms, 90_000);
+        p.j = Journal::open(&path).unwrap();
+        let w = p.watch(100);
+        assert_eq!((w.offline_ms, w.offline_since, w.gaps), (30_000, None, 1));
     }
 
     #[test]
@@ -231,6 +325,21 @@ mod tests {
         let p = Phone::new();
         p.send(120, &[(0.0, 0, false), (20.0, 0, true), (24.0, 3600, false)]);
         assert_eq!(p.watch(130).episodes[0].hidden_max_ms, Some(24_000));
+        // Два ухода одним пакетом, во втором счётчик стоял: предел считается не от первого возврата.
+        let p = Phone::new();
+        p.send(100, &[(0.0, 0, false), (30.0, 0, true), (35.0, 0, false), (40.0, 0, true), (41.0, 39, false)]);
+        assert_eq!(p.watch(110).episodes[1].hidden_max_ms, Some(40_000));
+        // Об уходе узнали сразу: часы врут, но длительность программа измерила сама.
+        let p = Phone::new();
+        p.send(1800, &[(0.0, 0, false), (1800.0, 0, true)]);
+        p.send(1806, &[(1806.0, 3600, false)]);
+        let e = p.watch(1810).episodes.remove(0);
+        assert_eq!((e.hidden_ms, e.hidden_max_ms, e.clock_wrong), (Some(6000), None, true));
+        // Счётчик стоял почти весь уход: в короткие он не попадает.
+        let p = Phone::new();
+        p.send(120, &[(0.0, 0, false), (20.0, 0, true), (20.3, 5, false)]);
+        let w = p.watch(130);
+        assert_eq!((w.leaves, w.short), (1, 0));
         // Часы перевели назад: длительность известна по счётчику, часам веры нет.
         let p = Phone::new();
         p.send(120, &[(0.0, 100, false), (20.0, 100, true), (24.0, 0, false)]);

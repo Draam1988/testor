@@ -202,6 +202,8 @@ CREATE TABLE connection_gaps (
     common INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX connection_gaps_attempt ON connection_gaps(attempt_id, started_at);
+", "
+CREATE INDEX activity_events_load ON activity_events(attempt_id, load_id, mono);
 "];
 
 pub struct Journal {

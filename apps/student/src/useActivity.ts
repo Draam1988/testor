@@ -73,7 +73,10 @@ export function useActivity(token: string | null, workId: string | null, active:
     document.addEventListener("resume", changed);
     window.addEventListener("pageshow", changed);
     window.addEventListener("online", online);
-    const retry = setInterval(flush, 2000);
+    const retry = setInterval(() => {
+      if (active && queue && document.visibilityState === "visible") queue.reclaim(Date.now() + offset.current, { load, mono: mono(), question });
+      void flush();
+    }, 2000);
     return () => {
       clearInterval(retry);
       document.removeEventListener("visibilitychange", changed);

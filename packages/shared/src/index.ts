@@ -511,9 +511,11 @@ export interface Watch {
   approximate: boolean;
   /** Перезагрузка страницы, переход между вкладками. */
   short: number;
-  /** Обрывы без ухода со страницы. */
+  /** Обрывы, которые уходом не объясняются; длительность — за вычетом уходов. */
   gaps: number;
   offlineMs: number;
+  /** Сбой сети: связь пропала почти у всех сразу. */
+  networkMs: number;
   hiddenSince: number | null;
   offlineSince: number | null;
   episodes: Episode[];

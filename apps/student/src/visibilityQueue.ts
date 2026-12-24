@@ -48,12 +48,20 @@ export class VisibilityQueue {
     this.read();
     // У другой вкладки своё состояние: сервер сам решает, какую из них ученик видит.
     if (this.state.lastHidden === hidden && this.state.lastLoad === page?.load) return;
-    const at = Math.max(Math.round(now), this.state.lastAt + 1);
+    const next = Math.max(Math.round(now), this.state.lastAt + 1);
+    // Порядок событий сервер берёт из счётчика страницы, поэтому время — как есть: после перевода
+    // часов назад «на 1 мс позже прежнего» было бы неправдой. Без счётчика порядок держит время.
+    const at = page ? Math.max(0, Math.round(now)) : next;
     this.state.events.push({ id: `${at}-${Math.random().toString(36).slice(2)}`, at, hidden, ...page });
-    this.state.lastAt = at;
+    this.state.lastAt = next;
     this.state.lastHidden = hidden;
     this.state.lastLoad = page?.load;
     this.persist();
+  }
+  /** Страница видна, а последней скрылась другая вкладка: ученик работает здесь. */
+  reclaim(now: number, page: PageMoment) {
+    this.read();
+    if (this.state.lastHidden === true && this.state.lastLoad !== page.load) this.record(false, now, page);
   }
   batch() { this.read(); return this.state.events.slice(0, 100); }
   acknowledge(ids: string[]) {

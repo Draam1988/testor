@@ -27,10 +27,12 @@ interface Props {
   clockOffset: number;
   /** Связь с программой учителя (для строки «ответы сохраняются»). */
   online: boolean;
+  /** Вопросы на экране. */
+  onOpened: (workId: string) => void;
   onFinished: () => void;
 }
 
-export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished }: Props) {
+export function WorkScreen({ token, deadlineAt, clockOffset, online, onOpened, onFinished }: Props) {
   const [work, setWork] = useState<WorkPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
@@ -67,7 +69,8 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
         setAnswers({ ...w.answers, ...pending.current });
         workRef.current = w;
         setWork(w);
-        onFinished(); // Refresh attempt status after opening it (starts visibility tracking).
+        onOpened(w.workId); // Учёт уходов начинается сразу: ответ о состоянии может и не дойти.
+        onFinished();
         flush();
       })
       .catch((e) => {

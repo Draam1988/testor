@@ -14,7 +14,7 @@
 | Команды проверок, отладочный сервер, CI | [checks.md](checks.md) | перед коммитом |
 | Уроки, коды, участники, работы, попытки, таймер | [lessons-works.md](lessons-works.md) | `lessons.rs`, `works.rs`, `room.rs` |
 | Проверка ответов, баллы, оценки, показ результата | [grading.md](grading.md) | `answer_check.rs`, `works.rs`, `reports.rs` |
-| Контроль ухода со страницы, связи и интернета | [integrity.md](integrity.md) | `activity.rs`, `useActivity.ts`, `visibilityQueue.ts` |
+| Контроль ухода со страницы, связи и интернета | [integrity.md](integrity.md) | `activity.rs`, `connection.rs`, `episodes.rs`, `useActivity.ts`, `visibilityQueue.ts` |
 | HTTP API и WebSocket телефона | [student-api.md](student-api.md) | `server.rs`, `api.ts`, `useRoom.ts` |
 | Сайт ученика: экраны, хранение, офлайн | [student-site.md](student-site.md) | `apps/student` |
 | Окно учителя: экраны, команды, события | [teacher-ui.md](teacher-ui.md) | `apps/desktop/src`, `lib.rs` |
