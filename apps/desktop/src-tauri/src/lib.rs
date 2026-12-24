@@ -14,6 +14,7 @@ mod net;
 mod race_tests;
 mod recent;
 mod reports;
+mod resets;
 mod room;
 mod server;
 mod test_file;
@@ -426,10 +427,10 @@ fn participant_remove(
     j: State<Arc<journal::Journal>>,
     room: State<Arc<room::Room>>,
     participant_id: String,
-    start_over: bool,
+    start_over_work: Option<String>,
 ) -> AppResult<()> {
-    if start_over {
-        j.remove_and_discard(&participant_id)?;
+    if let Some(work_id) = start_over_work {
+        j.remove_and_discard(&participant_id, &work_id)?;
     } else {
         j.remove_participant(&participant_id)?;
     }

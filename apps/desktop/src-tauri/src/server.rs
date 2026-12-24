@@ -396,13 +396,11 @@ struct LateResponse {
 /// Ответы, которые телефон не успел отправить до конца работы. Работает и после урока.
 async fn work_late(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<LateRequest>) -> ApiResult<LateResponse> {
     use crate::late_answers::LateOutcome;
-    let participant = token(&headers)
-        .map(|t| ctx.journal.participant_for_late_answers(t))
-        .transpose()?
-        .flatten()
-        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+    let unknown = || ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into());
+    let token = token(&headers).ok_or_else(unknown)?;
+    // Испорченный ответ не должен потерять остальные.
     let answers = req.answers.into_iter().filter_map(|(id, v)| Some((id, serde_json::from_value(v).ok()?))).collect();
-    let outcome = ctx.journal.save_late_answers(&participant, &req.work_id, &answers, now_ms())?;
+    let outcome = ctx.journal.accept_late_answers(token, &req.work_id, answers, now_ms())?.ok_or_else(unknown)?;
     ctx.room.notify_teacher();
     Ok(Json(match outcome {
         LateOutcome::StillOpen => LateResponse { open: true, not_counted: 0 },
@@ -417,13 +415,14 @@ struct ActivityRequest {
     events: Vec<crate::activity::ActivityEvent>,
 }
 async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<ActivityRequest>) -> ApiResult<()> {
-    let participant = token(&headers).map(|t| ctx.journal.participant_for_activity(t)).transpose()?.flatten()
+    // На 401 и 403 телефон события больше не хранит: принять их некуда.
+    let token = token(&headers).unwrap_or_default();
+    ctx.journal
+        .participant_for_late_answers(token)?
         .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
-    let work = ctx.journal.work(&req.work_id)?.filter(|w| w.lesson_id == participant.lesson_id)
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Работа не найдена".into()))?;
-    let attempt = ctx.journal.attempt(&work.id, &participant.id)?
+    ctx.journal
+        .accept_activity(token, &req.work_id, &req.events, now_ms())?
         .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Вы не участвовали в этой работе".into()))?;
-    ctx.journal.record_activity(&attempt, &work, &req.events, now_ms())?;
     ctx.room.notify_teacher();
     Ok(Json(()))
 }

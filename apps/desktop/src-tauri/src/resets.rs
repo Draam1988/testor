@@ -1,0 +1,348 @@
+//! Сброс подписи и возвращение ученика: что переходит к новой подписи, а что нет.
+//!
+//! «Продолжит» — тот же ученик: попытки, уходы, предупреждения и выданные работы переходят к
+//! вошедшему под тем же именем, запоздавшие запросы старого телефона идут туда же.
+//! «Начать заново» — под именем писал другой: попытка исключена, цепочка обрывается.
+
+use crate::activity::ActivityEvent;
+use crate::answer::Answer;
+use crate::error::{AppError, AppResult};
+use crate::journal::{sort_key, Journal};
+use crate::late_answers::LateOutcome;
+use crate::lessons::{participant_from_row, Participant, PARTICIPANT_COLUMNS};
+use crate::works::AttemptStatus;
+use rusqlite::{params, OptionalExtension};
+use std::collections::HashMap;
+
+/// Чей токен прислал телефон.
+struct Sender {
+    /// Кому сейчас принадлежит работа: сам участник или продолживший за него.
+    owner: Participant,
+    /// Момент сброса; None — подпись действует.
+    removed_at: Option<u64>,
+}
+
+impl Journal {
+    /// Сброс, после которого имя начинает заново: `work_id` (работа в строке пульта, даже уже
+    /// завершённая) и идущие работы в итоги не войдут.
+    pub fn remove_and_discard(&self, id: &str, work_id: &str) -> AppResult<()> {
+        self.atomic(|| {
+            let changed = self.conn().execute("UPDATE participants SET started_over = 1 WHERE id = ?1 AND removed = 0", [id])?;
+            if changed == 0 {
+                return Err(AppError::new("Этот ученик уже сброшен — посмотрите список ещё раз"));
+            }
+            self.conn().execute(
+                "UPDATE attempts SET discarded = 1 WHERE participant_id = ?1
+                 AND (work_id = ?2 OR work_id IN (SELECT id FROM works WHERE ended_at IS NULL))",
+                [id, work_id],
+            )?;
+            self.remove_participant(id)
+        })
+    }
+
+    /// Вошёл ученик под именем, которое сбрасывали. Вызывать внутри `atomic` входа.
+    pub(crate) fn continue_after_reset(&self, new: &Participant) -> AppResult<()> {
+        let removed: Vec<(Participant, bool)> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {PARTICIPANT_COLUMNS}, started_over FROM participants
+                 WHERE lesson_id = ?1 AND removed = 1 AND continued_by IS NULL ORDER BY rowid DESC"
+            ))?;
+            let list = stmt
+                .query_map([&new.lesson_id], |r| Ok((participant_from_row(r)?, r.get("started_over")?)))?
+                .collect::<Result<_, _>>()?;
+            list
+        };
+        for (old, started_over) in removed {
+            let same = match &new.student_id {
+                Some(id) => old.student_id.as_ref() == Some(id),
+                None => old.student_id.is_none() && sort_key(&old.name) == sort_key(&new.name),
+            };
+            if !same {
+                continue;
+            }
+            // В открытом режиме личная работа выдана подписи, а не ученику из списка.
+            for w in self.lesson_works(&new.lesson_id)? {
+                if let Some(mut list) = w.assignees.filter(|l| l.contains(&old.id)) {
+                    list.retain(|k| *k != old.id && *k != new.id);
+                    list.push(new.id.clone());
+                    self.conn().execute("UPDATE works SET assignees = ?2 WHERE id = ?1", params![w.id, serde_json::to_string(&list)?])?;
+                }
+            }
+            if started_over {
+                continue;
+            }
+            // Попытка в каждой работе одна: если их несколько (журнал старой версии), продолжается последняя.
+            self.conn().execute("UPDATE OR IGNORE attempts SET participant_id = ?2 WHERE participant_id = ?1", [&old.id, &new.id])?;
+            self.conn().execute("UPDATE participants SET continued_by = ?2 WHERE id = ?1", [&old.id, &new.id])?;
+            self.conn().execute(
+                "UPDATE participants SET warnings = MAX(warnings, ?2) WHERE id = ?1",
+                params![new.id, old.warnings],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Запоздавшие запросы принимаются и после урока, и под погашенной подписью, если работа продолжена.
+    fn late_sender(&self, token: &str) -> AppResult<Option<Sender>> {
+        let row = |id: &str| {
+            self.conn().query_row("SELECT continued_by FROM participants WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))
+        };
+        let first: Option<(String, bool, Option<i64>)> = self
+            .conn()
+            .query_row("SELECT id, removed, removed_at FROM participants WHERE token = ?1", [token], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        let Some((mut id, removed, removed_at)) = first else { return Ok(None) };
+        while let Some(next) = row(&id)? {
+            id = next;
+        }
+        let removed_at = removed.then(|| removed_at.unwrap_or(0) as u64);
+        Ok(self.participant(&id)?.map(|owner| Sender { owner, removed_at }))
+    }
+
+    pub fn participant_for_late_answers(&self, token: &str) -> AppResult<Option<Participant>> {
+        Ok(self.late_sender(token)?.map(|s| s.owner))
+    }
+
+    /// Неотправленные ответы телефона. None — подпись неизвестна.
+    pub fn accept_late_answers(
+        &self,
+        token: &str,
+        work_id: &str,
+        mut answers: HashMap<String, Answer>,
+        now: u64,
+    ) -> AppResult<Option<LateOutcome>> {
+        self.atomic(|| {
+            let Some(sender) = self.late_sender(token)? else { return Ok(None) };
+            let Some(attempt) = self.attempt(work_id, &sender.owner.id)? else {
+                return Err(AppError::new("Работа не открыта"));
+            };
+            let discarded: bool =
+                self.conn().query_row("SELECT discarded FROM attempts WHERE id = ?1", [&attempt.id], |r| r.get(0))?;
+            if discarded {
+                return Err(AppError::new("Работа начата заново"));
+            }
+            let continued = sender.removed_at.is_some() && self.signed_in(&sender.owner.id).is_ok();
+            if continued {
+                // Ответ старого телефона дан раньше всего, что ученик ответил под новой подписью.
+                let saved = self.answers(&attempt.id)?;
+                answers.retain(|id, _| !saved.contains_key(id));
+                let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+                let open = work.ended_at.is_none() && work.deadline_at.is_none_or(|d| now <= d);
+                if attempt.status == AttemptStatus::InProgress && open {
+                    for (id, answer) in &answers {
+                        // Негодный ответ отклоняется так же, как присланный обычным путём.
+                        match self.save_answer(&work, &attempt, id, answer, now) {
+                            Err(e) if e.1 != crate::error::ErrorKind::Refusal => return Err(e),
+                            _ => {}
+                        }
+                    }
+                    return Ok(Some(LateOutcome::Stored(0)));
+                }
+            }
+            self.save_late_answers(&sender.owner, work_id, &answers, now).map(Some)
+        })
+    }
+
+    /// События ухода: у погашенной подписи — только случившиеся до сброса. None — подпись неизвестна.
+    pub fn accept_activity(&self, token: &str, work_id: &str, events: &[ActivityEvent], now: u64) -> AppResult<Option<()>> {
+        self.atomic(|| {
+            let Some(sender) = self.late_sender(token)? else { return Ok(None) };
+            let Some(work) = self.work(work_id)?.filter(|w| w.lesson_id == sender.owner.lesson_id) else { return Ok(None) };
+            let Some(attempt) = self.attempt(work_id, &sender.owner.id)? else { return Ok(None) };
+            let mut events = events.to_vec();
+            if let Some(at) = sender.removed_at {
+                events.retain(|e| e.at <= at);
+            }
+            self.record_activity(&attempt, &work, &events, now).map(Some)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lessons::{JoinRequest, Lesson, LessonMode};
+
+    /// Урок с начатой работой: ученик ответил верно, ушёл со страницы и получил предупреждение.
+    fn started(mode: LessonMode) -> (Journal, Lesson, JoinRequest, Participant, crate::works::Work) {
+        let j = Journal::in_memory().unwrap();
+        let class = j.create_class("5А", 1).unwrap();
+        let student = j.add_students(&class.id, &["Иванов Иван".into()], 1).unwrap().added.remove(0);
+        let named = mode == LessonMode::Named;
+        let l = j.start_lesson(mode, named.then_some(class.id.as_str()), None, 1000).unwrap();
+        let req = JoinRequest {
+            lesson_id: l.id.clone(),
+            student_id: named.then_some(student.id),
+            name: (!named).then(|| "Иванов Иван".into()),
+            code: Some(l.join_code.clone()),
+        };
+        let p = j.join_lesson(&req, 1000).unwrap().participant;
+        let doc = crate::works::tests::sample_doc();
+        let w = j.start_work(&l.id, &doc, None, &Default::default(), None, 1000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 1100).unwrap();
+        let q = doc.questions.iter().find(|q| q.kind == "single").unwrap();
+        let right = q.options.iter().find(|o| o.correct).unwrap().id.clone();
+        j.save_answer(&w, &a, &q.id, &crate::answer::Answer::Choice(vec![right]), 1200).unwrap();
+        let event = |id: &str, at, hidden| crate::activity::ActivityEvent { id: id.into(), at, hidden };
+        j.record_activity(&a, &w, &[event("1", 1300, true), event("2", 1400, false)], 1500).unwrap();
+        j.warn_participant(&p.id).unwrap();
+        (j, l, req, p, w)
+    }
+
+    #[test]
+    fn returned_pupil_continues_the_same_work() {
+        for mode in [LessonMode::Named, LessonMode::Open] {
+            let (j, l, req, old, w) = started(mode);
+            let before = j.attempt(&w.id, &old.id).unwrap().unwrap();
+            // Два сброса подряд: продолжается всё та же попытка.
+            j.remove_participant(&old.id).unwrap();
+            let middle = j.join_lesson(&req, 1600).unwrap().participant;
+            j.remove_participant(&middle.id).unwrap();
+            let new = j.join_lesson(&req, 1700).unwrap().participant;
+            assert_eq!(new.warnings, 1);
+            let a = j.open_attempt(&w, &new.id, 1800).unwrap();
+            assert_eq!(a.id, before.id);
+            assert_eq!(j.answers(&a.id).unwrap().len(), 1);
+            assert_eq!(j.activity_summary(&a, &w, 2000).unwrap().count, 1);
+
+            j.end_lesson(&l.id, 3000).unwrap();
+            let r = crate::history::work_results(&j, &w.id).unwrap();
+            assert_eq!(r.rows.len(), 1);
+            assert!(r.rows[0].score.unwrap() > 0.0 && r.absent.is_empty());
+        }
+    }
+
+    #[test]
+    fn late_answers_of_the_old_phone_follow_the_pupil() {
+        let (j, l, req, old, w) = started(LessonMode::Named);
+        let token: String = j.conn().query_row("SELECT token FROM participants WHERE id = ?1", [&old.id], |r| r.get(0)).unwrap();
+        j.remove_participant(&old.id).unwrap();
+        let new = j.join_lesson(&req, 1600).unwrap().participant;
+        j.end_lesson(&l.id, 3000).unwrap();
+        let owner = j.participant_for_late_answers(&token).unwrap().unwrap();
+        assert_eq!(owner.id, new.id);
+        assert!(j.save_late_answers(&owner, &w.id, &Default::default(), 3100).is_ok());
+    }
+
+    #[test]
+    fn started_over_attempt_is_out_of_totals() {
+        let (j, l, req, old, w) = started(LessonMode::Named);
+        let first = j.attempt(&w.id, &old.id).unwrap().unwrap();
+        j.remove_and_discard(&old.id, &w.id).unwrap();
+        assert!(j.work_progress(&w).unwrap().is_empty());
+        let new = j.join_lesson(&req, 1600).unwrap().participant;
+        assert_eq!(new.warnings, 0);
+        assert_ne!(j.open_attempt(&w, &new.id, 1700).unwrap().id, first.id);
+        j.end_lesson(&l.id, 3000).unwrap();
+        let r = crate::history::work_results(&j, &w.id).unwrap();
+        assert_eq!((r.rows.len(), r.rows[0].score), (1, Some(0.0)));
+    }
+
+    #[test]
+    fn removed_pupil_who_never_returned_keeps_the_result() {
+        let (j, l, _, old, w) = started(LessonMode::Named);
+        j.remove_participant(&old.id).unwrap();
+        j.end_lesson(&l.id, 3000).unwrap();
+        let r = crate::history::work_results(&j, &w.id).unwrap();
+        assert_eq!((r.rows.len(), r.absent.len()), (1, 0));
+    }
+
+    fn token(j: &Journal, p: &Participant) -> String {
+        j.conn().query_row("SELECT token FROM participants WHERE id = ?1", [&p.id], |r| r.get(0)).unwrap()
+    }
+
+    fn event(id: &str, at: u64, hidden: bool) -> ActivityEvent {
+        ActivityEvent { id: id.into(), at, hidden }
+    }
+
+    #[test]
+    fn unsent_events_and_answers_of_the_old_phone_reach_the_continued_work() {
+        let (j, _, req, old, w) = started(LessonMode::Named);
+        let old_token = token(&j, &old);
+        j.remove_participant(&old.id).unwrap();
+        let reset: i64 = j.conn().query_row("SELECT removed_at FROM participants WHERE id = ?1", [&old.id], |r| r.get(0)).unwrap();
+        let now = reset as u64 + 1000;
+        let send = |id: &str, at| j.accept_activity(&old_token, &w.id, &[event(id, at, true), event(&format!("{id}b"), at + 10, false)], now).unwrap();
+        // До возвращения событие ложится в прежнюю попытку, после — в продолженную; случившееся после сброса — никуда.
+        assert!(send("3", 1500).is_some());
+        let new = j.join_lesson(&req, 1600).unwrap().participant;
+        assert!(send("4", 1550).is_some());
+        assert!(send("5", reset as u64 + 500).is_some());
+        let a = j.attempt(&w.id, &new.id).unwrap().unwrap();
+        assert_eq!(j.activity_summary(&a, &w, now).unwrap().count, 3);
+
+        // Данный раньше ответ старого телефона не заменяет ответ нового, а пустое место заполняет.
+        let doc = crate::works::tests::sample_doc();
+        let saved = j.answers(&a.id).unwrap();
+        let answered = doc.questions.iter().find(|q| saved.contains_key(&q.id)).unwrap();
+        let empty = doc.questions.iter().find(|q| !saved.contains_key(&q.id) && !q.options.is_empty()).unwrap();
+        let wrong = |q: &crate::test_file::Question| Answer::Choice(vec![q.options.iter().find(|o| !o.correct).unwrap().id.clone()]);
+        let late = HashMap::from([(answered.id.clone(), wrong(answered)), (empty.id.clone(), wrong(empty))]);
+        assert_eq!(j.accept_late_answers(&old_token, &w.id, late, 1700).unwrap(), Some(LateOutcome::Stored(0)));
+        let after = j.answers(&a.id).unwrap();
+        assert_eq!(after.get(&answered.id), saved.get(&answered.id));
+        assert!(after.contains_key(&empty.id));
+    }
+
+    #[test]
+    fn stranger_under_the_name_gets_nothing_into_the_real_pupils_work() {
+        let (j, l, req, stranger, w1) = started(LessonMode::Named);
+        let old_token = token(&j, &stranger);
+        j.end_work(&w1.id, 1500).unwrap();
+        let doc = crate::works::tests::sample_doc();
+        let w2 = j.start_work(&l.id, &doc, None, &Default::default(), None, 1600).unwrap();
+        j.open_attempt(&w2, &stranger.id, 1700).unwrap();
+        j.remove_and_discard(&stranger.id, &w2.id).unwrap();
+        let real = j.join_lesson(&req, 1800).unwrap().participant;
+        assert_eq!(real.warnings, 0);
+        let a = j.open_attempt(&w2, &real.id, 1900).unwrap();
+        j.end_work(&w2.id, 2000).unwrap();
+        let q = doc.questions.iter().find(|q| q.kind == "single").unwrap();
+        let answers = HashMap::from([(q.id.clone(), Answer::Choice(vec![q.options[0].id.clone()]))]);
+        assert!(j.accept_late_answers(&old_token, &w2.id, answers, 2100).is_err());
+        assert!(j.late_answers(&a.id).unwrap().is_empty());
+        // Работа 1 закончена до сброса и в строке пульта не была: её результат остаётся, но не достаётся новой подписи.
+        assert!(j.attempt(&w1.id, &real.id).unwrap().is_none());
+        assert_eq!(j.attempts(&w1.id).unwrap().len(), 1);
+        assert!(j.remove_and_discard(&stranger.id, &w2.id).is_err(), "уже сброшен");
+    }
+
+    #[test]
+    fn finished_work_can_be_started_over() {
+        let (j, _, _, old, w) = started(LessonMode::Open);
+        j.end_work(&w.id, 1500).unwrap();
+        j.remove_and_discard(&old.id, &w.id).unwrap();
+        assert!(crate::history::work_results(&j, &w.id).unwrap().rows.is_empty());
+    }
+
+    #[test]
+    fn personal_work_follows_the_name_in_open_lesson() {
+        for opened in [false, true] {
+            let (j, l, req, old, common) = started(LessonMode::Open);
+            j.end_work(&common.id, 1500).unwrap();
+            let doc = crate::works::tests::sample_doc();
+            let w = j.start_work(&l.id, &doc, None, &Default::default(), Some(std::slice::from_ref(&old.id)), 1600).unwrap();
+            if opened {
+                j.open_attempt(&w, &old.id, 1700).unwrap();
+                j.remove_and_discard(&old.id, &w.id).unwrap();
+            } else {
+                j.remove_participant(&old.id).unwrap();
+            }
+            let new = j.join_lesson(&req, 1800).unwrap().participant;
+            assert_eq!(j.work_for(&new).unwrap().unwrap().0.id, w.id);
+            assert_eq!(j.work(&w.id).unwrap().unwrap().assignees.unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn request_of_the_old_phone_does_not_write_into_continued_attempt() {
+        let (j, _, req, old, w) = started(LessonMode::Named);
+        let stale = j.attempt(&w.id, &old.id).unwrap().unwrap();
+        j.remove_participant(&old.id).unwrap();
+        j.join_lesson(&req, 1600).unwrap();
+        assert!(j.submit_attempt(&w, &stale, 1700).is_err());
+    }
+}

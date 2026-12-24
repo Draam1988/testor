@@ -5,7 +5,7 @@
 //! Журнал в памяти, класс «5А» из пяти учеников. Действия учителя — служебными адресами:
 //!   /dev/start?mode=named|open   начать урок (без кода в адресе; &code=1 — с кодом)
 //!   /dev/end                      завершить урок
-//!   /dev/kick?name=Иванов         сбросить ученика
+//!   /dev/kick?name=Иванов         сбросить ученика (&over=1 — «начать заново»)
 //!   /dev/wake?name=Иванов         «Проснись!» — на телефоне «НЕ СПИ!» на пару секунд
 //!   /dev/view                     что видит учитель
 //!   /dev/newcode                  «Новый QR» — новый код урока
@@ -106,7 +106,10 @@ pub fn run() {
                         let found = j.participants(&l.id).unwrap_or_default().into_iter().find(|p| p.name.contains(&name));
                         match found {
                             Some(p) => {
-                                let _ = j.remove_participant(&p.id);
+                                let _ = match q.get("over").and(j.work_for(&p).ok().flatten()) {
+                                    Some((w, _)) => j.remove_and_discard(&p.id, &w.id),
+                                    None => j.remove_participant(&p.id),
+                                };
                                 r.broadcast(RoomEvent::Kicked { participant_id: p.id });
                                 format!("сброшен {}", p.name)
                             }

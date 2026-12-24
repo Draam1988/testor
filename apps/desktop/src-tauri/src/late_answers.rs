@@ -7,7 +7,7 @@ use crate::error::{AppError, AppResult};
 use crate::journal::Journal;
 use crate::lessons::Participant;
 use crate::works::{check_answer, AttemptStatus};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,20 +167,6 @@ impl Journal {
             params![attempt_id, now as i64],
         )?;
         Ok(())
-    }
-
-    /// Участник по токену, даже если урок уже завершён.
-    pub fn participant_for_late_answers(&self, token: &str) -> AppResult<Option<Participant>> {
-        let id: Option<String> =
-            self.conn().query_row("SELECT id FROM participants WHERE token = ?1", [token], |r| r.get(0)).optional()?;
-        let Some(mut id) = id else { return Ok(None) };
-        // Ученика сбросили, и он продолжил работу под новой подписью: ответы относятся к ней.
-        while let Some(next) =
-            self.conn().query_row("SELECT continued_by FROM participants WHERE id = ?1", [&id], |r| r.get::<_, Option<String>>(0))?
-        {
-            id = next;
-        }
-        self.participant(&id)
     }
 }
 

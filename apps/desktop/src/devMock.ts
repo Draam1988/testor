@@ -137,8 +137,8 @@ const handlers: Record<string, (args: any) => unknown> = {
       progress:
         workOf(e) && e.participantId
           ? i % 2 === 0
-            ? { participantId: e.participantId, status: "submitted", answered: workOf(e).questionCount, score: workOf(e).maxScore - 1, grade: 4 }
-            : { participantId: e.participantId, status: "in_progress", answered: 1, correct: i % 4 === 1 ? 0 : 1, checkable: 1, score: null, grade: null }
+            ? { participantId: e.participantId, maxScore: workOf(e).maxScore, correct: 1, checkable: 1, pendingReview: 0, lateAnswers: i === 2 ? 1 : 0, variant: null, status: "submitted", answered: workOf(e).questionCount, score: workOf(e).maxScore - 1, grade: 4 }
+            : { participantId: e.participantId, maxScore: workOf(e).maxScore, pendingReview: 0, lateAnswers: 0, variant: null, status: "in_progress", answered: 1, correct: i % 4 === 1 ? 0 : 1, checkable: 1, score: null, grade: null }
           : null,
     }));
     return { lesson, works, entries };

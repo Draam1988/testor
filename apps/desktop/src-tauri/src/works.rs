@@ -1090,8 +1090,20 @@ impl Journal {
             .optional()?)
     }
 
+    /// Попытка, перечитанная внутри операции: пока запрос шёл, её мог продолжить другой телефон.
+    fn own_attempt(&self, attempt: &Attempt) -> AppResult<Attempt> {
+        self.attempt_by_id(&attempt.id)?
+            .filter(|a| a.participant_id == attempt.participant_id)
+            .ok_or_else(|| AppError::new("Работа не открыта"))
+    }
+
+    /// Сколько раз работу открывали, включая начатые заново: по этому числу варианты идут по кругу.
+    fn opened_count(&self, work_id: &str) -> AppResult<usize> {
+        Ok(self.conn().query_row("SELECT COUNT(*) FROM attempts WHERE work_id = ?1", [work_id], |r| r.get::<_, i64>(0))? as usize)
+    }
+
     /// Участник, чья подпись ещё действует. Читать внутри `atomic`: сброс мог пройти, пока запрос шёл.
-    fn signed_in(&self, participant_id: &str) -> AppResult<Participant> {
+    pub(crate) fn signed_in(&self, participant_id: &str) -> AppResult<Participant> {
         let active: Option<bool> = self
             .conn()
             .query_row("SELECT removed = 0 FROM participants WHERE id = ?1", [participant_id], |r| r.get(0))
@@ -1130,7 +1142,7 @@ impl Journal {
             } else {
                 let index = match work.settings.variant_mode {
                     VariantMode::Off => 0,
-                    VariantMode::Circle => self.attempts(&work.id)?.len() % variants.len(),
+                    VariantMode::Circle => self.opened_count(&work.id)? % variants.len(),
                     VariantMode::Random => fastrand::usize(..variants.len()),
                 };
                 variants[index].clone()
@@ -1200,7 +1212,7 @@ impl Journal {
         self.atomic(|| {
             // Попытку и работу могли закрыть, пока запрос шёл: решает состояние в журнале.
             let work = &self.work(&work.id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
-            let attempt = &self.attempt_by_id(&attempt.id)?.ok_or_else(|| AppError::new("Работа не открыта"))?;
+            let attempt = &self.own_attempt(attempt)?;
             self.signed_in(&attempt.participant_id)?;
             if attempt.status != AttemptStatus::InProgress || work.ended_at.is_some() {
                 return Err(AppError::new("Работа уже сдана"));
@@ -1247,7 +1259,7 @@ impl Journal {
     /// Ученик сдаёт работу. Возвращает набранные баллы.
     pub fn submit_attempt(&self, work: &Work, attempt: &Attempt, now: u64) -> AppResult<f64> {
         self.atomic(|| {
-            let attempt = &self.attempt_by_id(&attempt.id)?.ok_or_else(|| AppError::new("Работа не открыта"))?;
+            let attempt = &self.own_attempt(attempt)?;
             if attempt.status != AttemptStatus::InProgress {
                 return Ok(attempt.score.unwrap_or(0.0));
             }

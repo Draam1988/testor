@@ -32,7 +32,7 @@ import { LaunchWork } from "../components/LaunchWork";
 import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../components/QrPanel";
 import { QuestionStats } from "../components/QuestionStats";
 import { ReviewDialog } from "../components/ReviewDialog";
-import { count, STUDENTS, STUDENTS_GEN, WARNINGS } from "../text";
+import { count, POINTS, STUDENTS, STUDENTS_GEN, WARNINGS } from "../text";
 
 /** Раздел «Урок»: начать урок, показать QR, видеть, кто подключился, вести работу. */
 export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => void; onGoToCodes: () => void }) {
@@ -283,16 +283,27 @@ function ActiveLesson({
 
   const reset = async (e: RosterEntry) => {
     if (!e.participantId) return;
+    const finished = !!e.progress && e.progress.status !== "in_progress";
     const ok = await ask({
       title: `Сбросить «${e.name}»?`,
-      text: e.progress
-        ? "Телефон вернётся к выбору имени, а имя снова станет свободным. Если ученик сменил телефон, он войдёт под тем же именем и продолжит с сохранёнными ответами. Если под этим именем писал другой, начните заново: эти ответы в итоги не войдут."
-        : "Телефон, на котором выбрано это имя, вернётся к выбору имени, а само имя снова станет свободным. Используйте, если ученик ошибся или сменил телефон.",
+      text: !e.progress ? (
+        "Телефон, на котором выбрано это имя, вернётся к выбору имени, а само имя снова станет свободным. Используйте, если ученик ошибся или сменил телефон."
+      ) : (
+        <>
+          <p>
+            Телефон вернётся к выбору имени.{" "}
+            {finished ? "Работа уже сдана." : "Работа начата."} Она перейдёт тому, кто следующим выберет это имя, — проследите, чтобы его выбрал тот же ученик.
+          </p>
+          <p>
+            Если под этим именем писал другой, начните заново: работа{finished && e.progress.score !== null ? ` и ${count(e.progress.score, POINTS)}` : ""} в итоги не войдёт, вернуть её будет нельзя.
+          </p>
+        </>
+      ),
       buttons: e.progress
         ? [
             { id: "cancel", label: "Отмена" },
             { id: "restart", label: "Начать заново", kind: "danger" },
-            { id: "reset", label: "Продолжит на другом телефоне", kind: "primary" },
+            { id: "reset", label: "Сбросить", kind: "primary" },
           ]
         : [
             { id: "cancel", label: "Отмена" },
@@ -301,7 +312,7 @@ function ActiveLesson({
     });
     if (ok !== "reset" && ok !== "restart") return;
     try {
-      await participantRemove(e.participantId, ok === "restart");
+      await participantRemove(e.participantId, ok === "restart" ? e.workId ?? null : null);
       onChanged();
     } catch (err) {
       onError(String(err));

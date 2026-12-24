@@ -14,7 +14,7 @@ SQLite в папке данных программы (`app_data_dir`). WAL, `for
 |---|---|---|
 | `classes`, `students` | классы и списки | удаление мягкое: `archived = 1` |
 | `lessons` | уроки | `mode`, `class_id`, `join_code`, `ended_at IS NULL` = идёт |
-| `participants` | подписи | `token` уникален, `student_id` пуст в открытом режиме, `removed`, `warnings`; `continued_by` — кто продолжил работу сброшенного |
+| `participants` | подписи | `token` уникален, `student_id` пуст в открытом режиме, `removed`, `warnings`; `removed_at`, `continued_by` — кто продолжил работу сброшенного, `started_over` — под именем писал другой |
 | `works` | работы | `test_snapshot` — весь тест JSON с картинками; `settings`, `assignees`, `join_code`, `qr_open`, `deadline_at`, `results_released_at` |
 | `attempts` | попытки | уникальна по `(work_id, participant_id)`; `status`, `score`, порядок вопросов и вариантов, `variant`; `report_seen_at` — когда ученик впервые открыл разбор; `discarded` — начата заново, в итоги не входит |
 | `answers` | ответы | `option_ids` — исторически так названный JSON ответа **любого** вида; `manual_score`, `comment`, `reviewed_at` |
