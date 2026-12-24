@@ -226,6 +226,8 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
     let bold = Format::new().set_bold();
     let head = Format::new().set_bold().set_background_color(Color::RGB(0xEFE9DC));
     let wrap = Format::new().set_text_wrap();
+    let plain = Format::new().set_num_format("@");
+    let text = Format::new().set_num_format("@").set_text_wrap();
     let muted = Format::new().set_font_color(Color::RGB(0x7D7979));
 
     // Какие вопросы в каком порядке и в каком варианте.
@@ -257,6 +259,7 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
         "Порядок: элементы в ПРАВИЛЬНОМ порядке, ученик получит их перемешанными.",
         "Пропуски: в «Текст» — задание, в «Ответ 1» — текст с пропусками: «Столица — [[Париж|Paris]], 2+2=[[*4|5|22]]» (звёздочка — верный вариант у выбора).",
         "Развёрнутый ответ: «Макс. длина» — сколько знаков можно писать (по умолчанию 2000). Оценивает учитель.",
+        "Если Excel сам меняет запись (1/2 становится датой), выберите для ячейки формат «Текстовый» и впишите её заново. В столбцах ответов этот формат уже стоит.",
         "Формулы пишутся между долларами: $\\frac{1}{2}$.",
         "Варианты теста: в колонке «Вариант» название варианта; строки с одним названием — один вариант. Пусто — вариант один.",
         "Картинки лежат на листе «Картинки» (не трогайте). Чтобы привязать картинку, впишите её имя (img1…) в «Картинка» или «Картинка k». У соответствия: «img1|img2» — слева и справа.",
@@ -293,7 +296,7 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
     ];
     for (i, (k, v)) in meta.iter().enumerate() {
         ws.write_string_with_format(i as u32, 0, *k, &bold)?;
-        ws.write_string(i as u32, 1, v)?;
+        ws.write_string_with_format(i as u32, 1, v, &plain)?;
     }
 
     // Задания
@@ -304,6 +307,12 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
         ws.write_string_with_format(0, c as u16, *h, &head)?;
     }
     let first = fixed.len() as u16;
+    // Текстовый формат — и у пустых ячеек: иначе вписанное учителем «1/2» Excel превратит в дату.
+    ws.set_column_format(0, &text)?;
+    ws.set_column_format(3, &text)?;
+    for k in 0..width as u16 + 8 {
+        ws.set_column_format(first + 2 * k, &text)?;
+    }
     for k in 0..width {
         ws.write_string_with_format(0, first + 2 * k as u16, format!("Ответ {}", k + 1), &head)?;
         ws.write_string_with_format(0, first + 2 * k as u16 + 1, format!("Картинка {}", k + 1), &head)?;
@@ -312,11 +321,11 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
         let row = r as u32 + 1;
         let number = rows[..=r].iter().filter(|(v, _)| v == variant).count();
         if !variant.is_empty() {
-            ws.write_string(row, 0, variant)?;
+            ws.write_string_with_format(row, 0, variant, &text)?;
         }
         ws.write_number(row, 1, number as f64)?;
         ws.write_string(row, 2, kind_label(&q.kind))?;
-        ws.write_string_with_format(row, 3, &q.text, &wrap)?;
+        ws.write_string_with_format(row, 3, &q.text, &text)?;
         ws.write_number(row, 4, q.points)?;
         let qimg = names.name(q.image_id.as_deref().unwrap_or(""));
         if !qimg.is_empty() {
@@ -338,7 +347,7 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
         }
         for (k, e) in list.iter().enumerate() {
             let col = first + 2 * k as u16;
-            ws.write_string_with_format(row, col, &e.0, &wrap)?;
+            ws.write_string_with_format(row, col, &e.0, &text)?;
             if img_cells(e) {
                 let cell: Vec<String> = e.1.iter().map(|id| names.name(id)).collect();
                 ws.write_string(row, col + 1, cell.join("|"))?; // у пары — «слева|справа», пустая сторона остаётся пустой
@@ -408,9 +417,21 @@ fn cell_text(d: &Data) -> String {
         Data::Float(f) => f.to_string(),
         Data::Int(i) => i.to_string(),
         Data::Bool(b) => (if *b { "да" } else { "нет" }).to_string(),
-        other => other.to_string(),
+        // Дата или ошибка вместо написанного учителем — см. `spoiled`.
+        _ => String::new(),
     }
 }
+
+/// Excel подменил запись: «1/2» стало датой, «=2» — формулой с ошибкой. Что было написано, уже не узнать.
+fn spoiled(d: &Data) -> Option<&'static str> {
+    match d {
+        Data::DateTime(_) | Data::DateTimeIso(_) | Data::DurationIso(_) => Some("Excel превратил запись в дату или время"),
+        Data::Error(_) => Some("в ячейке ошибка формулы"),
+        _ => None,
+    }
+}
+
+const REWRITE: &str = "значение не принято. Выберите для ячейки формат «Текстовый» и впишите его заново";
 
 fn parse_f64(s: &str) -> Option<f64> {
     s.trim().replace(',', ".").parse().ok()
@@ -428,7 +449,11 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
     let mut meta: HashMap<String, String> = HashMap::new();
     for row in test_sheet.rows() {
         if row.len() >= 2 {
-            meta.insert(norm(&cell_text(&row[0])), cell_text(&row[1]));
+            let key = cell_text(&row[0]);
+            if let Some(why) = spoiled(&row[1]) {
+                warnings.push(format!("Лист «Тест», «{key}»: {why} — {REWRITE}"));
+            }
+            meta.insert(norm(&key), cell_text(&row[1]));
         }
     }
     let get = |k: &str| meta.get(&norm(k)).cloned().unwrap_or_default();
@@ -501,11 +526,19 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
     for (idx, row) in rows_iter.enumerate() {
         let at = format!("Строка {}", idx + 2);
         let cell = |c: Option<usize>| c.and_then(|c| row.get(c)).map(cell_text).unwrap_or_default();
+        let is_spoiled = |c: usize| row.get(c).is_some_and(|d| spoiled(d).is_some());
+        for (c, d) in row.iter().enumerate() {
+            if let (Some(why), Some(title)) = (spoiled(d), header.get(c).filter(|h| !h.is_empty())) {
+                warnings.push(format!("{at}, «{title}»: {why} — {REWRITE}"));
+            }
+        }
         let (type_cell, text) = (cell(Some(c_type)), cell(Some(c_text)));
         let answers: Vec<(usize, String, String)> = answer_cols
             .iter()
-            .map(|(n, a, i)| (*n as usize, cell(Some(*a)), cell(*i)))
-            .filter(|(_, a, i)| !a.trim().is_empty() || !i.trim().is_empty())
+            .map(|(n, a, i)| (*n as usize, cell(Some(*a)), cell(*i), is_spoiled(*a)))
+            // Испорченный ответ остаётся пустым местом: редактор не даст запустить тест, пока его не впишут.
+            .filter(|(_, a, i, lost)| *lost || !a.trim().is_empty() || !i.trim().is_empty())
+            .map(|(n, a, i, _)| (n, a, i))
             .collect();
         if type_cell.trim().is_empty() && text.trim().is_empty() && answers.is_empty() {
             continue; // пустая строка
@@ -566,7 +599,9 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
                         extras.push(json!({ "id": new_id(), "text": rest.trim(), "imageId": image(&image_ids, &mut warnings, imgs.first().copied().unwrap_or(""), &spot) }));
                     } else {
                         let (left, right) = split_pair(a).unwrap_or_else(|| {
-                            warnings.push(format!("{spot}: нет « = » — вся запись принята за левую часть"));
+                            if !a.is_empty() {
+                                warnings.push(format!("{spot}: нет « = » — вся запись принята за левую часть"));
+                            }
                             (a.clone(), String::new())
                         });
                         pairs.push(json!({
@@ -857,5 +892,62 @@ mod tests {
         doc.questions[i].data = json!({ "answers": ["1/2"], "numeric": false, "tolerance": null, "exact": true });
         export(&doc, &path).unwrap();
         assert_eq!(import(&path, 1).unwrap().doc.questions[i].data, doc.questions[i].data);
+    }
+
+    #[test]
+    fn dates_and_errors_are_not_taken_for_answers() {
+        use rust_xlsxwriter::{ExcelDateTime, Formula};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.xlsx");
+        let mut wb = Workbook::new();
+        let date = Format::new().set_num_format("dd.mm");
+        let feb = ExcelDateTime::from_ymd(2026, 2, 1).unwrap();
+        let ws = wb.add_worksheet();
+        ws.set_name(SHEET_TEST).unwrap();
+        ws.write_string(0, 0, "Класс").unwrap();
+        ws.write_datetime_with_format(0, 1, &feb, &date).unwrap();
+        let ws = wb.add_worksheet();
+        ws.set_name(SHEET_Q).unwrap();
+        for (c, h) in ["Тип", "Текст", "Баллы", "Ответ 1", "Ответ 2"].iter().enumerate() {
+            ws.write_string(0, c as u16, *h).unwrap();
+        }
+        ws.write_string(1, 0, "Краткий ответ").unwrap();
+        ws.write_string(1, 1, "Половина?").unwrap();
+        ws.write_datetime_with_format(1, 3, &feb, &date).unwrap();
+        ws.write_string(1, 4, "0,5").unwrap();
+        ws.write_string(2, 0, "Один ответ").unwrap();
+        ws.write_string(2, 1, "Сколько?").unwrap();
+        ws.write_datetime_with_format(2, 2, &feb, &date).unwrap();
+        ws.write_string(2, 3, "*1").unwrap();
+        ws.write_formula(2, 4, Formula::new("=1/0").set_result("#DIV/0!")).unwrap();
+        wb.save(&path).unwrap();
+
+        let got = import(&path, 1).unwrap();
+        let q = &got.doc.questions;
+        assert_eq!(q[0].data["answers"], json!(["0,5"]));
+        assert_eq!(q[1].points, 1.0);
+        assert_eq!(q[1].options.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), ["1", ""], "место ответа не пропало");
+        assert_eq!(got.doc.grade_level, "");
+        for at in ["«Класс»", "Строка 2, «ответ 1»", "Строка 3, «баллы»", "Строка 3, «ответ 2»"] {
+            assert!(got.warnings.iter().any(|w| w.contains(at)), "{at}: {:?}", got.warnings);
+        }
+        assert_eq!(got.warnings.len(), 4, "{:?}", got.warnings);
+    }
+
+    #[test]
+    fn fraction_survives_excel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.xlsx");
+        let mut doc = sample();
+        doc.questions = vec![q("short", "Половина", 1.0, json!({ "answers": ["1/2", "1.5", "12:30"], "numeric": false, "tolerance": Value::Null }), vec![])];
+        doc.variants.clear();
+        export(&doc, &path).unwrap();
+        let got = import(&path, 1).unwrap();
+        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+        assert_eq!(got.doc.questions[0].data["answers"], json!(["1/2", "1.5", "12:30"]));
+        // Копия для просмотра форматов вручную.
+        if let Ok(dir) = std::env::var("TESTOR_XLSX_OUT") {
+            std::fs::copy(&path, dir).unwrap();
+        }
     }
 }
