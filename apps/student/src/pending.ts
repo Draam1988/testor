@@ -47,6 +47,11 @@ export function updatePending(workId: string, token: string, change: { added?: A
   savePending(workId, token, { ...queue, ...change.added }, storage);
 }
 
+/** Ответ всё ещё ждёт отправки именно в этом виде? Нет — другая вкладка его уже отправила или заменила. */
+export function stillPending(workId: string, token: string, qid: string, answer: Answer, storage?: Pick<Storage, "getItem">) {
+  return JSON.stringify(loadPending(workId, token, storage)[qid]) === JSON.stringify(answer);
+}
+
 export interface PendingQueue { token: string; workId: string; answers: Answers }
 
 /** Все непустые очереди на телефоне — в том числе от прошлых подписей и работ. */

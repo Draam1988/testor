@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { ApiError, workLate } from "./api";
 import { loadDelivered, saveDelivered } from "./lateDelivered";
-import { savePending, storedPending, type PendingQueue } from "./pending";
+import { storedPending, updatePending, type PendingQueue } from "./pending";
 import { safeStorage } from "./token";
 
 const RETRY_MS = 5000;
@@ -41,7 +41,7 @@ export function useLateAnswers(token: string | null, openWork: string | null, re
             continue;
           }
           stuck.current.delete(key);
-          savePending(queue.workId, queue.token, {}, safeStorage());
+          updatePending(queue.workId, queue.token, { sent: queue.answers }, safeStorage());
           saveDelivered(queue.workId, res.notCounted, Date.now(), safeStorage());
           sent = true;
         } catch (e) {

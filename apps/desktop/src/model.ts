@@ -28,13 +28,14 @@ export function newOption(): AnswerOption {
 
 export const TRUE_FALSE = ["Верно", "Неверно"];
 
+const FRACTIONS = /[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅐⅛⅜⅝⅞⅑⅒]/g;
 /** Похоже на число: «0,5», «+5», «-3», «1/2», «1 1/2», «1 000,5» (для подсказки «числовой ответ»; проверяет Rust). */
 export function looksNumeric(s: string): boolean {
   const t = s
     .replace(/[\u00AD\u034F\u061C\u115F\u1160\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u3164\uFE00-\uFE0F\uFEFF\uFFA0]/g, "")
     .replace(/[‐‑‒–—―−]/g, "-")
     .replace(/[⁄∕]/g, "/")
-    .replace(/[½⅓⅔¼¾]/g, (c) => ({ "½": " 1/2", "⅓": " 1/3", "⅔": " 2/3", "¼": " 1/4", "¾": " 3/4" })[c] ?? c)
+    .replace(FRACTIONS, (c) => ` ${c.normalize("NFKC").replace("⁄", "/")}`)
     .replace(/,/g, ".")
     .replace(/\s+/g, " ")
     .trim()

@@ -21,7 +21,30 @@ pub fn plain_punctuation(s: &str) -> String {
     // Готовые дроби: «½» — «1/2», а «1½» — «1 1/2».
     let mut plain = String::with_capacity(s.len());
     for c in s.chars() {
-        let fraction = match c { '½' => "1/2", '⅓' => "1/3", '⅔' => "2/3", '¼' => "1/4", '¾' => "3/4", _ => { plain.push(c); continue } };
+        let fraction = match c {
+            '½' => "1/2",
+            '⅓' => "1/3",
+            '⅔' => "2/3",
+            '¼' => "1/4",
+            '¾' => "3/4",
+            '⅕' => "1/5",
+            '⅖' => "2/5",
+            '⅗' => "3/5",
+            '⅘' => "4/5",
+            '⅙' => "1/6",
+            '⅚' => "5/6",
+            '⅐' => "1/7",
+            '⅛' => "1/8",
+            '⅜' => "3/8",
+            '⅝' => "5/8",
+            '⅞' => "7/8",
+            '⅑' => "1/9",
+            '⅒' => "1/10",
+            _ => {
+                plain.push(c);
+                continue;
+            }
+        };
         if plain.ends_with(|p: char| p.is_ascii_digit()) {
             plain.push(' ');
         }
@@ -298,6 +321,7 @@ mod tests {
         assert!(same("18 446 744 073 709 551 616", "18446744073709551616"));
         assert!(same("007", "7") && same("-0", "0") && same("7,0", "7") && same("+7", "7"));
         assert!(text_answer_matches("x=½", &s(&["x=1/2"]), false, None) && exact_answer_matches("(½)", &s(&["(1/2)"])));
+        assert!(same("⅛", "0,125") && same("2⅖", "2,4") && same("⅒", "1/10"));
         assert!(same("½", "0,5") && same("1½", "1,5") && same("1⁄2", "1/2"));
     }
 

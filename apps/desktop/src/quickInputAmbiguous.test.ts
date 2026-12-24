@@ -109,4 +109,14 @@ describe("быстрый ввод: неоднозначные записи", () 
     }
     expect(one("3: В каком году?\n*1\n2")).toMatchObject({ text: "В каком году?", warnings: [] });
   });
+
+  it("отметки и строка «Ответ» сравниваются целиком", () => {
+    expect(one("Сколько?\n1) 5\n+2) 6\n+3) 7\nОтвет: 2").warnings).toHaveLength(1);
+    expect(one("Верно?\n*Верно\nНеверно\nОтвет: неверно").warnings).toHaveLength(1);
+    expect(one("Верно?\nВерно\n*Неверно\nОтвет: неверно").warnings).toEqual([]);
+    const mixed = one("Сколько?\n10\n20\n30\nОтвет: 3 10");
+    expect(mixed.options).toEqual(["*10", "20", "*30"]);
+    expect(mixed.warnings).toHaveLength(1);
+    expect(one("24:ab при a — 3\n*1\n2")).toMatchObject({ text: "24:ab при a — 3", warnings: [expect.any(String)] });
+  });
 });

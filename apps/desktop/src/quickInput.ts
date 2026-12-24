@@ -62,7 +62,7 @@ function stripNumber(text: string, warnings: string[]): string {
   if (colon) {
     const rest = text.slice(colon[0].length);
     // Номер — только перед словами: «3: В каком году», но не «15: a + 3».
-    if (colon[1].length <= 3 && /^[«"]?(?:[a-zа-яё]\s+)?[a-zа-яё]{2,}/i.test(rest) && !rest.includes("=")) return rest;
+    if (colon[1].length <= 3 && (colon[2] || /^[«"]?[a-zа-яё]{3,}/i.test(rest)) && /^[«"]?(?:[a-zа-яё]\s+)?[a-zа-яё]{2,}/i.test(rest) && !rest.includes("=")) return rest;
     if (colon[2] || !/^\d/.test(rest)) {
       warnings.push(`«${colon[1]}:» в начале оставлено: похоже на деление. Если это номер вопроса, напишите «${colon[1]}.»`);
     }
@@ -245,15 +245,21 @@ function parseBlock(rawLines: string[]): ParsedQuestion | null {
     q.type = "truefalse";
     const spec = (answerSpec as string | null)?.trim().toLowerCase();
     if (spec === "верно" || spec === "неверно") {
+      const marked = q.options.find((o) => o.correct)?.text.trim().toLowerCase();
+      if (marked && marked !== spec) warnings.push(`Отмечено «${marked}», а в строке «Ответ» — «${spec}»: взято из строки. Проверьте`);
       q.options.forEach((o) => (o.correct = o.text.trim().toLowerCase() === spec));
       answerSpec = null;
     }
   }
 
   const before = q.options.filter((o) => o.correct);
-  if (answerSpec !== null) applyAnswerSpec(q, optionKeys, answerSpec, warnings);
-  if (answerSpec !== null && before.length && q.options.some((o) => o.correct && !before.includes(o))) {
-    warnings.push("Отметка у варианта и строка «Ответ» указывают на разное: верными стали все. Проверьте");
+  if (answerSpec !== null) {
+    q.options.forEach((o) => (o.correct = false));
+    applyAnswerSpec(q, optionKeys, answerSpec, warnings);
+    if (before.some((o) => !o.correct) || (before.length && q.options.some((o) => o.correct && !before.includes(o)))) {
+      warnings.push("Отметка у варианта и строка «Ответ» указывают на разное: верными стали все. Проверьте");
+    }
+    before.forEach((o) => (o.correct = true));
   }
 
   const correctCount = q.options.filter((o) => o.correct).length;
@@ -359,6 +365,9 @@ function applyAnswerSpec(q: Question, keys: string[], spec: string, warnings: st
       warnings.push(`«Ответ: ${spec.trim()}» принят за номера вариантов: отмечено ${list(positions)}. Проверьте`);
     }
     return;
+  }
+  if (new Set(tokens.map((t, k) => (labels[k] >= 0 ? "метка" : byText(t) >= 0 ? "текст" : positions[k] >= 0 ? "номер" : ""))).size > 1) {
+    warnings.push(`В строке «Ответ: ${spec.trim()}» смешаны номера и тексты вариантов. Проверьте отметки`);
   }
   tokens.forEach((token, k) => {
     const index = [labels[k], byText(token), positions[k]].find((i) => i >= 0);
