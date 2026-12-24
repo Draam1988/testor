@@ -307,43 +307,41 @@ impl Journal {
 
     /// Удалить работу со всеми попытками и ответами. Идущую работу удалить нельзя.
     pub fn delete_work(&self, work_id: &str) -> AppResult<()> {
-        if self.work(work_id)?.is_some_and(|w| w.ended_at.is_none()) {
-            return Err(AppError::new("Работа ещё идёт — сначала завершите её"));
-        }
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE work_id = ?1)",
-            [work_id],
-        )?;
-        tx.execute("DELETE FROM attempts WHERE work_id = ?1", [work_id])?;
-        tx.execute("DELETE FROM works WHERE id = ?1", [work_id])?;
-        tx.commit()?;
-        drop(conn);
-        *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
-        Ok(())
+        self.atomic(|| {
+            if self.work(work_id)?.is_some_and(|w| w.ended_at.is_none()) {
+                return Err(AppError::new("Работа ещё идёт — сначала завершите её"));
+            }
+            let tx = self.conn();
+            tx.execute(
+                "DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE work_id = ?1)",
+                [work_id],
+            )?;
+            tx.execute("DELETE FROM attempts WHERE work_id = ?1", [work_id])?;
+            tx.execute("DELETE FROM works WHERE id = ?1", [work_id])?;
+            *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            Ok(())
+        })
     }
 
     /// Удалить урок целиком: работы, ответы, подписавшихся. Идущий урок удалить нельзя.
     pub fn delete_lesson(&self, lesson_id: &str) -> AppResult<()> {
-        if self.active_lesson()?.is_some_and(|l| l.id == lesson_id) {
-            return Err(AppError::new("Урок ещё идёт — сначала завершите его"));
-        }
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "DELETE FROM answers WHERE attempt_id IN
-               (SELECT a.id FROM attempts a JOIN works w ON w.id = a.work_id WHERE w.lesson_id = ?1)",
-            [lesson_id],
-        )?;
-        tx.execute("DELETE FROM attempts WHERE work_id IN (SELECT id FROM works WHERE lesson_id = ?1)", [lesson_id])?;
-        tx.execute("DELETE FROM works WHERE lesson_id = ?1", [lesson_id])?;
-        tx.execute("DELETE FROM participants WHERE lesson_id = ?1", [lesson_id])?;
-        tx.execute("DELETE FROM lessons WHERE id = ?1", [lesson_id])?;
-        tx.commit()?;
-        drop(conn);
-        *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
-        Ok(())
+        self.atomic(|| {
+            if self.active_lesson()?.is_some_and(|l| l.id == lesson_id) {
+                return Err(AppError::new("Урок ещё идёт — сначала завершите его"));
+            }
+            let tx = self.conn();
+            tx.execute(
+                "DELETE FROM answers WHERE attempt_id IN
+                   (SELECT a.id FROM attempts a JOIN works w ON w.id = a.work_id WHERE w.lesson_id = ?1)",
+                [lesson_id],
+            )?;
+            tx.execute("DELETE FROM attempts WHERE work_id IN (SELECT id FROM works WHERE lesson_id = ?1)", [lesson_id])?;
+            tx.execute("DELETE FROM works WHERE lesson_id = ?1", [lesson_id])?;
+            tx.execute("DELETE FROM participants WHERE lesson_id = ?1", [lesson_id])?;
+            tx.execute("DELETE FROM lessons WHERE id = ?1", [lesson_id])?;
+            *self.work_doc_cache.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            Ok(())
+        })
     }
 
     /// Удалить завершённые уроки, начатые раньше `before` (все — если None). Возвращает число уроков.

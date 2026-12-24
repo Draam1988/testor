@@ -312,10 +312,6 @@ fn lesson_start(
 #[tauri::command]
 fn lesson_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> AppResult<()> {
     if let Some(lesson) = j.active_lesson()? {
-        // Идущие работы закрываются и проверяются по сохранённым ответам.
-        for work in j.active_works()? {
-            j.end_work(&work.id, now_ms())?;
-        }
         j.end_lesson(&lesson.id, now_ms())?;
         room.broadcast(room::RoomEvent::LessonEnded);
     }

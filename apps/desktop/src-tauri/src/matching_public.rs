@@ -5,16 +5,16 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 pub fn aliases(j: &Journal, attempt: &Attempt, q: &Question) -> AppResult<HashMap<String, String>> {
-    let conn = j.conn();
-    let tx = conn.unchecked_transaction()?;
-    for item in MatchingData::of(q).rights() {
-        tx.execute("INSERT OR IGNORE INTO matching_aliases (attempt_id, question_id, canonical_id, public_id) VALUES (?1, ?2, ?3, ?4)", params![attempt.id, q.id, item.id, new_id()])?;
-    }
-    let map = tx.prepare("SELECT canonical_id, public_id FROM matching_aliases WHERE attempt_id = ?1 AND question_id = ?2")?
-        .query_map(params![attempt.id, q.id], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<HashMap<String, String>, _>>()?;
-    tx.commit()?;
-    Ok(map)
+    j.atomic(|| {
+        let tx = j.conn();
+        for item in MatchingData::of(q).rights() {
+            tx.execute("INSERT OR IGNORE INTO matching_aliases (attempt_id, question_id, canonical_id, public_id) VALUES (?1, ?2, ?3, ?4)", params![attempt.id, q.id, item.id, new_id()])?;
+        }
+        let map = tx.prepare("SELECT canonical_id, public_id FROM matching_aliases WHERE attempt_id = ?1 AND question_id = ?2")?
+            .query_map(params![attempt.id, q.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<HashMap<String, String>, _>>()?;
+        Ok(map)
+    })
 }
 pub fn encode_data(data: &mut Value, map: &HashMap<String, String>) {
     if let Some(rights) = data["right"].as_array_mut() {

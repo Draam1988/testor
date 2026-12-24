@@ -837,7 +837,6 @@ impl Journal {
             let title = if doc.title.trim().is_empty() { "Без названия".to_string() } else { doc.title.trim().to_string() };
             let max_score = variants_max_score(doc);
             let deadline = settings.timer_minutes.map(|m| now + u64::from(m) * 60_000);
-            // Код считается до записи: внутри execute соединение уже занято.
             let join_code = self.fresh_code(lesson_id)?;
             self.conn().execute(
                 "INSERT INTO works (id, lesson_id, title, source_path, test_snapshot, settings,
@@ -1056,16 +1055,25 @@ impl Journal {
 
     /// Закрывает работы, у которых вышло время. Возвращает id закрытых.
     pub fn close_expired_works(&self, now: u64) -> AppResult<Vec<String>> {
-        self.atomic(|| {
-            let mut closed = Vec::new();
-            for w in self.active_works()? {
-                if w.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) {
-                    self.end_work(&w.id, now)?;
-                    closed.push(w.id);
+        let expired = |w: &Work| w.ended_at.is_none() && w.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS);
+        let mut closed = Vec::new();
+        for w in self.active_works()?.into_iter().filter(expired) {
+            // Каждая работа — своя транзакция: сбой одной не должен оставить открытыми остальные.
+            let done = self.atomic(|| {
+                // Учитель мог только что добавить время.
+                if !self.work(&w.id)?.is_some_and(|w| expired(&w)) {
+                    return Ok(false);
                 }
+                self.end_work(&w.id, now)?;
+                Ok(true)
+            });
+            match done {
+                Ok(true) => closed.push(w.id),
+                Ok(false) => {}
+                Err(e) => eprintln!("не удалось закрыть работу по времени: {e}"),
             }
-            Ok(closed)
-        })
+        }
+        Ok(closed)
     }
 
     pub fn attempt(&self, work_id: &str, participant_id: &str) -> AppResult<Option<Attempt>> {
@@ -1079,6 +1087,17 @@ impl Journal {
             .optional()?)
     }
 
+    /// Участник, чья подпись ещё действует. Читать внутри `atomic`: сброс мог пройти, пока запрос шёл.
+    fn signed_in(&self, participant_id: &str) -> AppResult<Participant> {
+        let active: Option<bool> = self
+            .conn()
+            .query_row("SELECT removed = 0 FROM participants WHERE id = ?1", [participant_id], |r| r.get(0))
+            .optional()?;
+        self.participant(participant_id)?
+            .filter(|_| active == Some(true))
+            .ok_or_else(|| AppError::new("Вы не подписаны в уроке"))
+    }
+
     fn attempt_by_id(&self, id: &str) -> AppResult<Option<Attempt>> {
         Ok(self
             .conn()
@@ -1089,11 +1108,16 @@ impl Journal {
     /// Попытка ученика: существующая или новая (со своим порядком вопросов и вариантов).
     pub fn open_attempt(&self, work: &Work, participant_id: &str, now: u64) -> AppResult<Attempt> {
         self.atomic(|| {
+            let participant = self.signed_in(participant_id)?;
             if let Some(a) = self.attempt(&work.id, participant_id)? {
                 return Ok(a);
             }
             if self.work(&work.id)?.is_none_or(|w| w.ended_at.is_some()) {
                 return Err(AppError::new("Работа уже завершена"));
+            }
+            // Пока запрос шёл, учитель мог выдать ученику другую работу: пишут одну за раз.
+            if self.work_for(&participant)?.is_none_or(|(w, _)| w.id != work.id) {
+                return Err(AppError::new("Работа уже завершена — обновите страницу"));
             }
             let doc = self.work_doc(&work.id)?;
             // Вариант теста: по кругу в порядке входа или случайно.
@@ -1174,6 +1198,7 @@ impl Journal {
             // Попытку и работу могли закрыть, пока запрос шёл: решает состояние в журнале.
             let work = &self.work(&work.id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
             let attempt = &self.attempt_by_id(&attempt.id)?.ok_or_else(|| AppError::new("Работа не открыта"))?;
+            self.signed_in(&attempt.participant_id)?;
             if attempt.status != AttemptStatus::InProgress || work.ended_at.is_some() {
                 return Err(AppError::new("Работа уже сдана"));
             }
@@ -1223,6 +1248,7 @@ impl Journal {
             if attempt.status != AttemptStatus::InProgress {
                 return Ok(attempt.score.unwrap_or(0.0));
             }
+            self.signed_in(&attempt.participant_id)?;
             let doc = self.work_doc(&work.id)?;
             self.finish_attempt(&attempt.id, &doc, AttemptStatus::Submitted, now)
         })
@@ -1388,6 +1414,7 @@ impl Journal {
                 .iter()
                 .find(|q| q.id == question_id)
                 .ok_or_else(|| AppError::new("Нет такого вопроса"))?;
+            let attempt = &self.attempt_by_id(&attempt.id)?.ok_or_else(|| AppError::new("У ученика нет работы"))?;
             if q.kind != "essay" {
                 return Err(AppError::new("Этот вопрос проверяется автоматически"));
             }

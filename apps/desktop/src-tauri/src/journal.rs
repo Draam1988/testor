@@ -240,7 +240,7 @@ impl Journal {
     /// Составная операция целиком: проверка и запись в одной транзакции, другие потоки ждут.
     /// Всё, что зависит от состояния («имя свободно», «работа идёт»), читать заново внутри:
     /// переданные снаружи копии к этому моменту могли устареть. Вложенный вызов входит в ту же
-    /// транзакцию, ошибка отменяет её целиком.
+    /// транзакцию; его ошибку надо вернуть наверх (`?`) — тогда отменится всё целиком.
     pub(crate) fn atomic<T>(&self, f: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
         let conn = self.conn();
         if !conn.is_autocommit() {
@@ -273,28 +273,32 @@ impl Journal {
     }
 
     pub fn create_class(&self, name: &str, now: u64) -> AppResult<Class> {
-        let name = clean_name(name);
-        if name.is_empty() {
-            return Err(AppError::new("Введите название класса"));
-        }
-        self.ensure_class_name_free(&name, None)?;
-        let id = new_id();
-        self.conn().execute(
-            "INSERT INTO classes (id, name, created_at) VALUES (?1, ?2, ?3)",
-            params![id, name, now as i64],
-        )?;
-        Ok(Class { id, name, student_count: 0 })
+        self.atomic(|| {
+            let name = clean_name(name);
+            if name.is_empty() {
+                return Err(AppError::new("Введите название класса"));
+            }
+            self.ensure_class_name_free(&name, None)?;
+            let id = new_id();
+            self.conn().execute(
+                "INSERT INTO classes (id, name, created_at) VALUES (?1, ?2, ?3)",
+                params![id, name, now as i64],
+            )?;
+            Ok(Class { id, name, student_count: 0 })
+        })
     }
 
     pub fn rename_class(&self, id: &str, name: &str) -> AppResult<()> {
-        let name = clean_name(name);
-        if name.is_empty() {
-            return Err(AppError::new("Введите название класса"));
-        }
-        self.ensure_class_name_free(&name, Some(id))?;
-        self.conn()
-            .execute("UPDATE classes SET name = ?2 WHERE id = ?1", params![id, name])?;
-        Ok(())
+        self.atomic(|| {
+            let name = clean_name(name);
+            if name.is_empty() {
+                return Err(AppError::new("Введите название класса"));
+            }
+            self.ensure_class_name_free(&name, Some(id))?;
+            self.conn()
+                .execute("UPDATE classes SET name = ?2 WHERE id = ?1", params![id, name])?;
+            Ok(())
+        })
     }
 
     pub fn delete_class(&self, id: &str) -> AppResult<()> {
@@ -335,51 +339,51 @@ impl Journal {
 
     /// Добавляет учеников списком. Пустые строки и уже существующие имена пропускаются.
     pub fn add_students(&self, class_id: &str, names: &[String], now: u64) -> AppResult<AddStudentsResult> {
-        let conn = self.conn();
-        let class_exists = conn
-            .query_row(
-                "SELECT 1 FROM classes WHERE id = ?1 AND archived = 0",
-                params![class_id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if !class_exists {
-            return Err(AppError::new("Класс не найден"));
-        }
-
-        let mut existing: Vec<String> = conn
-            .prepare("SELECT name FROM students WHERE class_id = ?1 AND archived = 0")?
-            .query_map(params![class_id], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?
-            .iter()
-            .map(|n| sort_key(n))
-            .collect();
-
-        let tx = conn.unchecked_transaction()?;
-        let mut result = AddStudentsResult { added: Vec::new(), skipped: Vec::new() };
-        {
-            let mut insert = tx.prepare(
-                "INSERT INTO students (id, class_id, name, created_at) VALUES (?1, ?2, ?3, ?4)",
-            )?;
-            for raw in names {
-                let name = clean_name(raw);
-                if name.is_empty() {
-                    continue;
-                }
-                let key = sort_key(&name);
-                if existing.contains(&key) {
-                    result.skipped.push(name);
-                    continue;
-                }
-                let id = new_id();
-                insert.execute(params![id, class_id, name, now as i64])?;
-                existing.push(key);
-                result.added.push(Student { id, class_id: class_id.into(), name });
+        self.atomic(|| {
+            let conn = self.conn();
+            let class_exists = conn
+                .query_row(
+                    "SELECT 1 FROM classes WHERE id = ?1 AND archived = 0",
+                    params![class_id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !class_exists {
+                return Err(AppError::new("Класс не найден"));
             }
-        }
-        tx.commit()?;
-        Ok(result)
+
+            let mut existing: Vec<String> = conn
+                .prepare("SELECT name FROM students WHERE class_id = ?1 AND archived = 0")?
+                .query_map(params![class_id], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+                .iter()
+                .map(|n| sort_key(n))
+                .collect();
+
+            let mut result = AddStudentsResult { added: Vec::new(), skipped: Vec::new() };
+            {
+                let mut insert = conn.prepare(
+                    "INSERT INTO students (id, class_id, name, created_at) VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                for raw in names {
+                    let name = clean_name(raw);
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let key = sort_key(&name);
+                    if existing.contains(&key) {
+                        result.skipped.push(name);
+                        continue;
+                    }
+                    let id = new_id();
+                    insert.execute(params![id, class_id, name, now as i64])?;
+                    existing.push(key);
+                    result.added.push(Student { id, class_id: class_id.into(), name });
+                }
+            }
+            Ok(result)
+        })
     }
 
     pub fn rename_student(&self, id: &str, name: &str) -> AppResult<()> {

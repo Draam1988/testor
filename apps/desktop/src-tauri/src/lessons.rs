@@ -79,6 +79,8 @@ pub struct Joined {
 }
 
 /// Минимальная длина имени в открытом режиме.
+/// Длинное имя заняло бы журнал сравнением на каждом входе.
+const MAX_NAME_LEN: usize = 100;
 const MIN_NAME_LEN: usize = 2;
 
 const LESSON_SELECT: &str = "SELECT l.id, l.mode, l.class_id, c.name, l.started_at, l.ended_at, l.join_code
@@ -353,6 +355,9 @@ impl Journal {
     }
 
     pub fn join_lesson(&self, req: &JoinRequest, now: u64) -> AppResult<Joined> {
+        if req.name.as_ref().is_some_and(|n| n.len() > MAX_NAME_LEN * 4) {
+            return Err(AppError::new("Слишком длинное имя"));
+        }
         self.atomic(|| {
             let lesson = self
                 .active_lesson()?
@@ -388,6 +393,9 @@ impl Journal {
                     let name = clean_name(req.name.as_deref().unwrap_or_default());
                     if name.chars().count() < MIN_NAME_LEN {
                         return Err(AppError::new("Введите фамилию и имя"));
+                    }
+                    if name.chars().count() > MAX_NAME_LEN {
+                        return Err(AppError::new("Слишком длинное имя"));
                     }
                     if taken.iter().any(|p| sort_key(&p.name) == sort_key(&name)) {
                         return Err(AppError::new(

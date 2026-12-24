@@ -68,12 +68,15 @@ fn answer_against(close: impl Fn(&Journal, &Lesson, &Work, &str) -> AppResult<()
     let (qid, answer) = right_answer(&doc);
     let (mut saved, mut refused) = (0, 0);
     let j = Journal::in_memory().unwrap();
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         let lesson = next_lesson(&j);
         let pid = join(&j, &lesson, "Иванов", &lesson.join_code).unwrap();
         let w = work(&j, &lesson, &doc, &WorkSettings::default(), None);
         let attempt = j.open_attempt(&w, &pid, 1100).unwrap();
-        let (a, c) = race(|| j.save_answer(&w, &attempt, &qid, &answer, 1200), || close(&j, &lesson, &w, &pid));
+        // Кто стартует из готового потока, почти всегда успевает первым — чередуем.
+        let answer = || j.save_answer(&w, &attempt, &qid, &answer, 1200);
+        let close = || close(&j, &lesson, &w, &pid);
+        let (a, c) = if round % 2 == 0 { race(answer, close) } else { let (c, a) = race(close, answer); (a, c) };
         c.unwrap();
         match a {
             Ok(()) => saved += 1,
@@ -81,7 +84,8 @@ fn answer_against(close: impl Fn(&Journal, &Lesson, &Work, &str) -> AppResult<()
         }
         assert_consistent(&j, &w);
     }
-    assert_eq!(saved + refused, ROUNDS);
+    // Иначе тест не сталкивает действия, а выполняет их по очереди.
+    assert!(saved > 0 && refused > 0, "встретился только один исход: {saved} / {refused}");
 }
 
 #[test]
@@ -134,8 +138,9 @@ fn same_name_is_taken_once() {
 fn both_pupils_get_the_work_by_its_qr() {
     let j = Journal::in_memory().unwrap();
     let doc = sample_doc();
-    let lesson = j.start_lesson(LessonMode::Open, None, None, 1000).unwrap();
-    for i in 0..ROUNDS / 5 {
+    for i in 0..ROUNDS {
+        // Новый урок: работы одного урока копились бы, и каждый раунд был бы медленнее прошлого.
+        let lesson = next_lesson(&j);
         let w = work(&j, &lesson, &doc, &WorkSettings::default(), Some(&[]));
         let (a, b) = race(
             || join(&j, &lesson, &format!("А{i} Первый"), &w.join_code).unwrap(),
@@ -160,7 +165,7 @@ fn circle_gives_neighbours_different_variants() {
     ];
     let settings = WorkSettings { variant_mode: VariantMode::Circle, ..Default::default() };
     let j = Journal::in_memory().unwrap();
-    for _ in 0..ROUNDS / 5 {
+    for _ in 0..ROUNDS {
         let lesson = next_lesson(&j);
         let a = join(&j, &lesson, "Иванов", &lesson.join_code).unwrap();
         let b = join(&j, &lesson, "Петров", &lesson.join_code).unwrap();
@@ -191,12 +196,88 @@ fn locked_answer_is_accepted_once() {
 }
 
 #[test]
+fn stale_copies_do_not_decide() {
+    let j = Journal::in_memory().unwrap();
+    let doc = sample_doc();
+    let (qid, answer) = right_answer(&doc);
+    let lesson = next_lesson(&j);
+    let pid = join(&j, &lesson, "Иванов", &lesson.join_code).unwrap();
+    let w = work(&j, &lesson, &doc, &WorkSettings::default(), None);
+    let at = j.open_attempt(&w, &pid, 1100).unwrap();
+    j.save_answer(&w, &at, &qid, &answer, 1150).unwrap();
+    let score = j.submit_attempt(&w, &at, 1200).unwrap();
+    // `w` и `at` помнят, что работа ещё идёт.
+    assert!(j.save_answer(&w, &at, &qid, &Answer::Choice(vec![]), 1250).unwrap_err().0.contains("сдана"));
+    assert_eq!(j.submit_attempt(&w, &at, 1300).unwrap(), score);
+    assert_eq!(j.attempt(&w.id, &pid).unwrap().unwrap().submitted_at, Some(1200));
+}
+
+#[test]
+fn removed_pupil_cannot_continue_with_an_old_request() {
+    let j = Journal::in_memory().unwrap();
+    let doc = sample_doc();
+    let (qid, answer) = right_answer(&doc);
+    let lesson = next_lesson(&j);
+    let a = join(&j, &lesson, "Иванов", &lesson.join_code).unwrap();
+    let b = join(&j, &lesson, "Петров", &lesson.join_code).unwrap();
+    let w = work(&j, &lesson, &doc, &WorkSettings::default(), None);
+    let at = j.open_attempt(&w, &a, 1100).unwrap();
+    j.remove_participant(&a).unwrap();
+    j.remove_participant(&b).unwrap();
+    assert!(j.save_answer(&w, &at, &qid, &answer, 1200).is_err());
+    assert!(j.submit_attempt(&w, &at, 1200).is_err());
+    assert!(j.open_attempt(&w, &b, 1200).is_err());
+    assert_eq!(j.attempts(&w.id).unwrap().len(), 1);
+}
+
+#[test]
+fn personal_work_wins_over_opening_the_common_one() {
+    let j = Journal::in_memory().unwrap();
+    let doc = sample_doc();
+    for _ in 0..ROUNDS / 2 {
+        let lesson = next_lesson(&j);
+        let pid = join(&j, &lesson, "Иванов", &lesson.join_code).unwrap();
+        let common = work(&j, &lesson, &doc, &WorkSettings::default(), None);
+        let only = [pid.clone()];
+        let (opened, personal) = race(
+            || j.open_attempt(&common, &pid, 1100),
+            || j.start_work(&lesson.id, &doc, None, &WorkSettings::default(), Some(&only), 1100),
+        );
+        assert!(!(opened.is_ok() && personal.is_ok()), "ученик оказался в двух работах сразу");
+    }
+}
+
+#[test]
+fn broken_work_does_not_keep_others_open() {
+    let j = Journal::in_memory().unwrap();
+    let doc = sample_doc();
+    let lesson = next_lesson(&j);
+    let pid = join(&j, &lesson, "Иванов", &lesson.join_code).unwrap();
+    let timed = WorkSettings { timer_minutes: Some(1), ..Default::default() };
+    let good = work(&j, &lesson, &doc, &timed, Some(&[pid]));
+    let bad = work(&j, &lesson, &doc, &timed, Some(&[]));
+    j.conn().execute("UPDATE works SET test_snapshot = 'x' WHERE id = ?1", [&bad.id]).unwrap();
+    j.work_doc_cache.lock().unwrap().clear();
+    assert_eq!(j.close_expired_works(1_000_000).unwrap(), std::slice::from_ref(&good.id));
+    assert!(j.work(&good.id).unwrap().unwrap().ended_at.is_some());
+}
+
+#[test]
+fn overlong_name_is_refused() {
+    let j = Journal::in_memory().unwrap();
+    let lesson = next_lesson(&j);
+    assert!(join(&j, &lesson, &"я".repeat(101), &lesson.join_code).is_err());
+    assert!(join(&j, &lesson, &"я".repeat(100), &lesson.join_code).is_ok());
+}
+
+#[test]
 fn failed_operation_leaves_no_trace() {
     let j = Journal::in_memory().unwrap();
     let failed: AppResult<()> = j.atomic(|| {
         j.create_class("5А", 1)?;
         // Вложенная операция входит в ту же транзакцию.
-        j.atomic(|| j.create_class("5Б", 1).map(|_| ()))?;
+        let class = j.create_class("5Б", 1)?;
+        j.add_students(&class.id, &["Иванов".into()], 1)?;
         Err(AppError::new("стоп"))
     });
     assert!(failed.is_err());
