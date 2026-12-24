@@ -311,7 +311,7 @@ pub fn load(path: &Path) -> AppResult<TestDoc> {
     if !path.exists() {
         return Err(AppError::new("Файл не найден"));
     }
-    let conn = foreign::open(path)?;
+    let conn = foreign::open_test(path)?;
     let (mut doc, pictures) = read(&conn).map_err(foreign::broken)?;
     for (id, mime, bytes) in pictures {
         let asset = foreign::image(&mime, &bytes).map_err(|e| {
@@ -330,7 +330,7 @@ type Picture = (String, String, Vec<u8>);
 /// Содержимое файла; картинки — отдельно, они ещё не проверены.
 fn read(conn: &Connection) -> rusqlite::Result<(TestDoc, Vec<Picture>)> {
     let meta: BTreeMap<String, String> = conn
-        .prepare("SELECT key, value FROM meta")?
+        .prepare("SELECT key, value FROM meta NOT INDEXED")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let get = |k: &str| meta.get(k).cloned().unwrap_or_default();
@@ -338,7 +338,7 @@ fn read(conn: &Connection) -> rusqlite::Result<(TestDoc, Vec<Picture>)> {
 
     let mut options: BTreeMap<String, Vec<AnswerOption>> = BTreeMap::new();
     let mut o_stmt =
-        conn.prepare("SELECT question_id, id, text, image_id, correct FROM options ORDER BY pos")?;
+        conn.prepare("SELECT question_id, id, text, image_id, correct FROM options NOT INDEXED ORDER BY pos")?;
     let rows = o_stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -356,7 +356,7 @@ fn read(conn: &Connection) -> rusqlite::Result<(TestDoc, Vec<Picture>)> {
     }
 
     let mut q_stmt = conn
-        .prepare("SELECT id, type, text, image_id, points, data FROM questions ORDER BY pos")?;
+        .prepare("SELECT id, type, text, image_id, points, data FROM questions NOT INDEXED ORDER BY pos")?;
     let questions = q_stmt
         .query_map([], |r| {
             let id: String = r.get(0)?;
@@ -373,7 +373,7 @@ fn read(conn: &Connection) -> rusqlite::Result<(TestDoc, Vec<Picture>)> {
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut a_stmt = conn.prepare("SELECT id, mime, data FROM assets")?;
+    let mut a_stmt = conn.prepare("SELECT id, mime, data FROM assets NOT INDEXED")?;
     let pictures = a_stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
 
     let doc = TestDoc {
@@ -408,17 +408,17 @@ pub struct TestMeta {
 }
 
 pub fn read_meta(path: &Path) -> AppResult<TestMeta> {
-    let conn = foreign::open(path)?;
+    let conn = foreign::open_card(path)?;
     read_card(&conn).map_err(foreign::broken)
 }
 
 fn read_card(conn: &Connection) -> rusqlite::Result<TestMeta> {
     let meta: BTreeMap<String, String> = conn
-        .prepare("SELECT key, value FROM meta")?
+        .prepare("SELECT key, value FROM meta NOT INDEXED")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     let get = |k: &str| meta.get(k).cloned().unwrap_or_default();
-    let mut question_count: u32 = conn.query_row("SELECT COUNT(*) FROM questions", [], |r| r.get(0))?;
+    let mut question_count: u32 = conn.query_row("SELECT COUNT(*) FROM questions NOT INDEXED", [], |r| r.get(0))?;
     let variants: Vec<Variant> = serde_json::from_str(&get("variants")).unwrap_or_default();
     if variants.len() >= 2 {
         question_count = variants[0].question_ids.len() as u32;

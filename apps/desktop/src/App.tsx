@@ -103,6 +103,8 @@ export function App() {
     setWaiting(null);
     try {
       const doc = await testOpen(path);
+      // Второй щелчок по тому же файлу: первый его уже открыл.
+      if (path === editorPath.current) return;
       // Пока файл читался, могли открыть другой тест — его не закрываем.
       if (editorOpen.current || hasUnsaved()) return setWaiting(path);
       setEditor({ doc, path, key: Date.now() });

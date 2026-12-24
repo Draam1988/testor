@@ -45,6 +45,7 @@ tests/                   браузерные регрессии (Playwright, Py
 | `journal.rs` | соединение, миграции, классы, ученики |
 | `backups.rs` | ежедневные копии журнала и восстановление |
 | `test_file.rs`, `drafts.rs`, `library.rs`, `recent.rs` | файлы тестов, черновики, библиотека, недавние |
+| `foreign.rs` | проверка чужого файла `.test` до чтения |
 | `xlsx_io.rs` | тест ↔ Excel |
 | `net.rs` | адреса компьютера |
 | `devserver.rs`, `bin/devserver` | отладочный сервер, только с feature `devserver` |

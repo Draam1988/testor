@@ -351,7 +351,11 @@ export function Editor({ initialDoc, initialPath, initialDraftKey, initialDirty,
             ],
           },
     );
-    if (choice === "save") return save();
+    if (choice === "save") {
+      const rev = revRef.current;
+      // Правка, сделанная, пока файл записывался, в него не попала — редактор остаётся открытым.
+      return (await save()) && revRef.current === rev;
+    }
     if (choice === "keep") {
       try {
         await draftSaver.current.wait();

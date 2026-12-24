@@ -6,6 +6,7 @@ use crate::test_file::{Asset, APPLICATION_ID, SCHEMA_VERSION};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use rusqlite::{limits::Limit, Connection, OpenFlags};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// С запасом: самый большой школьный тест — сотни вопросов и десятки картинок до 1 МБ.
 const MAX_FILE: u64 = 200 << 20;
@@ -16,6 +17,9 @@ const MAX_ROWS: [(&str, u32, &str); 4] = [
     ("assets", 4_000, "больше 4000 картинок"),
 ];
 const MAX_TEXT: u64 = 20 << 20;
+/// Дольше обычный тест не читается даже на слабом компьютере; карточка — быстрее всего теста.
+const CARD_TIME: Duration = Duration::from_secs(3);
+const LOAD_TIME: Duration = Duration::from_secs(30);
 const MAX_IMAGE: usize = 20 << 20;
 /// Маленький файл может развернуться в гигабайты уже на телефоне.
 const MAX_PIXELS: usize = 50_000_000;
@@ -30,17 +34,28 @@ fn too_big(what: &str) -> AppError {
 
 /// Не открылся: испорчен сам файл или до него сейчас не добраться. Второе — не повод его удалять.
 pub fn broken(e: rusqlite::Error) -> AppError {
-    use rusqlite::ErrorCode::{CannotOpen, DatabaseBusy, DatabaseLocked, PermissionDenied, SystemIoFailure};
+    use rusqlite::ErrorCode::{CannotOpen, DatabaseBusy, DatabaseLocked, OperationInterrupted, PermissionDenied, SystemIoFailure};
     eprintln!("файл теста не читается: {e}");
     match e.sqlite_error_code() {
         Some(DatabaseBusy | DatabaseLocked) => AppError::internal("Файл теста занят другой программой. Попробуйте ещё раз"),
         Some(CannotOpen | PermissionDenied | SystemIoFailure) => AppError::internal("Файл теста не читается. Проверьте, доступны ли диск и папка"),
+        Some(OperationInterrupted) => AppError::new("Файл теста читается слишком долго — он повреждён"),
         _ => AppError::new("Файл теста повреждён"),
     }
 }
 
+/// Файл для карточки в библиотеке: их читается много подряд.
+pub fn open_card(path: &Path) -> AppResult<Connection> {
+    open(path, CARD_TIME)
+}
+
+pub fn open_test(path: &Path) -> AppResult<Connection> {
+    open(path, LOAD_TIME)
+}
+
 /// Открывает файл теста для чтения: это файл Тестора, в нём обычные таблицы, и размер в пределах.
-pub fn open(path: &Path) -> AppResult<Connection> {
+/// Индексы чужого файла никто не проверял, поэтому все запросы к нему — `NOT INDEXED`.
+fn open(path: &Path, time: Duration) -> AppResult<Connection> {
     let info = std::fs::metadata(path)?;
     if !info.is_file() {
         return Err(not_test());
@@ -50,7 +65,10 @@ pub fn open(path: &Path) -> AppResult<Connection> {
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(broken)?;
     // Библиотека читает все файлы подряд: занятый файл не должен её задерживать.
-    conn.busy_timeout(std::time::Duration::from_millis(500)).map_err(broken)?;
+    conn.busy_timeout(Duration::from_millis(500)).map_err(broken)?;
+    // Последний предохранитель — от испорченных указателей, которые проверки не предусмотрели.
+    let started = Instant::now();
+    conn.progress_handler(10_000, Some(move || started.elapsed() > time)).map_err(broken)?;
     let app_id: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0)).map_err(|e| match e.sqlite_error_code() {
         Some(rusqlite::ErrorCode::NotADatabase) => not_test(),
         _ => broken(e),
@@ -108,15 +126,21 @@ fn check(conn: &Connection) -> Checked<()> {
             return Err(Refused::Said(too_big(what)));
         }
     }
-    // Размеры берутся из заголовков записей — содержимое ради этого не читается.
-    let sum = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, Option<i64>>(0)).map(|n| n.unwrap_or(0).max(0) as u64);
-    let text = sum("SELECT SUM(octet_length(value)) FROM meta")?
-        + sum("SELECT SUM(octet_length(text) + octet_length(data)) FROM questions")?
-        + sum("SELECT SUM(octet_length(text)) FROM options")?;
+    // Размеры берутся из заголовков записей — содержимое ради этого не читается. Считаются все
+    // текстовые поля: в испорченном файле много строк могут указывать на одну длинную запись.
+    let sum = |table: &str, columns: &[&str]| {
+        let row: Vec<_> = columns.iter().map(|c| format!("IFNULL(octet_length({c}), 0)")).collect();
+        conn.query_row(&format!("SELECT SUM({}) FROM {table} NOT INDEXED", row.join(" + ")), [], |r| r.get::<_, Option<i64>>(0))
+            .map(|n| n.unwrap_or(0).max(0) as u64)
+    };
+    let text = sum("meta", &["key", "value"])?
+        + sum("questions", &["id", "type", "text", "image_id", "data"])?
+        + sum("options", &["id", "question_id", "text", "image_id"])?
+        + sum("assets", &["id", "mime"])?;
     if text > MAX_TEXT {
         return Err(Refused::Said(too_big("тексты больше 20 МБ")));
     }
-    if sum("SELECT SUM(octet_length(data)) FROM assets")? > MAX_FILE {
+    if sum("assets", &["data"])? > MAX_FILE {
         return Err(Refused::Said(too_big("картинки больше 200 МБ")));
     }
     Ok(())
@@ -147,8 +171,15 @@ pub fn image(declared: &str, bytes: &[u8]) -> AppResult<Asset> {
     if !MIMES.contains(&mime) {
         return Err(AppError::new("вместо картинки другой файл"));
     }
-    if bytes.len() > MAX_IMAGE || (image_mime(bytes).is_some() && imagesize::blob_size(bytes).is_ok_and(|s| s.width.saturating_mul(s.height) > MAX_PIXELS)) {
-        return Err(AppError::new("слишком большая картинка"));
+    let too_big = || AppError::new("слишком большая картинка");
+    if bytes.len() > MAX_IMAGE {
+        return Err(too_big());
+    }
+    if image_mime(bytes).is_some() {
+        let size = imagesize::blob_size(bytes).map_err(|_| AppError::new("картинка повреждена"))?;
+        if size.width.saturating_mul(size.height) > MAX_PIXELS {
+            return Err(too_big());
+        }
     }
     Ok(Asset { mime: mime.into(), data: B64.encode(bytes) })
 }
@@ -157,7 +188,6 @@ pub fn image(declared: &str, bytes: &[u8]) -> AppResult<Asset> {
 mod tests {
     use super::*;
     use crate::test_file::{load, read_meta};
-    use std::time::{Duration, Instant};
 
     const META: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
     const QUESTIONS: &str = "CREATE TABLE questions (id TEXT PRIMARY KEY, pos INTEGER, type TEXT, text TEXT, image_id TEXT, points REAL, data TEXT);";
@@ -230,6 +260,64 @@ mod tests {
         assert!(crate::test_file::save(&path, &doc(2_001), 2).unwrap_err().0.contains("больше 2000 вопросов"));
         assert_eq!(load(&path).unwrap().questions.len(), 2_000);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Указатели индекса ведут по кругу на одну и ту же страницу: по нему в файле «миллиарды» строк.
+    #[test]
+    fn looped_index_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.test");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID).unwrap();
+        conn.execute_batch(&format!("{META}{QUESTIONS}{OPTIONS}{ASSETS} CREATE INDEX extra ON options(text);")).unwrap();
+        for i in 0..1_500 {
+            let id = format!("{i:0>200}");
+            conn.execute("INSERT INTO questions VALUES (?1, ?2, 'essay', '?', NULL, 1, '{}')", rusqlite::params![id, i]).unwrap();
+            conn.execute("INSERT INTO options VALUES (?1, ?1, ?2, ?1, NULL, 0)", rusqlite::params![id, i]).unwrap();
+        }
+        let page: usize = conn.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0)).unwrap() as usize;
+        let roots: Vec<i64> = conn.prepare("SELECT rootpage FROM sqlite_schema WHERE type = 'index'").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        drop(conn);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let mut broken = 0;
+        for root in roots {
+            let at = (root as usize - 1) * page;
+            if bytes[at] != 2 {
+                continue; // индекс из одной страницы
+            }
+            let cells = u16::from_be_bytes([bytes[at + 3], bytes[at + 4]]) as usize;
+            for i in 0..cells {
+                let cell = at + u16::from_be_bytes([bytes[at + 12 + i * 2], bytes[at + 13 + i * 2]]) as usize;
+                bytes[cell..cell + 4].copy_from_slice(&(root as u32).to_be_bytes());
+            }
+            broken += 1;
+        }
+        assert!(broken >= 2);
+        std::fs::write(&path, bytes).unwrap();
+        let started = Instant::now();
+        assert_eq!(read_meta(&path).unwrap().question_count, 1_500);
+        assert_eq!(load(&path).unwrap().questions.len(), 1_500);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn long_ids_count_as_text_and_reading_time_is_limited() {
+        let long = "INSERT INTO questions VALUES (printf('%.*c', 15000000, 'x'), 0, 'essay', '?', NULL, 1, '{}'), ('b', 1, printf('%.*c', 15000000, 'x'), '?', NULL, 1, '{}');";
+        assert!(refused(&format!("{META}{QUESTIONS}{OPTIONS}{ASSETS}{long}")).contains("тексты больше 20 МБ"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.test");
+        crate::test_file::save(&path, &serde_json::from_value(serde_json::json!({ "title": "Т", "questions": [] })).unwrap(), 1).unwrap();
+        let conn = open(&path, Duration::from_millis(50)).unwrap();
+        let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n";
+        let e = conn.query_row(endless, [], |r| r.get::<_, i64>(0)).unwrap_err();
+        assert!(broken(e).0.contains("слишком долго"));
+    }
+
+    #[test]
+    fn cut_picture_is_refused() {
+        assert_eq!(image("image/jpeg", b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x01").unwrap_err().0, "картинка повреждена");
     }
 
     #[test]

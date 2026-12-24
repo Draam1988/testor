@@ -304,7 +304,9 @@ export function pastedParts(text: string): { kind: "text" | "math"; value: strin
     const latex = m[1] ?? m[2];
     // Русские буквы — только в индексах и подписях: `S_{бок}`, `\text{см}`.
     const bare = latex.replace(/([_^]|\\(text|mathrm)\w*)\s*\{[^{}]*\}/g, "");
-    const formula = text[m.index - 1] !== "\\" && latex === latex.trim() && !/[-–—−+=*/,;:(]$/.test(latex) && !/[а-яё]/i.test(bare) && !/\d/.test(text[m.index + m[0].length] ?? "");
+    // «$5; $7;$9»: цена, за которой снова цена. Но `10$^2$3` и `2$\times$3` — формулы между числами.
+    const prices = /^\d/.test(latex) && /\d/.test(text[m.index + m[0].length] ?? "");
+    const formula = text[m.index - 1] !== "\\" && latex === latex.trim() && !/[-–—−+=*/,;:(]$/.test(latex) && !/[а-яё]/i.test(bare) && !prices;
     if (!formula) {
       // Второй доллар мог открывать настоящую формулу: «$5 и $x$».
       pair.lastIndex = m.index + m[0].length - 1;

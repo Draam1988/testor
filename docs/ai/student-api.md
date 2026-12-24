@@ -26,6 +26,8 @@
 
 `answer`: список id (выбор, порядок), строка (краткий, развёрнутый) или словарь (соответствие, пропуски).
 
+Все ответы, и страница и API, идут с `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` и `Content-Security-Policy` (`protect` в `server.rs`): страница берёт код только с компьютера учителя.
+
 ## События WebSocket
 
 Сервер → телефон: `refresh`, `lesson_started`, `lesson_ended`, `work_started`, `work_ended`, `time_changed`, `results_released`, `kicked`, `wake_up`. Рассылаются всем. На любое событие, кроме `wake_up`, телефон перечитывает `/api/state` с задержкой 150–450 мс. `wake_up` и `kicked` несут `participantId`. Телефон по WebSocket ничего не сообщает.
