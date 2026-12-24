@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { DraftInfo, LibraryItem, TestDoc } from "@testor/shared";
 import { draftLoad, draftRemove, draftsNew, libraryList, testDelete, testOpen, testsDir, xlsxExport, xlsxImport } from "../api";
+import { LoadError } from "../components/LoadError";
 import { useDialog } from "../components/Dialog";
 import { LaunchWork } from "../components/LaunchWork";
 import { PrintView } from "../print/PrintView";
@@ -28,13 +29,17 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
   const [filters, setFilters] = useState<LibraryFilters>(() => recallFilters(FILTERS_KEY));
   const [folder, setFolder] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [distribute, setDistribute] = useState<{ doc: TestDoc; path: string } | null>(null);
   const [printDoc, setPrintDoc] = useState<TestDoc | null>(null);
 
   const load = () =>
     libraryList()
-      .then(setItems)
-      .catch((e) => setError(String(e)));
+      .then((list) => {
+        setItems(list);
+        setLoadError(null);
+      })
+      .catch((e) => setLoadError(String(e)));
 
   const loadDrafts = () =>
     draftsNew()
@@ -160,6 +165,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
         </div>
       </div>
 
+      <LoadError error={loadError} onRetry={load} stale={items !== null} />
       {error && (
         <div className="alert" onClick={() => setError(null)}>
           {error}
@@ -174,9 +180,14 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
               <button
                 className="link"
                 onClick={async () => {
-                  const draft = await draftLoad(d.key).catch(() => null);
-                  if (draft) onOpenDraft(draft.doc, d.key);
-                  else loadDrafts();
+                  try {
+                    const draft = await draftLoad(d.key);
+                    if (draft) return onOpenDraft(draft.doc, d.key);
+                    setError(`Черновик «${d.title.trim() || "Без названия"}» не читается.`);
+                  } catch (e) {
+                    setError(`Не удалось открыть черновик: ${e}`);
+                  }
+                  loadDrafts();
                 }}
               >
                 {d.title.trim() || "Без названия"}

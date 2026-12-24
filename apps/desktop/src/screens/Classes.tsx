@@ -10,6 +10,7 @@ import {
   studentsAdd,
   studentsList,
 } from "../api";
+import { LoadError } from "../components/LoadError";
 import { useDialog } from "../components/Dialog";
 import { InlineEdit } from "../components/InlineEdit";
 import { parseRoster } from "../roster";
@@ -22,6 +23,8 @@ export function Classes() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [students, setStudents] = useState<Student[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Отдельно от ошибок действий: перечитывание списка не должно их стирать.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [newClass, setNewClass] = useState("");
   const [newStudent, setNewStudent] = useState("");
@@ -42,14 +45,23 @@ export function Classes() {
     }
   };
 
+  const load = async (action: () => Promise<void>) => {
+    try {
+      await action();
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(String(e));
+    }
+  };
+
   const loadClasses = () =>
-    run(async () => {
+    load(async () => {
       const list = await classesList();
       setClasses(list);
       setSelectedId((id) => (id && list.some((c) => c.id === id) ? id : (list[0]?.id ?? null)));
     });
 
-  const loadStudents = (classId: string) => run(async () => setStudents(await studentsList(classId)));
+  const loadStudents = (classId: string) => load(async () => setStudents(await studentsList(classId)));
 
   useEffect(() => {
     loadClasses();
@@ -88,15 +100,15 @@ export function Classes() {
       ],
     });
     if (ok !== "delete") return;
+    // Удалился — loadClasses выберет другой; не удалился — класс остаётся на экране.
     await run(() => classDelete(selected.id));
-    setSelectedId(null);
     await loadClasses();
   };
 
   const addNames = async (names: string[]) => {
-    if (!selectedId || !names.length) return;
+    if (!selectedId || !names.length) return false;
     const r = await run(() => studentsAdd(selectedId, names));
-    if (!r) return;
+    if (!r) return false;
     const parts = [
       r.added.length ? `Добавлено учеников: ${r.added.length}` : "",
       r.skipped.length ? `уже есть в списке: ${r.skipped.join(", ")}` : "",
@@ -104,6 +116,7 @@ export function Classes() {
     const text = parts.join("; ");
     setNotice(text ? text[0].toUpperCase() + text.slice(1) : null);
     await refresh();
+    return true;
   };
 
   const removeStudent = async (s: Student) => {
@@ -167,13 +180,14 @@ export function Classes() {
       </aside>
 
       <main className="class-main">
+        <LoadError error={loadError} onRetry={refresh} stale={classes.length > 0} />
         {error && (
           <div className="alert" onClick={() => setError(null)}>
             {error}
           </div>
         )}
 
-        {!selected ? (
+        {!selected && loadError ? null : !selected ? (
           <div className="title-block">
             <div className="kicker">Классы</div>
             <h1 className="page-title">Классов пока нет</h1>
@@ -208,8 +222,7 @@ export function Classes() {
                   onChange={(e) => setNewStudent(e.target.value)}
                   onKeyDown={async (e) => {
                     if (e.key === "Enter" && newStudent.trim()) {
-                      await addNames([newStudent]);
-                      setNewStudent("");
+                      if (await addNames([newStudent])) setNewStudent("");
                     }
                   }}
                 />

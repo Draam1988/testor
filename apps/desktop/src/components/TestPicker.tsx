@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { LibraryItem } from "@testor/shared";
 import { libraryList } from "../api";
 import { filterLibrary, recallFilters, rememberFilters, usageShort, type LibraryFilters } from "../library";
+import { LoadError } from "./LoadError";
 import { LibraryFilterBar, Level } from "./LibraryFilterBar";
 
 const FILTERS_KEY = "picker";
@@ -19,15 +20,28 @@ export function TestPicker({
   const [items, setItems] = useState<LibraryItem[] | null>(null);
   const [filters, setFilters] = useState<LibraryFilters>(() => recallFilters(FILTERS_KEY));
 
-  useEffect(() => {
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    setError(null);
     libraryList()
       .then(setItems)
-      .catch(() => setItems([]));
-  }, []);
+      .catch((e) => setError(String(e)));
+  };
+  useEffect(load, []);
   useEffect(() => rememberFilters(FILTERS_KEY, filters), [filters]);
 
   const shown = useMemo(() => filterLibrary(items ?? [], filters), [items, filters]);
 
+  if (error)
+    return (
+      <div className="picker">
+        <LoadError error={error} onRetry={load} />
+        <button className="btn btn-secondary" onClick={onOpenFile}>
+          Открыть файл…
+        </button>
+      </div>
+    );
   if (items === null) return <p className="empty-note">Загрузка тестов…</p>;
   if (items.length === 0) {
     return (

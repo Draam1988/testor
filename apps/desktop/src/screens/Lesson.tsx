@@ -30,6 +30,7 @@ import { useDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { LaunchWork } from "../components/LaunchWork";
 import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../components/QrPanel";
+import { LoadError } from "../components/LoadError";
 import { QuestionStats } from "../components/QuestionStats";
 import { ReviewDialog } from "../components/ReviewDialog";
 import { givesReview } from "../model";
@@ -40,6 +41,7 @@ import { count, POINTS, STUDENTS, STUDENTS_GEN } from "../text";
 export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => void; onGoToCodes: () => void }) {
   const [view, setView] = useState<LessonView | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   // Номер обновления: сводка по вопросам перечитывается при каждом изменении в комнате
   // (перевыбор ответа не меняет число отвеченных, но меняет статистику вариантов).
   const [rev, setRev] = useState(0);
@@ -48,9 +50,10 @@ export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => vo
     lessonView()
       .then((v) => {
         setView(v);
+        setLoadError(null);
         setRev((r) => r + 1);
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => setLoadError(String(e)));
 
   useEffect(() => {
     load();
@@ -63,11 +66,21 @@ export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => vo
     };
   }, []);
 
-  if (view === undefined) return null;
-  const errorBox = error && (
-    <div className="alert" onClick={() => setError(null)}>
-      {error}
-    </div>
+  if (view === undefined)
+    return loadError && (
+      <div className="page">
+        <LoadError error={loadError} onRetry={load} />
+      </div>
+    );
+  const errorBox = (error || loadError) && (
+    <>
+      <LoadError error={loadError} onRetry={load} stale />
+      {error && (
+        <div className="alert" onClick={() => setError(null)}>
+          {error}
+        </div>
+      )}
+    </>
   );
   return view ? (
     <ActiveLesson view={view} rev={rev} onChanged={load} onError={setError} errorBox={errorBox} />
@@ -106,7 +119,7 @@ function StartLesson({
       .catch((e) => onError(String(e)));
     roomCodesList()
       .then(setCodes)
-      .catch(() => {});
+      .catch((e) => onError(`Не удалось загрузить коды кабинетов: ${e}`));
   }, []);
 
   const start = async () => {

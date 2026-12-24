@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { RoomCode } from "@testor/shared";
 import { roomCodeCreate, roomCodeDelete, roomCodeRename, roomCodesList } from "../api";
+import { LoadError } from "../components/LoadError";
 import { useNetwork } from "../network";
 import { useDialog } from "../components/Dialog";
 import { InlineEdit } from "../components/InlineEdit";
@@ -12,6 +13,8 @@ export function RoomCodes() {
   const [codes, setCodes] = useState<RoomCode[]>([]);
   const address = useNetwork().address?.url ?? null;
   const [error, setError] = useState<string | null>(null);
+  // Отдельно от ошибок действий: перечитывание списка не должно их стирать.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [newLabel, setNewLabel] = useState("");
   const [newCode, setNewCode] = useState("");
@@ -30,9 +33,12 @@ export function RoomCodes() {
   };
 
   const load = () =>
-    run(async () => {
-      setCodes(await roomCodesList());
-    });
+    roomCodesList()
+      .then((list) => {
+        setCodes(list);
+        setLoadError(null);
+      })
+      .catch((e) => setLoadError(String(e)));
 
   useEffect(() => {
     load();
@@ -84,6 +90,7 @@ export function RoomCodes() {
         )}
       </div>
 
+      <LoadError error={loadError} onRetry={load} stale={codes.length > 0} />
       {error && (
         <div className="alert" onClick={() => setError(null)}>
           {error}

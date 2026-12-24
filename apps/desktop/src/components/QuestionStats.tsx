@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { formatScore, type QuestionStat } from "@testor/shared";
 import { workStats } from "../api";
+import { LoadError } from "./LoadError";
 import { MathText } from "./MathText";
 
 /**
@@ -11,13 +12,28 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
   const [stats, setStats] = useState<QuestionStat[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
 
-  useEffect(() => {
-    workStats(workId).then(setStats).catch(() => setStats([]));
-  }, [workId, version]);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
-  if (!stats) return null;
+  useEffect(() => {
+    let alive = true;
+    workStats(workId)
+      .then((list) => {
+        if (!alive) return;
+        setStats(list);
+        setError(null);
+      })
+      .catch((e) => alive && setError(String(e)));
+    return () => {
+      alive = false;
+    };
+  }, [workId, version, attempt]);
+
+  const problem = <LoadError error={error} onRetry={() => setAttempt((n) => n + 1)} stale={stats !== null} />;
+  if (!stats) return problem;
   return (
     <div className={stacked ? "qstats stacked" : "qstats"}>
+      {problem}
       {stats.map((q) => {
         // Развёрнутый ответ: доля набранных баллов у проверенных; до проверки он ни верный, ни неверный.
         const essay = q.type === "essay";

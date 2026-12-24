@@ -19,6 +19,7 @@ import { givesReview, hasVariants, questionIssues, variantQuestions } from "../m
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
 import { Icon } from "./Icon";
+import { LoadError } from "./LoadError";
 import { TestPicker } from "./TestPicker";
 
 const SETTINGS_KEY = "testor.lastWorkSettings";
@@ -72,16 +73,20 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    lessonView().then(setLesson).catch((e) => setError(String(e)));
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = () => {
+    setLoadError(null);
+    const failed = (e: unknown) => setLoadError(String(e));
+    lessonView().then(setLesson).catch(failed);
     classesList()
       .then((list) => {
         setClasses(list);
         setClassId(list.find((c) => c.studentCount > 0)?.id ?? "");
       })
-      .catch(() => {});
-    roomCodesList().then(setCodes).catch(() => {});
-  }, []);
+      .catch(failed);
+    roomCodesList().then(setCodes).catch(failed);
+  };
+  useEffect(load, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -161,7 +166,19 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
     }
   };
 
-  if (lesson === undefined) return null;
+  if (lesson === undefined)
+    return loadError && (
+      <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+        <div className="dialog" role="dialog" aria-label="Запуск работы">
+          <LoadError error={loadError} onRetry={load} />
+          <div className="dialog-actions">
+            <button className="btn btn-secondary" onClick={onClose}>
+              Закрыть
+            </button>
+          </div>
+        </div>
+      </div>
+    );
 
   const canLaunch =
     scaleValid &&

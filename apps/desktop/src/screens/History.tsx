@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { formatScore, VERDICT_SIGN, VERDICT_TEXT, type JournalClass, type LessonSummary, type WorkResults } from "@testor/shared";
 import { historyClasses, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, openDataFolder } from "../api";
 import { Radio } from "../components/Controls";
+import { LoadError } from "../components/LoadError";
 import { useDialog } from "../components/Dialog";
 import { Backups } from "../components/Backups";
 import { AttemptDetail } from "../components/AttemptDetail";
@@ -29,6 +30,7 @@ export function History() {
   const [lessons, setLessons] = useState<LessonSummary[] | null>(null);
   const [workId, setWorkId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
   const [copiesOpen, setCopiesOpen] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -44,16 +46,15 @@ export function History() {
   const [dialog, ask] = useDialog();
 
   const load = () => {
-    historyOverview()
-      .then(setLessons)
-      .catch((e) => setError(String(e)));
     // Удалённый класс исчезает из списка вместе со своей последней работой.
-    historyClasses()
-      .then((list) => {
+    Promise.all([historyOverview(), historyClasses()])
+      .then(([lessons, list]) => {
+        setLessons(lessons);
         setClasses(list);
         setClassId((cur) => (cur === null || list.some((c) => c.id === cur) ? (cur as string | null) : list[0]?.id ?? null));
+        setLoadError(null);
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => setLoadError(String(e)));
   };
 
   useEffect(() => {
@@ -115,7 +116,12 @@ export function History() {
           )}
         </div>
       </div>
-      {error && <div className="alert">{error}</div>}
+      <LoadError error={loadError} onRetry={load} stale={lessons !== null} />
+      {error && (
+        <div className="alert" onClick={() => setError(null)}>
+          {error}
+        </div>
+      )}
 
       {mode === "class" ? (
         <>
@@ -370,6 +376,7 @@ const STATUS: Record<string, string> = { in_progress: "не сдано", submitt
 function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => void }) {
   const [r, setR] = useState<WorkResults | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [detailOf, setDetailOf] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -377,13 +384,14 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
   const [dialog, ask] = useDialog();
   const reload = () =>
     historyWork(workId)
-      .then(setR)
-      .catch((e) => setError(String(e)));
+      .then((next) => {
+        setR(next);
+        setLoadError(null);
+      })
+      .catch((e) => setLoadError(String(e)));
 
   useEffect(() => {
-    historyWork(workId)
-      .then(setR)
-      .catch((e) => setError(String(e)));
+    reload();
   }, [workId]);
 
   const exportXlsx = async () => {
@@ -429,7 +437,17 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
 
   return (
     <div className="page results">
-      {error && <div className="alert">{error}</div>}
+      {!r && (
+        <button className="link back-link" onClick={onBack}>
+          <Icon name="back" size={14} /> Журнал
+        </button>
+      )}
+      <LoadError error={loadError} onRetry={reload} stale={r !== null} />
+      {error && (
+        <div className="alert" onClick={() => setError(null)}>
+          {error}
+        </div>
+      )}
       {r && (
         <>
           <div className="page-head">

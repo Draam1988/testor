@@ -4,6 +4,7 @@ import { historyClass, historyExportClassXlsx } from "../api";
 import { chooseResultsPath } from "../journalExport";
 import { AttemptDetail } from "./AttemptDetail";
 import { Icon } from "./Icon";
+import { LoadError } from "./LoadError";
 import { JournalSubjectFilter, subjectKey, subjectLabel } from "./JournalSubjectFilter";
 
 /** «12 октября» — группировка колонок по дню. */
@@ -47,6 +48,7 @@ export function ClassMatrix({
 
   // Пока открыта работа ученика, учитель мог изменить балл: после закрытия матрица перечитывается.
   const reading = detail !== null;
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (reading) return;
     let alive = true;
@@ -61,7 +63,7 @@ export function ClassMatrix({
     return () => {
       alive = false;
     };
-  }, [classId, reading]);
+  }, [classId, reading, attempt]);
 
   const selectedSubject = data?.columns.some((c) => subjectKey(c.subject) === subject) ? subject : "";
   const { columns, groups } = useMemo(() => {
@@ -108,7 +110,7 @@ export function ClassMatrix({
   const rows = (data?.rows ?? []).filter((row) => !row.removed || columns.some((c) => cellFor(row.id, c.workId)));
   const waitingOf = (workId: string) => (data?.cells ?? []).filter((c) => c.workId === workId && c.pendingReview).length;
 
-  if (error) return <div className="alert">{error}</div>;
+  if (error && !data) return <LoadError error={error} onRetry={() => setAttempt((n) => n + 1)} />;
   if (!data) return <p className="empty-note">Загружаю…</p>;
   if (data.columns.length === 0)
     return (
@@ -121,6 +123,7 @@ export function ClassMatrix({
 
   return (
     <>
+      <LoadError error={error} onRetry={() => setAttempt((n) => n + 1)} stale />
       <div className="journal-filters">
         <JournalSubjectFilter works={data.columns} value={selectedSubject} onChange={onSubjectChange} />
         <button className="btn btn-primary" onClick={exportXlsx} disabled={exporting || !columns.length}>
