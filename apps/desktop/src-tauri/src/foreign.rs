@@ -434,6 +434,23 @@ mod tests {
         assert!(refused(&format!("{META}{QUESTIONS}{OPTIONS}{ASSETS}{long}")).contains("тексты"));
     }
 
+    /// Весь путь: под видом картинки в файле лежит страница.
+    #[test]
+    fn test_with_a_page_instead_of_a_picture_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("т.test");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID).unwrap();
+        conn.execute_batch(&format!(
+            "{META}{QUESTIONS}{OPTIONS}{ASSETS}
+            INSERT INTO questions VALUES ('a', 0, 'essay', '?', 'p', 1, '{{}}');
+            INSERT INTO assets VALUES ('p', 'text/html', CAST('<script>1</script>' AS BLOB));"
+        ))
+        .unwrap();
+        drop(conn);
+        assert_eq!(load(&path).unwrap_err().0, "Вопрос 1: вместо картинки другой файл");
+    }
+
     #[test]
     fn jpeg_with_fill_bytes_is_accepted() {
         let jpeg = |side: u8| {
