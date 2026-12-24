@@ -521,14 +521,10 @@ async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
     if ctx.journal.pending_review(&work, &attempt.id)? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Развёрнутые ответы проверяет учитель".into()));
     }
-    let mut report = crate::reports::attempt_report(
-        &ctx.journal,
-        &work,
-        &attempt,
-        &participant.name,
-        work.settings.show_correct,
-    )?;
-    if work.settings.show_correct {
+    let review = crate::reports::review_open(&ctx.journal, &work)?;
+    let mut report = crate::reports::attempt_report(&ctx.journal, &work, &attempt, &participant.name, review)?;
+    report.review_later = work.settings.show_correct && !review;
+    if review {
         ctx.journal.mark_report_seen(&attempt.id, now_ms())?;
     }
     let doc = ctx.journal.work_doc(&work.id)?;
@@ -1174,6 +1170,34 @@ mod tests {
         let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
         let report: serde_json::Value = res.json().await.unwrap();
         assert_eq!(report["score"], 3.0);
+    }
+
+    /// Р5: пока работа (или другая с тем же тестом) идёт, верных ответов телефон не получает.
+    #[tokio::test]
+    async fn key_is_given_only_after_the_work_ends() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        let doc = crate::works::tests::sample_doc();
+        let settings = crate::works::WorkSettings { show_correct: true, review_after_end: true, ..Default::default() };
+        let w = s.journal.start_work(&lesson.id, &doc, None, &settings, None, now_ms()).unwrap();
+        s.post("/api/work/open", &token, serde_json::json!({})).await;
+        s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        let result = || async {
+            let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
+            res.json::<serde_json::Value>().await.unwrap()
+        };
+        let seen = || s.journal.conn().query_row("SELECT report_seen_at IS NOT NULL FROM attempts", [], |r| r.get::<_, bool>(0)).unwrap();
+        let hidden = |r: &serde_json::Value| r["questions"] == serde_json::json!([]) && r["reviewLater"] == true && r["grade"].is_u64();
+        assert!(hidden(&result().await) && !seen());
+        // Другая группа пишет тот же тест — ключ ждёт и её.
+        let twin = s.journal.start_work(&lesson.id, &doc, None, &settings, Some(&[]), now_ms()).unwrap();
+        s.journal.end_work(&w.id, now_ms()).unwrap();
+        assert!(hidden(&result().await) && !seen());
+        s.journal.end_work(&twin.id, now_ms()).unwrap();
+        let r = result().await;
+        assert!(!r["questions"].as_array().unwrap().is_empty() && r["reviewLater"] == false && seen());
     }
 
     /// Страница решает по коду, а не по русской фразе: у «приём закончился» он есть, у обычного отказа — нет.

@@ -90,6 +90,8 @@ pub struct AttemptReport {
     /// Подробный разбор; пустой, если учитель его не включил: без него телефон
     /// не получает ни текстов вопросов, ни своих ответов — только балл и счёт.
     pub questions: Vec<QuestionReport>,
+    /// Разбор будет, но позже: работа ещё идёт. Заполняется для телефона.
+    pub review_later: bool,
     /// Ответы, пришедшие после конца работы; заполняется только для учителя.
     pub late: Vec<LateReport>,
     /// Уходы и обрывы связи эпизодами; заполняется только для учителя.
@@ -151,6 +153,7 @@ pub fn attempt_report(
     let grade = work.settings.grade_scale.grade(pct);
     let right = questions.iter().filter(|q| q.is_correct).count() as u32;
     Ok(AttemptReport {
+        review_later: false,
         activity: journal.activity_summary(attempt, work, crate::now_ms())?,
         warnings: journal.participant(&attempt.participant_id)?.map_or(0, |p| p.warnings),
         work_id: work.id.clone(),
@@ -346,6 +349,27 @@ pub fn results_available(work: &Work, attempt: &Attempt) -> bool {
             ResultsPolicy::Manual => work.results_released_at.is_some(),
             ResultsPolicy::Never => false,
         }
+}
+
+/// Можно ли уже отдать телефону разбор с верными ответами. Пока идёт эта работа (или другая
+/// с теми же вопросами), ключ не уходит: иначе его получит любой, кто сдаст пустую работу под чужим именем.
+pub fn review_open(journal: &Journal, work: &Work) -> AppResult<bool> {
+    if !work.settings.show_correct || !work.settings.review_after_end {
+        return Ok(work.settings.show_correct);
+    }
+    if work.ended_at.is_none() {
+        return Ok(false);
+    }
+    let doc = journal.work_doc(&work.id)?;
+    // Своего номера у теста нет, а копию могли назвать иначе — смотрим на сами вопросы.
+    let same = |a: &Question, b: &Question| a.text == b.text && (!a.text.trim().is_empty() || a.id == b.id);
+    for other in journal.running_works(&work.lesson_id)? {
+        let other = journal.work_doc(&other.id)?;
+        if doc.questions.iter().any(|a| other.questions.iter().any(|b| same(a, b))) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]

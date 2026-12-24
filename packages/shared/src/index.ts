@@ -437,6 +437,8 @@ export interface WorkSettings {
   results: ResultsPolicy;
   /** Показывать ли ученику правильные ответы в разборе. */
   showCorrect: boolean;
+  /** Разбор с верными ответами — только когда работа закончилась. */
+  reviewAfterEnd?: boolean;
   gradeScale: GradeScale;
   /** Запрет перевыбора: ученик нажимает «Ответить», и ответ больше не меняется. */
   lockAnswers: boolean;
@@ -462,6 +464,7 @@ export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   shuffleOptions: false,
   results: "immediate",
   showCorrect: false,
+  reviewAfterEnd: true,
   gradeScale: DEFAULT_GRADE_SCALE,
   lockAnswers: false,
   allowDownload: true,
@@ -665,6 +668,8 @@ export interface AttemptReport {
   nextGrade: NextGrade | null;
   /** Подробный разбор; пустой, если учитель его не включил. */
   questions: QuestionReport[];
+  /** Разбор откроется, когда работа закончится; только для телефона. */
+  reviewLater?: boolean;
   /** Ответы, пришедшие после конца работы; только у учителя. */
   late: LateReport[];
 }

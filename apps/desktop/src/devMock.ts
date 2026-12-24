@@ -82,7 +82,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     if (path.startsWith("/d/")) {
       return {
         title: path.slice(3, -5), subject: "Математика", author: "", gradeLevel: "5", difficulty: "basic",
-        createdAt: 1, updatedAt: 1, settings: {}, assets: {},
+        createdAt: 1, updatedAt: 1, settings: {}, assets: {}, variants: [],
         questions: [{ id: "q1", type: "single", text: "2+2?", imageId: null, points: 1, data: {}, options: [
           { id: "a", text: "4", imageId: null, correct: true }, { id: "b", text: "5", imageId: null, correct: false }] }],
       };

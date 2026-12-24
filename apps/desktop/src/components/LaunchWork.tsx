@@ -450,6 +450,18 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                           Разбор по вопросам — со своими ответами и правильными
                         </Check>
                         {settings.showCorrect && (
+                          <>
+                            <Check checked={!!settings.reviewAfterEnd} onChange={(v) => setSettings({ ...settings, reviewAfterEnd: v })}>
+                              Правильные ответы — только после конца работы
+                            </Check>
+                            <div className={settings.reviewAfterEnd ? "hint indent" : "hint indent warn-text"}>
+                              {settings.reviewAfterEnd
+                                ? "Балл виден как обычно, разбор откроется, когда выйдет время или вы завершите работу. Урок пока не завершайте: с ним закроется и разбор."
+                                : "Сдавшие увидят ответы, пока другие пишут. Можно войти второй раз под чужим именем, сдать пустую работу и прочитать ключ."}
+                            </div>
+                          </>
+                        )}
+                        {settings.showCorrect && (
                           <Check checked={settings.allowDownload} onChange={(v) => setSettings({ ...settings, allowDownload: v })}>
                             Разрешить сохранить разбор картинкой
                           </Check>

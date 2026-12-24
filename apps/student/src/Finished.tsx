@@ -106,6 +106,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
         </div>
       </div>
       {lateNote}
+      {report.reviewLater && <p class="note small center-text">Разбор с верными ответами появится здесь, когда работа закончится у всех.</p>}
       {report.nextGrade && <p class="note small center-text">{formatNextGrade(report.nextGrade)}</p>}
 
       {hasReview && !showDetails ? (

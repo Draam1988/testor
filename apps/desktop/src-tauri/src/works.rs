@@ -86,6 +86,8 @@ pub struct WorkSettings {
     pub results: ResultsPolicy,
     /// Показывать ли ученику правильные ответы в разборе.
     pub show_correct: bool,
+    /// Разбор с верными ответами — только когда работа закончилась. У работ прежних версий — сразу.
+    pub review_after_end: bool,
     pub grade_scale: GradeScale,
     /// Запрет перевыбора: ученик нажимает «Ответить», и ответ больше не меняется.
     pub lock_answers: bool,
@@ -114,6 +116,7 @@ impl Default for WorkSettings {
             shuffle_options: false,
             results: ResultsPolicy::default(),
             show_correct: false,
+            review_after_end: false,
             grade_scale: GradeScale::default(),
             lock_answers: false,
             watermark: false,
