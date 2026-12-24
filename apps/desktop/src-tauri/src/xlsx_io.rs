@@ -9,7 +9,7 @@ use crate::error::{AppError, AppResult};
 use crate::journal::new_id;
 use crate::test_file::{AnswerOption, Asset, Question, TestDoc, Variant};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use calamine::{open_workbook_auto, Data, Reader};
+use calamine::{open_workbook, Data, DataRef, Xlsx, XlsxError};
 use rust_xlsxwriter::{Color, Format, Workbook};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -22,6 +22,23 @@ const SHEET_Q: &str = "Задания";
 const SHEET_IMG: &str = "Картинки";
 /// Предел текста в ячейке Excel — 32 767 знаков; с запасом.
 const CHUNK: usize = 30_000;
+
+/// Столько знаков (по счёту Excel) помещается в ячейку.
+const CELL_MAX: usize = 32_767;
+
+fn fits(text: &str) -> bool {
+    text.len() <= CELL_MAX || text.encode_utf16().count() <= CELL_MAX
+}
+
+/// Текст для отчёта: слишком длинный обрывается, а не срывает всю выгрузку.
+pub fn cell_part(text: &str) -> String {
+    if fits(text) {
+        return text.to_string();
+    }
+    let mut left = CELL_MAX - 1;
+    let part: String = text.chars().take_while(|c| left.checked_sub(c.len_utf16()).map(|n| left = n).is_some()).collect();
+    format!("{part}…")
+}
 
 /// Подписи типов в таблице (в этом порядке) и их внутренние имена.
 const KINDS: &[(&str, &str)] = &[
@@ -71,25 +88,53 @@ fn unesc(cell: &str) -> (String, bool) {
     }
 }
 
-/// Первое « = » вне формул `$…$`.
+/// Делит пару. Обычно — по первому « = » вне формул `$…$`. Знак « = » есть и в самих частях —
+/// пишется более длинный « === »: делит самый длинный (от трёх знаков), первый из таких.
 fn split_pair(s: &str) -> Option<(String, String)> {
     let chars: Vec<char> = s.chars().collect();
+    let parts = |at: usize, len: usize| {
+        let right = chars.get(at + len + 1..).unwrap_or_default().iter().collect();
+        Some((chars[..at - 1].iter().collect(), right))
+    };
+    // Справа от знака — пробел или ничего: пробелы в конце ячейки не хранятся.
+    let stands_alone = |at: usize, len: usize| at > 0 && chars[at - 1] == ' ' && chars.get(at + len).is_none_or(|c| *c == ' ');
+
+    let mut longest: Option<(usize, usize)> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let len = chars[i..].iter().take_while(|c| **c == '=').count();
+        if len >= 3 && stands_alone(i, len) && longest.is_none_or(|(_, l)| len > l) {
+            longest = Some((i, len));
+        }
+        i += len.max(1);
+    }
+    if let Some((at, len)) = longest {
+        return parts(at, len);
+    }
     let mut in_math = false;
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
             '\\' => i += 1,
             '$' => in_math = !in_math,
-            '=' if !in_math && i > 0 && chars[i - 1] == ' ' && chars.get(i + 1) == Some(&' ') => {
-                let left: String = chars[..i - 1].iter().collect();
-                let right: String = chars[i + 2..].iter().collect();
-                return Some((left, right));
-            }
+            '=' if !in_math && stands_alone(i, 1) => return parts(i, 1),
             _ => {}
         }
         i += 1;
     }
     None
+}
+
+/// Пара одной записью — такой, которую `split_pair` разделит обратно на те же части.
+fn join_pair(left: &str, right: &str) -> String {
+    let (left, right) = (left.trim(), right.trim());
+    // Со знака «=» начинается лишний вариант, поэтому перед таким левым — пробел.
+    let gap = if left.starts_with('=') { " " } else { "" };
+    std::iter::once(1)
+        .chain(3..)
+        .map(|n| format!("{gap}{left} {} {right}", "=".repeat(n)))
+        .find(|s| split_pair(s.trim_end()).is_some_and(|(l, r)| l.trim() == left && r.trim() == right))
+        .unwrap_or_default()
 }
 
 // ── Данные вопроса ────────────────────────────────────────────────────────
@@ -106,67 +151,163 @@ fn arr<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
-/// Пропуски `{{id}}` → `[[Париж|Paris]]` / `[[*4|5|22]]`.
-fn passage_to_text(data: &Value) -> String {
-    let passage = str_of(data, "passage");
-    let gaps = arr(data, "gaps");
+/// Ставит «\» перед знаками записи пропусков, которые в самом тексте — просто знаки.
+/// Перед знаком уже есть «\» — добавляется ещё одна: при чтении снимается ровно одна.
+fn escape_marks(text: &str, needs: impl Fn(&[char], usize) -> Option<bool>) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
-    let chars: Vec<char> = passage.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '{' && chars.get(i + 1) == Some(&'{') {
-            if let Some(end) = chars[i + 2..].iter().position(|c| *c == '}') {
-                let id: String = chars[i + 2..i + 2 + end].iter().collect();
-                if chars.get(i + 2 + end + 1) == Some(&'}') {
-                    let gap = gaps.iter().find(|g| str_of(g, "id") == id);
-                    let alts: Vec<String> = match gap {
-                        Some(g) if str_of(g, "kind") == "select" => {
-                            let correct = str_of(g, "correct");
-                            arr(g, "options")
-                                .iter()
-                                .map(|o| format!("{}{}", if str_of(o, "id") == correct { "*" } else { "" }, str_of(o, "text")))
-                                .collect()
-                        }
-                        Some(g) => arr(g, "answers").iter().filter_map(Value::as_str).map(str::to_string).collect(),
-                        None => Vec::new(),
-                    };
-                    out.push_str(&format!("[[{}]]", alts.join("|")));
-                    i += 2 + end + 2;
-                    continue;
-                }
+    for (i, c) in chars.iter().enumerate() {
+        if let Some(special) = needs(&chars, i) {
+            if special || (i > 0 && chars[i - 1] == '\\') {
+                out.push('\\');
             }
         }
-        out.push(chars[i]);
-        i += 1;
+        out.push(*c);
     }
     out
 }
 
-/// `[[…]]` → пропуски; возвращает (passage с `{{id}}`, gaps).
-fn text_to_passage(text: &str) -> (String, Vec<Value>) {
-    let mut passage = String::new();
-    let mut gaps = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("[[") {
-        let Some(len) = rest[start + 2..].find("]]") else { break };
-        passage.push_str(&rest[..start]);
-        let inner = &rest[start + 2..start + 2 + len];
-        let alts: Vec<String> = inner.split('|').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
-        let id = format!("g{}", &new_id().replace('-', "")[..8]);
-        if let Some(pos) = alts.iter().position(|a| a.starts_with('*')) {
-            let options: Vec<Value> = alts
-                .iter()
-                .map(|a| json!({ "id": new_id(), "text": a.trim_start_matches('*').trim(), "imageId": Value::Null }))
-                .collect();
-            let correct = options[pos]["id"].clone();
-            gaps.push(json!({ "id": id, "kind": "select", "answers": [], "options": options, "correct": correct }));
-        } else {
-            gaps.push(json!({ "id": id, "kind": "input", "answers": alts, "options": [], "correct": Value::Null }));
-        }
-        passage.push_str(&format!("{{{{{id}}}}}"));
+/// Текст вокруг пропусков: «[[» в нём — не пропуск.
+fn escape_around(text: &str, before_gap: bool) -> String {
+    let mut out = escape_marks(text, |chars, i| {
+        let next = chars.get(i + 1);
+        (chars[i] == '[').then_some(next == Some(&'[') || (next.is_none() && before_gap))
+    });
+    // «\» вплотную к пропуску отменила бы его: лишний пробел лучше потерянного пропуска.
+    if before_gap && out.ends_with('\\') {
+        out.push(' ');
+    }
+    out
+}
+
+/// Вариант внутри `[[…]]`; `*` в начале — отметка верного.
+fn escape_alternative(text: &str, correct: bool) -> String {
+    let text = text.trim();
+    let mut out = escape_marks(text, |chars, i| match chars[i] {
+        '|' => Some(true),
+        ']' => Some(chars.get(i + 1).is_none_or(|c| *c == ']')),
+        _ => None,
+    });
+    if correct {
+        out.insert(0, '*');
+    } else if text.trim_start_matches('\\').starts_with('*') {
+        out.insert(0, '\\');
+    }
+    // «\» в конце слилась бы с разделителем.
+    if out.ends_with('\\') {
+        out.push(' ');
+    }
+    out
+}
+
+/// Пропуски `{{id}}` → `[[Париж|Paris]]` / `[[*4|5|22]]` и картинки вариантов подряд.
+fn passage_to_text(data: &Value) -> (String, Vec<String>) {
+    let passage = str_of(data, "passage");
+    let gaps = arr(data, "gaps");
+    let (mut out, mut images) = (String::new(), Vec::new());
+    let mut rest = passage.as_str();
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start + 2..].find("}}") else { break };
+        out.push_str(&escape_around(&rest[..start], true));
+        let id = &rest[start + 2..start + 2 + len];
+        let alternatives: Vec<String> = match gaps.iter().find(|g| str_of(g, "id") == id) {
+            Some(g) if str_of(g, "kind") == "select" => {
+                let correct = str_of(g, "correct");
+                images.extend(arr(g, "options").iter().map(|o| str_of(o, "imageId")));
+                arr(g, "options").iter().map(|o| escape_alternative(&str_of(o, "text"), str_of(o, "id") == correct)).collect()
+            }
+            Some(g) => {
+                let answers: Vec<&str> = arr(g, "answers").iter().filter_map(Value::as_str).collect();
+                images.extend(answers.iter().map(|_| String::new()));
+                answers.iter().map(|a| escape_alternative(a, false)).collect()
+            }
+            None => Vec::new(),
+        };
+        out.push_str(&format!("[[{}]]", alternatives.join("|")));
         rest = &rest[start + 2 + len + 2..];
     }
-    passage.push_str(rest);
+    out.push_str(&escape_around(rest, false));
+    (out, images)
+}
+
+/// Содержимое `[[…]]` после открывающих скобок: варианты (текст, верный?) и где оно кончилось.
+fn read_gap(chars: &[char], mut i: usize) -> Option<(Vec<(String, bool)>, usize)> {
+    let mut alternatives = Vec::new();
+    let (mut text, mut correct) = (String::new(), false);
+    loop {
+        let at_start = text.trim().is_empty() && !correct;
+        let slashes = chars[i..].iter().take_while(|c| **c == '\\').count();
+        let next = *chars.get(i + slashes)?;
+        if slashes > 0 {
+            // Перед знаком записи снимается одна «\», и он — обычный знак.
+            let mark = matches!(next, '|' | ']') || (next == '*' && at_start);
+            text.extend(std::iter::repeat_n('\\', slashes - usize::from(mark)));
+            i += slashes;
+            if mark {
+                text.push(next);
+                i += 1;
+            }
+            continue;
+        }
+        let closed = next == ']' && chars.get(i + 1) == Some(&']');
+        if next == '|' || closed {
+            alternatives.push((text.trim().to_string(), correct));
+            (text, correct) = (String::new(), false);
+            if closed {
+                return Some((alternatives, i + 2));
+            }
+        } else if next == '*' && at_start {
+            correct = true;
+        } else {
+            text.push(next);
+        }
+        i += 1;
+    }
+}
+
+/// `[[…]]` → пропуски; возвращает (passage с `{{id}}`, gaps). `images` — картинки всех вариантов подряд.
+fn text_to_passage(text: &str, images: &[Option<String>]) -> (String, Vec<Value>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut passage = String::new();
+    let mut gaps = Vec::new();
+    let mut images = images.iter();
+    let mut i = 0;
+    while i < chars.len() {
+        let slashes = chars[i..].iter().take_while(|c| **c == '\\').count();
+        if slashes > 0 {
+            let mark = chars.get(i + slashes) == Some(&'[');
+            passage.extend(std::iter::repeat_n('\\', slashes - usize::from(mark)));
+            i += slashes;
+            if mark {
+                passage.push('[');
+                i += 1;
+            }
+            continue;
+        }
+        let gap = if chars[i] == '[' && chars.get(i + 1) == Some(&'[') { read_gap(&chars, i + 2) } else { None };
+        let Some((alternatives, end)) = gap else {
+            passage.push(chars[i]);
+            i += 1;
+            continue;
+        };
+        i = end;
+        // Пустой вариант — лишняя черта, если только у него нет картинки.
+        let alternatives: Vec<(String, bool, Option<String>)> = alternatives
+            .into_iter()
+            .map(|(text, correct)| (text, correct, images.next().cloned().flatten()))
+            .filter(|(text, correct, image)| !text.is_empty() || *correct || image.is_some())
+            .collect();
+        let id = format!("g{}", &new_id().replace('-', "")[..8]);
+        if let Some(right) = alternatives.iter().position(|(_, correct, _)| *correct) {
+            let options: Vec<Value> = alternatives.iter().map(|(text, _, image)| json!({ "id": new_id(), "text": text, "imageId": image })).collect();
+            let correct = options[right]["id"].clone();
+            gaps.push(json!({ "id": id, "kind": "select", "answers": [], "options": options, "correct": correct }));
+        } else {
+            let answers: Vec<String> = alternatives.into_iter().map(|(text, ..)| text).filter(|t| !t.is_empty()).collect();
+            gaps.push(json!({ "id": id, "kind": "input", "answers": answers, "options": [], "correct": Value::Null }));
+        }
+        passage.push_str(&format!("{{{{{id}}}}}"));
+    }
     (passage, gaps)
 }
 
@@ -186,7 +327,7 @@ fn entries(q: &Question) -> Vec<(String, Vec<String>)> {
                 .iter()
                 .map(|p| {
                     (
-                        format!("{} = {}", str_of(p, "left"), str_of(p, "right")),
+                        join_pair(&str_of(p, "left"), &str_of(p, "right")),
                         vec![img(opt_str(p, "leftImageId").as_ref()), img(opt_str(p, "rightImageId").as_ref())],
                     )
                 })
@@ -195,7 +336,7 @@ fn entries(q: &Question) -> Vec<(String, Vec<String>)> {
             list
         }
         "ordering" => arr(d, "items").iter().map(|i| (str_of(i, "text"), vec![img(opt_str(i, "imageId").as_ref())])).collect(),
-        "cloze" => vec![(passage_to_text(d), vec![])],
+        "cloze" => vec![passage_to_text(d)],
         _ => Vec::new(),
     }
 }
@@ -235,12 +376,24 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
     if doc.variants.is_empty() {
         rows.extend(doc.questions.iter().map(|q| (String::new(), q)));
     } else {
-        for v in &doc.variants {
-            rows.extend(doc.variant_questions(Some(&v.id)).into_iter().map(|q| (v.name.clone(), q)));
+        // Строки собираются в варианты по названию: одинаковые и пустые названия слили бы варианты.
+        let mut taken: Vec<String> = Vec::new();
+        for (i, v) in doc.variants.iter().enumerate() {
+            let base = if v.name.trim().is_empty() { format!("Вариант {}", i + 1) } else { v.name.trim().to_string() };
+            let name = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} ({n})"))).find(|n| !taken.contains(n)).unwrap_or(base);
+            rows.extend(doc.variant_questions(Some(&v.id)).into_iter().map(|q| (name.clone(), q)));
+            taken.push(name);
         }
     }
     let mut names = ImageNames::default();
     let table: Vec<Vec<(String, Vec<String>)>> = rows.iter().map(|(_, q)| entries(q)).collect();
+    for ((variant, q), list) in rows.iter().zip(&table) {
+        if std::iter::once(&q.text).chain(list.iter().map(|(t, _)| t)).any(|t| !fits(t)) {
+            let number = rows.iter().filter(|(v, _)| v == variant).position(|(_, x)| x.id == q.id).unwrap_or(0) + 1;
+            let place = if variant.is_empty() { String::new() } else { format!("{variant}, ") };
+            return Err(AppError::new(format!("{place}вопрос {number}: текст длиннее 32 767 знаков, столько в ячейку Excel не помещается. Сократите его или передайте файл .test")));
+        }
+    }
     let width = table.iter().map(Vec::len).max().unwrap_or(0).max(4);
     // Сколько картинок у записи (у соответствия две — слева и справа).
     let img_cells = |e: &(String, Vec<String>)| e.1.iter().any(|s| !s.is_empty());
@@ -255,15 +408,14 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
         "Лист «Задания»: каждая строка — один вопрос. Тип выбирайте из списка: Один ответ, Несколько ответов, Верно / неверно, Краткий ответ, Соответствие, Порядок, Пропуски, Развёрнутый ответ.",
         "Один ответ / несколько ответов / верно-неверно: в «Ответ 1», «Ответ 2»… варианты; перед верным ставьте звёздочку, например «*Париж». Настоящую звёздочку в начале ответа пишите как «\\*».",
         "Краткий ответ: в «Ответ 1», «Ответ 2»… допустимые записи верного ответа. Числа сравниваются по величине: 0,5 и 1/2 — один ответ. «Точная запись» = да — засчитывать только записанное (2/4 — не 1/2). «Числовой ответ» — да/нет, «Допуск» — число.",
-        "Соответствие: «Франция = Париж»; лишний вариант справа — «= Лондон» (пробелы вокруг «=» обязательны).",
+        "Соответствие: «Франция = Париж»; лишний вариант справа — «= Лондон» (пробелы вокруг «=» обязательны). Если « = » есть в самом тексте, разделяйте тремя знаками: «x = 1 === да».",
         "Порядок: элементы в ПРАВИЛЬНОМ порядке, ученик получит их перемешанными.",
-        "Пропуски: в «Текст» — задание, в «Ответ 1» — текст с пропусками: «Столица — [[Париж|Paris]], 2+2=[[*4|5|22]]» (звёздочка — верный вариант у выбора).",
+        "Пропуски: в «Текст» — задание, в «Ответ 1» — текст с пропусками: «Столица — [[Париж|Paris]], 2+2=[[*4|5|22]]» (звёздочка — верный вариант у выбора). Если «[[», «]]», «|» или звёздочка в начале — часть текста, поставьте перед ними «\\»: «[[\\|x\\|]]».",
         "Развёрнутый ответ: «Макс. длина» — сколько знаков можно писать (по умолчанию 2000). Оценивает учитель.",
         "Если Excel сам меняет запись (1/2 становится датой), выберите для ячейки формат «Текстовый» и впишите её заново. В столбцах ответов этот формат уже стоит.",
         "Формулы пишутся между долларами: $\\frac{1}{2}$.",
         "Варианты теста: в колонке «Вариант» название варианта; строки с одним названием — один вариант. Пусто — вариант один.",
-        "Картинки лежат на листе «Картинки» (не трогайте). Чтобы привязать картинку, впишите её имя (img1…) в «Картинка» или «Картинка k». У соответствия: «img1|img2» — слева и справа.",
-        "Картинки внутри вариантов пропусков с выбором в таблицу не переносятся.",
+        "Картинки лежат на листе «Картинки» (не трогайте). Чтобы привязать картинку, впишите её имя (img1…) в «Картинка» или «Картинка k». У соответствия: «img1|img2» — слева и справа; у пропусков так же — по порядку вариантов.",
     ];
     for (i, line) in help.iter().enumerate() {
         if i == 0 {
@@ -437,17 +589,100 @@ fn parse_f64(s: &str) -> Option<f64> {
     s.trim().replace(',', ".").parse().ok()
 }
 
+// ── Пределы ───────────────────────────────────────────────────────────────
+
+/// Таблица приходит от чужих людей: маленький файл может развернуться в гигабайты и закрыть программу
+/// посреди урока. Настоящий тест с картинками — десятки мегабайт.
+const MAX_UNPACKED: u64 = 200 << 20;
+const MAX_CELLS: usize = 1_000_000;
+const MAX_COLUMNS: u32 = 1_000;
+/// Столько же, сколько принимает файл `.test`.
+const MAX_QUESTIONS: usize = 2_000;
+
+fn too_big() -> AppError {
+    AppError::new("Таблица слишком большая для теста")
+}
+
+fn unreadable(e: impl std::fmt::Display) -> AppError {
+    eprintln!("файл Excel не читается: {e}");
+    AppError::new("Не удалось открыть файл Excel: он повреждён или это не таблица .xlsx")
+}
+
+/// Распаковывает файл вхолостую: записанным в нём размерам верить нельзя.
+fn check_unpacked(path: &Path) -> AppResult<()> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_UNPACKED {
+        return Err(too_big());
+    }
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(unreadable)?;
+    let mut left = MAX_UNPACKED;
+    for i in 0..zip.len() {
+        let mut entry = std::io::Read::take(zip.by_index(i).map_err(unreadable)?, left + 1);
+        let size = std::io::copy(&mut entry, &mut std::io::sink()).map_err(unreadable)?;
+        left = left.checked_sub(size).ok_or_else(too_big)?;
+    }
+    Ok(())
+}
+
+/// Лист: номер строки в таблице → ячейки от первого занятого столбца. None — листа нет.
+type Sheet = BTreeMap<u32, Vec<Data>>;
+
+/// Только занятые ячейки: чтение листа целиком заняло бы место под весь прямоугольник до самой дальней.
+fn read_sheet(wb: &mut Xlsx<std::io::BufReader<std::fs::File>>, name: &str) -> AppResult<Option<Sheet>> {
+    let mut reader = match wb.worksheet_cells_reader(name) {
+        Ok(reader) => reader,
+        Err(XlsxError::WorksheetNotFound(_) | XlsxError::NotAWorksheet(_)) => return Ok(None),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let mut cells: Vec<(u32, u32, Data)> = Vec::new();
+    let mut text = 0u64;
+    while let Some(cell) = reader.next_cell().map_err(unreadable)? {
+        let (row, col) = cell.get_position();
+        text += match cell.get_value() {
+            DataRef::Empty => continue,
+            DataRef::String(s) => s.len() as u64,
+            DataRef::SharedString(s) => s.len() as u64,
+            _ => 0,
+        };
+        if col >= MAX_COLUMNS {
+            continue; // так далеко своих столбцов нет
+        }
+        // Одну длинную строку могут повторять тысячи ячеек.
+        if text > MAX_UNPACKED || cells.len() >= MAX_CELLS {
+            return Err(too_big());
+        }
+        cells.push((row, col, cell.get_value().clone().into()));
+    }
+    let first = cells.iter().map(|c| c.1).min().unwrap_or(0);
+    let mut sheet = Sheet::new();
+    let mut size = 0;
+    for (row, col, value) in cells {
+        let (line, at) = (sheet.entry(row).or_default(), (col - first) as usize);
+        if line.len() <= at {
+            size += at + 1 - line.len();
+            if size > MAX_CELLS {
+                return Err(too_big());
+            }
+            line.resize(at + 1, Data::Empty);
+        }
+        line[at] = value;
+    }
+    Ok(Some(sheet))
+}
+
 pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
-    let mut wb = open_workbook_auto(path).map_err(|e| AppError::new(format!("Не удалось открыть файл Excel: {e}")))?;
+    check_unpacked(path)?;
+    let mut wb: Xlsx<_> = open_workbook(path).map_err(|e: XlsxError| unreadable(e))?;
     let mut warnings: Vec<String> = Vec::new();
 
-    let test_sheet = wb.worksheet_range(SHEET_TEST).map_err(|_| AppError::new("В файле нет листа «Тест» — это не таблица Тестора"))?;
-    let q_sheet = wb.worksheet_range(SHEET_Q).map_err(|_| AppError::new("В файле нет листа «Задания» — это не таблица Тестора"))?;
-    let img_sheet = wb.worksheet_range(SHEET_IMG).ok();
+    let test_sheet = read_sheet(&mut wb, SHEET_TEST)?.ok_or_else(|| AppError::new("В файле нет листа «Тест» — это не таблица Тестора"))?;
+    let q_sheet = read_sheet(&mut wb, SHEET_Q)?.ok_or_else(|| AppError::new("В файле нет листа «Задания» — это не таблица Тестора"))?;
+    let img_sheet = read_sheet(&mut wb, SHEET_IMG)?;
+    drop(wb);
 
     // Паспорт теста.
     let mut meta: HashMap<String, String> = HashMap::new();
-    for row in test_sheet.rows() {
+    for row in test_sheet.values() {
         if row.len() >= 2 {
             let key = cell_text(&row[0]);
             if let Some(why) = spoiled(&row[1]) {
@@ -468,8 +703,8 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
 
     // Картинки: имя → (формат, base64).
     let mut parts: BTreeMap<String, (String, BTreeMap<u32, String>)> = BTreeMap::new();
-    if let Some(range) = &img_sheet {
-        for row in range.rows().skip(1) {
+    if let Some(sheet) = &img_sheet {
+        for row in sheet.values().skip(1) {
             if row.len() < 4 {
                 continue;
             }
@@ -498,8 +733,8 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
         image_ids.insert(name, id);
     }
     // Заголовки «Заданий».
-    let mut rows_iter = q_sheet.rows();
-    let header: Vec<String> = rows_iter.next().map(|r| r.iter().map(|c| norm(&cell_text(c))).collect()).unwrap_or_default();
+    let mut rows_iter = q_sheet.iter();
+    let header: Vec<String> = rows_iter.next().map(|(_, r)| r.iter().map(|c| norm(&cell_text(c))).collect()).unwrap_or_default();
     let col = |name: &str| header.iter().position(|h| *h == norm(name));
     let (c_var, c_type, c_text, c_points, c_img, c_num, c_tol, c_max, c_exact) = (
         col("Вариант"),
@@ -526,16 +761,17 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
     }
     answer_cols.sort();
 
+    // Чужие столбцы таблицы («Дата урока») не читаются — и замечаний не дают.
+    let ours: Vec<bool> = (0..header.len()).map(|c| known.contains(&Some(c)) || answer_cols.iter().any(|(_, a, i)| *a == c || *i == Some(c))).collect();
+
     let mut questions: Vec<Question> = Vec::new();
     let mut variants: Vec<Variant> = Vec::new();
-    for (idx, row) in rows_iter.enumerate() {
-        let at = format!("Строка {}", idx + 2);
+    for (index, row) in rows_iter {
+        let at = format!("Строка {}", index + 1);
         let cell = |c: Option<usize>| c.and_then(|c| row.get(c)).map(cell_text).unwrap_or_default();
         let is_spoiled = |c: usize| row.get(c).is_some_and(|d| spoiled(d).is_some());
         for (c, d) in row.iter().enumerate() {
-            // Чужие столбцы таблицы («Дата урока») не читаются — и замечаний не дают.
-            let ours = known.contains(&Some(c)) || answer_cols.iter().any(|(_, a, i)| *a == c || *i == Some(c));
-            if let (true, Some(why), Some(title)) = (ours, spoiled(d), header.get(c)) {
+            if let (Some(true), Some(why), Some(title)) = (ours.get(c), spoiled(d), header.get(c)) {
                 warnings.push(format!("{at}, «{title}»: {why} — {REWRITE}"));
             }
         }
@@ -550,6 +786,9 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
             .collect();
         if type_cell.trim().is_empty() && text.trim().is_empty() && answers.is_empty() {
             continue; // пустая строка
+        }
+        if questions.len() >= MAX_QUESTIONS {
+            return Err(AppError::new(format!("В таблице больше {MAX_QUESTIONS} вопросов")));
         }
         let Some(kind) = kind_from_label(&type_cell) else {
             warnings.push(format!("{at}: неизвестный тип «{}» — строка пропущена", type_cell.trim()));
@@ -632,8 +871,9 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
                 q.data = json!({ "items": items });
             }
             "cloze" => {
-                let source = answers.first().map(|(_, a, _)| a.clone()).unwrap_or_default();
-                let (passage, gaps) = text_to_passage(&source);
+                let (_, source, pictures) = answers.first().cloned().unwrap_or_default();
+                let pictures: Vec<Option<String>> = pictures.split('|').map(|i| image(&image_ids, &mut warnings, i, &at)).collect();
+                let (passage, gaps) = text_to_passage(&source, &pictures);
                 if gaps.is_empty() {
                     warnings.push(format!("{at}: в тексте с пропусками нет ни одного «[[…]]»"));
                 }
@@ -963,5 +1203,135 @@ mod tests {
         let mut styles = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("xl/styles.xml").unwrap(), &mut styles).unwrap();
         assert!(styles.contains("formatCode=\"@\"") || styles.contains("numFmtId=\"49\""), "нет текстового формата: {styles}");
+    }
+
+    fn round(doc: &TestDoc) -> Imported {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.xlsx");
+        export(doc, &path).unwrap();
+        let got = import(&path, 1).unwrap();
+        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+        got
+    }
+
+    /// Знаки записи внутри самих ответов: тест возвращается тем же.
+    #[test]
+    fn marks_inside_texts_survive() {
+        let texts = [
+            "x = 1", "= 5", "=5", "a === b", "x =", "цена 5$", "$a = b$", "5$ = 10$", "==", "= = =", "a|b", "$|x| \\| y$", "[1; 2]", "]]", "[[", "]", "[",
+            "*", "**", "\\*", "\\", "a\\", "\\\\|", "\\]", "\\[", "\\=", "да", "a = b = c === d ==== e", "*верно", "{x}", "строка\nещё = одна",
+        ];
+        for a in texts {
+            for b in texts {
+                let mut doc = sample();
+                doc.assets.insert("pic3".into(), Asset { mime: "image/png".into(), data: B64.encode([5u8; 33]) });
+                doc.variants.truncate(1);
+                let gap = |id: &str| format!("{{{{{id}}}}}");
+                // После «\» перед пропуском экспорт ставит пробел.
+                let before = |t: &str| if t.ends_with('\\') { format!("{t} ") } else { t.to_string() };
+                doc.questions = vec![
+                    q("matching", a, 1.0, json!({
+                        "pairs": [{ "id": "1", "left": a, "leftImageId": null, "right": b, "rightImageId": null }, { "id": "2", "left": a, "leftImageId": "pic3", "right": "", "rightImageId": null },
+                                  { "id": "3", "left": "", "leftImageId": "pic3", "right": b, "rightImageId": null }],
+                        "extras": [{ "id": "4", "text": a, "imageId": null }] }), vec![]),
+                    q("cloze", b, 1.0, json!({
+                        "passage": format!("{}{}{}{}{}{a}", before(a), gap("g1"), before(b), gap("g2"), gap("g3")),
+                        "gaps": [{ "id": "g1", "kind": "input", "answers": [a, b], "options": [], "correct": null },
+                                 { "id": "g2", "kind": "select", "answers": [], "correct": "o2", "options": [
+                                    { "id": "o1", "text": a, "imageId": null }, { "id": "o2", "text": b, "imageId": null }, { "id": "o3", "text": "", "imageId": "pic3" }] },
+                                 { "id": "g3", "kind": "input", "answers": [b], "options": [], "correct": null }] }), vec![]),
+                    q("multiple", a, 1.0, json!({}), vec![(a, true), (b, false), (a, false), (b, true)]),
+                    q("short", a, 1.0, json!({ "answers": [a, b], "numeric": false, "tolerance": null }), vec![]),
+                    q("ordering", a, 1.0, json!({ "items": [{ "id": "1", "text": a, "imageId": null }, { "id": "2", "text": b, "imageId": "pic3" }] }), vec![]),
+                ];
+                let ids: Vec<String> = doc.questions.iter().map(|q| q.id.clone()).collect();
+                doc.variants = vec![
+                    Variant { id: "v1".into(), name: "В".into(), question_ids: ids[..2].to_vec() },
+                    Variant { id: "v2".into(), name: "Г".into(), question_ids: ids[2..].to_vec() },
+                ];
+                let got = round(&doc).doc;
+                for (mine, theirs) in shape(&doc).iter().zip(shape(&got)) {
+                    assert_eq!(*mine, theirs, "«{a}» и «{b}»");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hand_written_pairs_are_read_as_before() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(split_pair("x = 1 = y"), pair("x", "1 = y"));
+        assert_eq!(split_pair("x = 1 === y"), pair("x = 1", "y"));
+        assert_eq!(split_pair("a == b = верно"), pair("a == b", "верно"));
+        assert_eq!(split_pair("Франция ="), pair("Франция", ""));
+        assert_eq!(join_pair("Франция", "Париж"), "Франция = Париж");
+        assert_eq!(join_pair("x = 1", "y"), "x = 1 === y");
+    }
+
+    #[test]
+    fn variants_with_equal_names_do_not_merge() {
+        let mut doc = sample();
+        doc.variants[1].name = "Вариант 1".into();
+        let names: Vec<String> = round(&doc).doc.variants.into_iter().map(|v| v.name).collect();
+        assert_eq!(names, ["Вариант 1", "Вариант 1 (2)"]);
+    }
+
+    #[test]
+    fn too_long_text_is_named_in_russian() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.xlsx");
+        let mut doc = sample();
+        doc.questions[1].text = "я".repeat(CELL_MAX);
+        export(&doc, &path).unwrap();
+        doc.questions[1].text = "😀".repeat(CELL_MAX / 2 + 1);
+        let error = export(&doc, &path).unwrap_err().0;
+        assert!(error.starts_with("Вариант 1, вопрос 2: текст длиннее"), "{error}");
+        assert_eq!(cell_part(&doc.questions[1].text).encode_utf16().count(), CELL_MAX);
+        assert_eq!(cell_part("коротко"), "коротко");
+    }
+
+    /// Далёкая ячейка, повтор длинной строки и сильно сжатый файл — отказ или чтение, но быстро и без гигабайтов.
+    #[test]
+    fn huge_tables_are_cheap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.xlsx");
+        let build = |fill: &dyn Fn(&mut rust_xlsxwriter::Worksheet)| {
+            let mut wb = Workbook::new();
+            wb.add_worksheet().set_name(SHEET_TEST).unwrap().write_string(0, 0, "Название").unwrap();
+            let ws = wb.add_worksheet().set_name(SHEET_Q).unwrap();
+            for (c, v) in ["Тип", "Текст", "Ответ 1"].iter().enumerate() {
+                ws.write_string(0, c as u16, *v).unwrap();
+            }
+            for (c, v) in ["Краткий ответ", "Сколько?", "2"].iter().enumerate() {
+                ws.write_string(1, c as u16, *v).unwrap();
+            }
+            fill(ws);
+            wb.save(&path).unwrap();
+        };
+        let started = std::time::Instant::now();
+        build(&|ws| {
+            ws.write_string(1_048_575, 16_383, "далеко").unwrap();
+        });
+        assert_eq!(import(&path, 1).unwrap().doc.questions.len(), 1);
+        let long = "x".repeat(CELL_MAX);
+        build(&|ws| {
+            for r in 2..9_000 {
+                ws.write_string(r, 1, &long).unwrap();
+            }
+        });
+        assert_eq!(import(&path, 1).unwrap_err().0, too_big().0);
+
+        // 300 МБ нулей в небольшом файле.
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file("xl/sharedStrings.xml", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        for _ in 0..300 {
+            std::io::Write::write_all(&mut zip, &vec![0u8; 1 << 20]).unwrap();
+        }
+        zip.finish().unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20);
+        assert_eq!(import(&path, 1).unwrap_err().0, too_big().0);
+        std::fs::write(&path, "не таблица").unwrap();
+        assert!(import(&path, 1).unwrap_err().0.contains("повреждён"));
+        assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
     }
 }

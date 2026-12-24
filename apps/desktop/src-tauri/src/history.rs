@@ -745,7 +745,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     }
     ws.set_freeze_panes(4, 2)?;
     if row > 4 {
-        ws.autofilter(3, 0, row - 1, 5 + qn)?;
+        ws.autofilter(3, 0, row - 1, first_q + qn - 1)?;
     }
 
     // ── По вопросам ──
@@ -764,7 +764,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
     for (i, q) in stats.iter().enumerate() {
         let row = 4 + i as u32;
         ws.write_number_with_format(row, 0, f64::from(q.number), &int)?;
-        ws.write_string(row, 1, if q.text.trim().is_empty() { "(картинка)" } else { q.text.as_str() })?;
+        ws.write_string(row, 1, if q.text.trim().is_empty() { "(картинка)".to_string() } else { crate::xlsx_io::cell_part(&q.text) })?;
         ws.write_number_with_format(row, 2, q.points, &dec)?;
         ws.write_number_with_format(row, 3, f64::from(q.answered), &int)?;
         let essay = q.kind == "essay";
