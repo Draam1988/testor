@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { DraftInfo, LibraryItem, TestDoc } from "@testor/shared";
 import { draftLoad, draftRemove, draftsNew, libraryList, testDelete, testOpen, testsDir, xlsxExport, xlsxImport } from "../api";
@@ -34,13 +34,30 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
   const [distribute, setDistribute] = useState<{ doc: TestDoc; path: string } | null>(null);
   const [printDoc, setPrintDoc] = useState<TestDoc | null>(null);
 
-  const load = () =>
+  // Большой файл читается секунды: пока он не открыт, окно закрыто от нажатий.
+  const [reading, setReading] = useState(false);
+  const read = async <T,>(file: Promise<T>): Promise<T> => {
+    setReading(true);
+    try {
+      return await file;
+    } finally {
+      setReading(false);
+    }
+  };
+
+  // Старый ответ, пришедший позже нового, вернул бы удалённый тест.
+  const asked = useRef(0);
+  const load = () => {
+    const mine = ++asked.current;
+    const fresh = () => mine === asked.current;
     libraryList()
       .then((list) => {
+        if (!fresh()) return;
         setItems(list);
         setLoadError(null);
       })
-      .catch((e) => setLoadError(String(e)));
+      .catch((e) => fresh() && setLoadError(String(e)));
+  };
 
   const loadDrafts = () =>
     draftsNew()
@@ -62,7 +79,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
 
   const openPath = async (path: string) => {
     try {
-      onOpen(await testOpen(path), path);
+      onOpen(await read(testOpen(path)), path);
     } catch (e) {
       setError(`Не удалось открыть «${fileName(path)}»: ${e}`);
       load();
@@ -106,7 +123,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
     });
     if (typeof path !== "string") return;
     try {
-      const { doc, warnings } = await xlsxImport(path);
+      const { doc, warnings } = await read(xlsxImport(path));
       if (warnings.length) {
         const ok = await ask({
           title: `Тест прочитан, замечаний: ${warnings.length}`,
@@ -126,7 +143,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
 
   const exportExcel = async (i: LibraryItem) => {
     try {
-      const doc = await testOpen(i.path);
+      const doc = await read(testOpen(i.path));
       const name = doc.title.trim().replace(/[\\/:*?"<>|]/g, "_") || "Тест";
       const chosen = await saveDialog({
         title: "Экспорт в Excel",
@@ -142,7 +159,7 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
 
   const startDistribute = async (path: string) => {
     try {
-      setDistribute({ doc: await testOpen(path), path });
+      setDistribute({ doc: await read(testOpen(path)), path });
     } catch (e) {
       setError(`Не удалось открыть «${fileName(path)}»: ${e}`);
       load();
@@ -306,6 +323,11 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
         </div>
       )}
       {dialog}
+      {reading && (
+        <div className="reading" role="status">
+          Читаю файл…
+        </div>
+      )}
       {printDoc && <PrintView doc={printDoc} onClose={() => setPrintDoc(null)} />}
       {distribute && (
         <LaunchWork

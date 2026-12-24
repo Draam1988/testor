@@ -35,10 +35,14 @@ export function App() {
   // Идущий урок — для индикатора в шапке. Если урок уже идёт (программу перезапустили
   // посреди урока) — сразу открываем его.
   const [live, setLive] = useState<LiveLesson | null>(null);
-  const loadLive = () =>
+  // Ответы приходят не по порядку: показывается только ответ на последний вопрос.
+  const asked = useRef(0);
+  const loadLive = () => {
+    const mine = ++asked.current;
     lessonLive()
-      .then((lesson) => setLive(lesson && { className: lesson.className, startedAt: lesson.startedAt }))
+      .then((lesson) => mine === asked.current && setLive(lesson && { className: lesson.className, startedAt: lesson.startedAt }))
       .catch(() => {});
+  };
   // Урок могли начать или завершить на текущей вкладке — перечитываем при переходе.
   useEffect(() => {
     loadLive();
@@ -113,6 +117,12 @@ export function App() {
     }
   };
 
+  /** Библиотека дочитала файл. За это время могли открыть другой тест — его не заменяем. */
+  const openRead = (next: Omit<EditorState, "key">) => {
+    if (!editorOpen.current) return setEditor({ ...next, key: Date.now() });
+    if (next.path && next.path !== editorPath.current) setWaiting(next.path);
+  };
+
   // Файлы .test, открытые двойным щелчком (при запуске или в уже запущенной программе).
   useEffect(() => {
     const openPending = async () => {
@@ -183,8 +193,8 @@ export function App() {
         {section === "tests" && (
           <Home
             onNew={() => setEditor({ doc: newTest(), path: null, key: Date.now() })}
-            onOpen={(doc, path) => setEditor({ doc, path, key: Date.now() })}
-            onOpenDraft={(doc, draftKey, dirty) => setEditor({ doc, path: null, key: Date.now(), draftKey, dirty })}
+            onOpen={(doc, path) => openRead({ doc, path })}
+            onOpenDraft={(doc, draftKey, dirty) => openRead({ doc, path: null, draftKey, dirty })}
             onDistributed={() => setSection("lesson")}
           />
         )}

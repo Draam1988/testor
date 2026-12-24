@@ -143,6 +143,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   student_delete: ({ id }) => {
     students.find((s) => s.id === id)!.archived = true;
   },
+  lesson_live: () => lesson ?? null,
   lesson_view: () => {
     if (!lesson) return null;
     let entries;

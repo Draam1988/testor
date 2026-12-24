@@ -191,11 +191,19 @@ fn qr_svg(text: String) -> Result<String, String> {
         .build())
 }
 
-#[tauri::command(async)]
-fn test_open(app: AppHandle, path: String) -> AppResult<test_file::TestDoc> {
-    let doc = test_file::load(&PathBuf::from(&path))?;
-    remember(&app, &path, &doc.title);
-    Ok(doc)
+/// Долгое чтение — в отдельном потоке: рабочих потоков tokio столько, сколько ядер, и на них же сервер телефонов.
+async fn apart<T: Send + 'static>(read: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(read).await?
+}
+
+#[tauri::command]
+async fn test_open(app: AppHandle, path: String) -> AppResult<test_file::TestDoc> {
+    apart(move || {
+        let doc = test_file::load(&PathBuf::from(&path))?;
+        remember(&app, &path, &doc.title);
+        Ok(doc)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -281,10 +289,13 @@ fn tests_dir(app: AppHandle) -> AppResult<String> {
 }
 
 /// Библиотека тестов: папка «Документы/Тестор» + недавно открытые из других мест.
-#[tauri::command(async)]
-fn library_list(app: AppHandle, j: State<Arc<journal::Journal>>) -> AppResult<Vec<library::LibraryItem>> {
-    let extra: Vec<String> = recent::list(&app)?.into_iter().filter(|r| r.exists).map(|r| r.path).collect();
-    library::list(&j, &tests_dir_path(&app)?, &extra)
+#[tauri::command]
+async fn library_list(app: AppHandle) -> AppResult<Vec<library::LibraryItem>> {
+    apart(move || {
+        let extra: Vec<String> = recent::list(&app)?.into_iter().filter(|r| r.exists).map(|r| r.path).collect();
+        library::list(&app.state::<Arc<journal::Journal>>(), &tests_dir_path(&app)?, &extra)
+    })
+    .await
 }
 
 // ── Журнал: классы и ученики ───────────────────────────────────────────
@@ -502,9 +513,9 @@ fn xlsx_export(doc: test_file::TestDoc, path: String) -> AppResult<()> {
 }
 
 /// Читает таблицу Excel в новый тест (в файл не сохраняется) и сообщает, что пришлось угадать.
-#[tauri::command(async)]
-fn xlsx_import(path: String) -> AppResult<xlsx_io::Imported> {
-    xlsx_io::import(&PathBuf::from(path), now_ms())
+#[tauri::command]
+async fn xlsx_import(path: String) -> AppResult<xlsx_io::Imported> {
+    apart(move || xlsx_io::import(&PathBuf::from(path), now_ms())).await
 }
 
 /// Подсказки из журнала по вопросам теста, который уже проводился.
@@ -600,9 +611,9 @@ fn late_answer_decide(
 
 // ── Журнал работ ───────────────────────────────────────────────────────
 
-#[tauri::command(async)]
-fn history_overview(j: State<Arc<journal::Journal>>) -> AppResult<Vec<history::LessonSummary>> {
-    history::overview(&j)
+#[tauri::command]
+async fn history_overview(app: AppHandle) -> AppResult<Vec<history::LessonSummary>> {
+    apart(move || history::overview(&app.state::<Arc<journal::Journal>>())).await
 }
 
 #[tauri::command]

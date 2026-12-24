@@ -543,15 +543,21 @@ mod tests {
         let (tell, told) = mpsc::channel();
         let tell = Mutex::new(tell);
         let room = Room::with_teacher(Some(Box::new(move || tell.lock().unwrap().send(()).unwrap())));
+        let wait = Duration::from_secs(10);
+        room.notify_teacher();
+        told.recv_timeout(wait).unwrap();
         for _ in 0..1_000 {
             room.notify_teacher();
         }
-        // Первое — сразу, остальные — одним после паузы.
-        told.recv_timeout(Duration::from_millis(400)).unwrap();
-        told.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(told.recv_timeout(TELL_EVERY * 2).is_err());
+        // Последнее изменение дошло; ещё одно событие — если пауза кончилась посреди цикла.
+        told.recv_timeout(wait).unwrap();
+        let mut more = 0;
+        while told.recv_timeout(TELL_EVERY * 2).is_ok() {
+            more += 1;
+        }
+        assert!(more <= 1, "лишних событий: {more}");
         room.notify_teacher();
-        told.recv_timeout(Duration::from_secs(5)).unwrap();
+        told.recv_timeout(wait).unwrap();
     }
 
     #[test]

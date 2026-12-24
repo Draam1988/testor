@@ -1,5 +1,5 @@
 import { ActivityIndicator } from "../components/ActivityIndicator";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatScore, VERDICT_SIGN, VERDICT_TEXT, type JournalClass, type LessonSummary, type WorkResults } from "@testor/shared";
 import { historyClasses, historyClear, historyDeleteLesson, historyDeleteWork, historyExportXlsx, historyOverview, historyWork, openDataFolder } from "../api";
 import { Radio } from "../components/Controls";
@@ -45,16 +45,21 @@ export function History() {
   const [deleting, setDeleting] = useState(false);
   const [dialog, ask] = useDialog();
 
+  // Старый ответ, пришедший позже нового, вернул бы удалённую работу.
+  const asked = useRef(0);
   const load = () => {
+    const mine = ++asked.current;
+    const fresh = () => mine === asked.current;
     // Удалённый класс исчезает из списка вместе со своей последней работой.
     Promise.all([historyOverview(), historyClasses()])
       .then(([lessons, list]) => {
+        if (!fresh()) return;
         setLessons(lessons);
         setClasses(list);
         setClassId((cur) => (cur === null || list.some((c) => c.id === cur) ? (cur as string | null) : list[0]?.id ?? null));
         setLoadError(null);
       })
-      .catch((e) => setLoadError(String(e)));
+      .catch((e) => fresh() && setLoadError(String(e)));
   };
 
   useEffect(() => {
