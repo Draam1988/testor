@@ -41,6 +41,9 @@ const hash = (s: string) => {
   return h >>> 0;
 };
 
+/** Одинаковые на вид элементы взаимозаменяемы. */
+const look = (i: PartItem) => JSON.stringify([i.text.trim().replace(/\s+/g, " "), i.imageId]);
+
 export interface PaperOption extends PartItem {
   letter: string;
   correct?: boolean;
@@ -82,13 +85,13 @@ export function paperQuestion(q: Question, seed: number, shuffle: boolean): Pape
     }
     case "ordering": {
       const items = orderingData(q).items;
-      const ids = items.map((i) => i.id).join("|");
+      const looks = (list: PartItem[]) => list.map(look).join("|");
       let shown = seededShuffle(items, s);
       // Не совпадает с правильным порядком (если элементов больше одного).
-      for (let k = 1; shown.map((i) => i.id).join("|") === ids && items.length > 1 && k < 10; k++) {
+      for (let k = 1; looks(shown) === looks(items) && items.length > 1 && k < 10; k++) {
         shown = seededShuffle(items, s + k);
       }
-      if (shown.map((i) => i.id).join("|") === ids) shown = [...items].reverse();
+      if (looks(shown) === looks(items)) shown = [...items].reverse();
       return { kind: "ordering", items: shown };
     }
     case "cloze":
@@ -116,7 +119,8 @@ export function answerKey(q: Question, body: PaperBody): string {
     case "ordering": {
       // Номера элементов (как напечатаны), выстроенные в правильном порядке.
       const correct = orderingData(q).items;
-      return correct.map((c) => body.items.findIndex((i) => i.id === c.id) + 1).join(", ");
+      const key = correct.map((c) => body.items.findIndex((i) => i.id === c.id) + 1).join(", ");
+      return new Set(correct.map(look)).size < correct.length ? `${key} (одинаковые можно менять местами)` : key;
     }
     case "cloze": {
       const d = clozeData(q);

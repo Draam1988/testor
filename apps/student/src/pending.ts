@@ -35,6 +35,18 @@ export function savePending(workId: string, token: string, answers: Answers, sto
   }
 }
 
+/**
+ * Меняет в очереди только названные ответы: `sent` — ушли, `added` — новые. Очередь перечитывается —
+ * вторая вкладка той же работы могла добавить свои. Ответ, изменённый после отправки, остаётся.
+ */
+export function updatePending(workId: string, token: string, change: { added?: Answers; sent?: Answers }, storage?: Storage) {
+  const queue = { ...loadPending(workId, token, storage) };
+  for (const [qid, answer] of Object.entries(change.sent ?? {})) {
+    if (JSON.stringify(queue[qid]) === JSON.stringify(answer)) delete queue[qid];
+  }
+  savePending(workId, token, { ...queue, ...change.added }, storage);
+}
+
 export interface PendingQueue { token: string; workId: string; answers: Answers }
 
 /** Все непустые очереди на телефоне — в том числе от прошлых подписей и работ. */

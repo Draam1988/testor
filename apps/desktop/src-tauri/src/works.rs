@@ -950,6 +950,16 @@ impl Journal {
         }
     }
 
+    /// «Новый QR» урока: подключённые остаются, старый QR больше не пускает.
+    pub fn new_lesson_code(&self) -> AppResult<String> {
+        self.atomic(|| {
+            let lesson = self.active_lesson()?.ok_or_else(|| AppError::new("Урок не идёт"))?;
+            let code = self.fresh_code(&lesson.id)?;
+            self.set_join_code(&lesson.id, &code)?;
+            Ok(code)
+        })
+    }
+
     /// «Новый QR» работы: старый QR работы больше не пускает.
     pub fn new_work_code(&self, work_id: &str) -> AppResult<String> {
         self.atomic(|| {
@@ -2389,5 +2399,28 @@ pub(crate) mod tests {
         for _ in 0..300 {
             assert_eq!(grade_question(&q, &Answer::Choice(shown_order(&q, true))), 0.0);
         }
+    }
+
+    #[test]
+    fn new_lesson_code_lets_in_and_the_old_one_does_not() {
+        let (j, w, _) = setup(WorkSettings::default());
+        let old = j.active_lesson().unwrap().unwrap().join_code;
+        let code = j.new_lesson_code().unwrap();
+        let lesson = j.active_lesson().unwrap().unwrap();
+        assert!(matches!(j.code_target(&lesson, Some(&code)).unwrap(), Some(CodeTarget::Lesson)));
+        assert!(j.code_target(&lesson, Some(&old)).unwrap().is_none());
+        assert_ne!(code, w.join_code);
+    }
+
+    /// «Раздать»: урок и работа начинаются вместе или не начинаются.
+    #[test]
+    fn failed_launch_leaves_no_empty_lesson() {
+        let j = Journal::in_memory().unwrap();
+        let launch: AppResult<Work> = j.atomic(|| {
+            let l = j.start_lesson(LessonMode::Open, None, None, 1_000)?;
+            j.start_work(&l.id, &sample_doc(), None, &WorkSettings { timer_minutes: Some(0), ..Default::default() }, None, 1_000)
+        });
+        assert!(launch.is_err());
+        assert!(j.active_lesson().unwrap().is_none());
     }
 }

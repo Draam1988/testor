@@ -33,6 +33,8 @@ impl Journal {
                 .map(|t| t as u64);
             let end = [ended, until].into_iter().flatten().min();
             let count: u32 = tx.query_row("SELECT COUNT(*) FROM activity_events WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
+            // Сброшенному телефону — половина: он не должен исчерпать запас нынешнего.
+            let limit = if until.is_some() { 5_000 } else { 10_000 };
             let mut added = 0;
             for event in events {
                 // Решается по каждому событию: одно негодное не должно задерживать остальные.
@@ -42,7 +44,7 @@ impl Journal {
                     if at != event.at.min(i64::MAX as u64) || hidden != event.hidden { return Err(AppError::new("Событие уже сохранено с другими данными")); }
                     continue;
                 }
-                if count + added >= 10_000 { continue; }
+                if count + added >= limit { continue; }
                 let named = i64::try_from(event.at).unwrap_or(i64::MAX);
                 let clock_is_wrong = event.at > now.saturating_add(5_000) || event.at.saturating_add(5_000) < attempt.started_at;
                 let at = if clock_is_wrong {

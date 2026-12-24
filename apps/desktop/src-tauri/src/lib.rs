@@ -343,16 +343,19 @@ fn work_start(
     new_lesson: Option<NewLesson>,
 ) -> AppResult<works::Work> {
     works::validate_test(&doc)?;
-    let lesson = match (j.active_lesson()?, new_lesson) {
-        (Some(lesson), _) => lesson,
-        (None, Some(n)) => {
-            let lesson = j.start_lesson(n.mode, n.class_id.as_deref(), n.room_code_id.as_deref(), now_ms())?;
-            room.broadcast(room::RoomEvent::LessonStarted);
-            lesson
-        }
-        (None, None) => return Err(AppError::new("Урок не идёт — начните урок")),
-    };
-    let work = j.start_work(&lesson.id, &doc, source_path.as_deref(), &settings, assignees.as_deref(), now_ms())?;
+    // Одной транзакцией: не запустилась работа — не остаётся и пустого урока.
+    let (work, lesson_started) = j.atomic(|| {
+        let (lesson, started) = match (j.active_lesson()?, &new_lesson) {
+            (Some(lesson), _) => (lesson, false),
+            (None, Some(n)) => (j.start_lesson(n.mode, n.class_id.as_deref(), n.room_code_id.as_deref(), now_ms())?, true),
+            (None, None) => return Err(AppError::new("Урок не идёт — начните урок")),
+        };
+        let work = j.start_work(&lesson.id, &doc, source_path.as_deref(), &settings, assignees.as_deref(), now_ms())?;
+        Ok((work, started))
+    })?;
+    if lesson_started {
+        room.broadcast(room::RoomEvent::LessonStarted);
+    }
     room.broadcast(room::RoomEvent::WorkStarted);
     Ok(work)
 }
@@ -387,9 +390,7 @@ fn lesson_view(
 /// «Новый QR»: новый код урока. Подключённые остаются, старый QR больше не пускает.
 #[tauri::command]
 fn lesson_new_code(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> AppResult<String> {
-    let lesson = j.active_lesson()?.ok_or_else(|| AppError::new("Урок не идёт"))?;
-    let code = lessons::new_join_code();
-    j.set_join_code(&lesson.id, &code)?;
+    let code = j.new_lesson_code()?;
     room.notify_teacher();
     Ok(code)
 }

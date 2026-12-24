@@ -954,5 +954,10 @@ mod tests {
         let got = import(&path, 1).unwrap();
         assert!(got.warnings.is_empty(), "{:?}", got.warnings);
         assert_eq!(got.doc.questions[0].data["answers"], json!(["1/2", "1.5", "12:30"]));
+        // Ячейки текстовые: иначе Excel превратит в дату то, что учитель впишет сам.
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut styles = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("xl/styles.xml").unwrap(), &mut styles).unwrap();
+        assert!(styles.contains("formatCode=\"@\"") || styles.contains("numFmtId=\"49\""), "нет текстового формата: {styles}");
     }
 }

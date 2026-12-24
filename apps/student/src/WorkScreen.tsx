@@ -9,7 +9,7 @@ import {
   type WorkPayload,
 } from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
-import { loadPending, savePending, type Answers } from "./pending";
+import { loadPending, updatePending, type Answers } from "./pending";
 import { safeStorage } from "./token";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
@@ -112,7 +112,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
           if (!alive.current) return;
           // Пока отправляли, ученик мог снова изменить ответ — тогда он остаётся в очереди.
           if (pending.current[qid] === ans) delete pending.current[qid];
-          savePending(w.workId, token, pending.current, safeStorage());
+          updatePending(w.workId, token, { sent: { [qid]: ans } }, safeStorage());
           setPendingCount(Object.keys(pending.current).length);
         }
       } while (alive.current && again.current);
@@ -167,14 +167,15 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
     pending.current = { ...pending.current, [qid]: answer };
     rejected.current.delete(qid);
     setAnswerErrors((prev) => { const next = { ...prev }; delete next[qid]; return next; });
-    savePending(work.workId, token, pending.current, safeStorage());
+    updatePending(work.workId, token, { added: { [qid]: answer } }, safeStorage());
     setPendingCount(Object.keys(pending.current).length);
     if (now) flush();
   };
 
   /** Ввод ответа: черновик (запрет перевыбора) или сразу в очередь. */
   const change = (qid: string, answer: Answer, now = true) => {
-    if (isCommitted(qid)) return;
+    // Пока работа сдаётся, ответы не меняются: новый ответ сервер уже не примет.
+    if (submitting || isCommitted(qid)) return;
     if (locked) setDrafts({ ...drafts, [qid]: answer });
     else send(qid, answer, now);
   };
@@ -219,7 +220,6 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
       if (rejected.current.size) throw new Error("Есть непринятые ответы — исправьте отмеченные вопросы");
       if (Object.keys(pending.current).length) throw new Error("Не все ответы отправлены — проверьте связь с Wi‑Fi");
       await workSubmit(token, work.workId);
-      savePending(work.workId, token, {}, safeStorage());
       onFinished();
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : String(e));
@@ -276,7 +276,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
           q={q}
           workId={work.workId}
           value={shown(q.id)}
-          locked={isCommitted(q.id)}
+          locked={submitting || isCommitted(q.id)}
           onChange={(answer, now) => change(q.id, answer, now)}
           onBlur={() => !locked && flush()}
         />
@@ -309,7 +309,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
             <Icon name="back" size={18} /> Назад
           </button>
           {locked && !isCommitted(q.id) ? (
-            <button class="btn btn-primary" disabled={!canCommit(q)} onClick={commit}>
+            <button class="btn btn-primary" disabled={submitting || !canCommit(q)} onClick={commit}>
               Ответить <Icon name="check" size={18} />
             </button>
           ) : isLast ? (
