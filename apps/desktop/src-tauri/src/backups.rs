@@ -86,10 +86,19 @@ fn names(dir: &Path) -> Vec<String> {
         .filter_map(|e| file_name(&e.ok()?))
         .filter(|n| made(n).is_some())
         .collect();
-    // Копии одной секунды различаются номером: первая — без него, вторая — `-2-`.
-    let number = |n: &str| n.get(28..).and_then(|rest| rest.split('-').next()?.parse::<u32>().ok()).unwrap_or(1);
     names.sort_by_cached_key(|n| (made(n), number(n), n.clone()));
     names
+}
+
+/// Копии одной секунды различаются номером: первая — без него, вторая — `-2-`.
+fn number(name: &str) -> u32 {
+    name.get(28..).and_then(|rest| rest.split('-').next()?.parse().ok()).unwrap_or(1)
+}
+
+/// Наибольший номер копии этого вида за эту секунду; 0 — таких нет.
+pub(crate) fn last_number(dir: &Path, stamp: &str, kind: &str) -> u32 {
+    let same = |n: &&String| n.starts_with(&format!("journal-{stamp}-")) && n.ends_with(&format!("-{kind}.db"));
+    names(dir).iter().filter(same).map(|n| number(n)).max().unwrap_or(0)
 }
 
 fn read_only(path: &Path) -> AppResult<Connection> {

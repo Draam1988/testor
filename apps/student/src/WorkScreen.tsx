@@ -48,8 +48,8 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
   const [answers, setAnswers] = useState<Answers>({});
   // Запрет перевыбора: выбор — черновик, «Ответить» закрепляет его в answers.
   const [drafts, setDrafts] = useState<Answers>({});
-  /** Вопросы, где показан ответ, принятый раньше из другой вкладки, а не выбранный здесь. */
-  const [earlier, setEarlier] = useState<Record<string, true>>({});
+  /** Вопросы, где показан ответ, принятый раньше из другой вкладки, а не выбранный здесь; ученик его уже видел? */
+  const [earlier, setEarlier] = useState<Record<string, "new" | "seen">>({});
   const [index, setIndex] = useState(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -152,7 +152,7 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
                 updatePending(w.workId, token, { sent: { [qid]: ans } }, safeStorage());
                 setPendingCount(Object.keys(pending.current).length);
                 setAnswers((a) => ({ ...a, [qid]: accepted }));
-                setEarlier((prev) => ({ ...prev, [qid]: true }));
+                setEarlier((prev) => ({ ...prev, [qid]: "new" }));
                 continue;
               }
               if (pending.current[qid] === ans) {
@@ -194,6 +194,11 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
     const timer = window.setInterval(flush, FLUSH_MS);
     return () => clearInterval(timer);
   }, [work]);
+
+  const openId = work?.questions[index]?.id;
+  useEffect(() => {
+    if (openId && earlier[openId] === "new") setEarlier((prev) => ({ ...prev, [openId]: "seen" }));
+  }, [openId, earlier]);
 
   const questionRef = useRef<HTMLDivElement>(null);
   useQuestionGuard(questionRef, !!work);
@@ -301,6 +306,7 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
   const unanswered = work.questions.map((x, i) => (!answerIsEmpty(answers[x.id]) || isDraft(x.id) ? 0 : i + 1)).filter(Boolean);
   const undecided = work.questions.map((x, i) => (isDraft(x.id) ? i + 1 : 0)).filter(Boolean);
   const isLast = index === total - 1;
+  const replaced = work.questions.flatMap((x, i) => (earlier[x.id] === "new" ? [i + 1] : []));
 
   return (
     <div class="work">
@@ -375,6 +381,8 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
             "Не удаётся отправить — ответы сохранены на телефоне и уйдут сами"
           ) : Object.keys(answerErrors).length ? (
             "Есть непринятые ответы — проверьте отмеченные вопросы"
+          ) : replaced.length ? (
+            `Засчитан ваш прежний ответ: ${replaced.length > 1 ? "вопросы" : "вопрос"} ${replaced.join(", ")}`
           ) : pendingCount ? (
             "Сохраняю…"
           ) : isDraft(q.id) ? (

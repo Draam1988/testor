@@ -551,14 +551,11 @@ pub(crate) fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult
     let dir = backups_dir(journal);
     std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
     let stamp: String = conn.query_row("SELECT strftime('%Y-%m-%d_%H-%M-%S', 'now', 'localtime')", [], |r| r.get(0))?;
-    let mut path = dir.join(format!("journal-{stamp}-{kind}.db"));
-    // Две копии за секунду или часы перевели назад: прежнюю не затираем.
-    for n in 2.. {
-        if !path.exists() {
-            break;
-        }
-        path = dir.join(format!("journal-{stamp}-{n}-{kind}.db"));
-    }
+    // Две копии за секунду или часы перевели назад: прежнюю не затираем. Номер — следующий за последним,
+    // а не первый свободный: освободившийся после чистки сделал бы новую копию старой.
+    let last = crate::backups::last_number(&dir, &stamp, kind);
+    let number = if last == 0 { String::new() } else { format!("-{}", last + 1) };
+    let path = dir.join(format!("journal-{stamp}{number}-{kind}.db"));
     // Недописанные копии остаются, если программу закрыли посреди копирования.
     remove_unfinished(&dir);
     let tmp = path.with_extension("tmp");

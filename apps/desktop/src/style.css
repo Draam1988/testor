@@ -488,7 +488,6 @@ textarea.input { resize: none; }
 .res-row { display: grid; align-items: center; min-height: 52px; padding: 0; border: 0; border-bottom: 1px solid var(--divider); background: transparent; text-align: left; cursor: pointer; }
 /* Много вопросов или узкое окно: прокручивается таблица, а не вся страница. */
 .results-table { overflow-x: auto; }
-.res-row { min-width: max-content; }
 @media (max-width: 1100px) {
   .results-cols { grid-template-columns: minmax(0, 1fr); }
   .jr-row { grid-template-columns: minmax(140px, 1fr) 84px 180px 120px 24px; }
