@@ -9,6 +9,6 @@ it("каждый запрос — по новому адресу и в своё 
   expect([probeDelay(0), probeDelay(1)]).toEqual([12_000, 18_000]);
 });
 
-it("без адреса от владельца телефон наружу не обращается", () => {
-  expect(INTERNET_PROBE_URL).toBeNull();
+it("адрес проверки — не задан или HTTPS", () => {
+  expect(INTERNET_PROBE_URL ?? "https://").toMatch(/^https:\/\//);
 });

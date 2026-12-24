@@ -160,7 +160,10 @@ impl Journal {
             if sender.removed_at.is_some_and(|at| attempt.started_at > at) {
                 return Ok(());
             }
-            self.record_signals(&attempt, signals, page, sender.removed_at, now)
+            // Проверка в этой работе выключена — взяться такому признаку неоткуда.
+            let probed = self.work(work_id)?.is_some_and(|w| w.settings.probe().is_some());
+            let signals: Vec<_> = signals.iter().filter(|s| probed || s.kind != "internet").cloned().collect();
+            self.record_signals(&attempt, &signals, page, sender.removed_at, now)
         })
     }
 

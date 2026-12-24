@@ -495,11 +495,18 @@ with sync_playwright() as playwright:
             visibility(page, True)
             page.wait_for_timeout(1200)
             reachable[0] = True
+            page.route("**/api/work/activity", lambda route: route.fulfill(status=503))
             visibility(page, False)
+            # Программа недоступна, страницу перезагрузили: удача не потерялась.
+            page.wait_for_timeout(300)
+            assert watch()["internet"] == []
+            page.unroute("**/api/work/activity")
+            reachable[0] = False
+            page.reload()
             eventually(page, lambda: len(watch()["internet"]) == 1)
             assert watch()["episodes"][0]["internet"] is True, watch()
             assert view()["internet"] == {"confirmed": True, "found": 1, "of": 1}
-            assert len(set(outside)) == len(outside) == 2 and all(u.startswith("https://probe.test/x?n=") for u in outside), outside
+            assert len(set(outside)) == len(outside) >= 3 and all(u.startswith("https://probe.test/x?n=") for u in outside), outside
         context.close()
         api("/dev/end")
     browser.close()

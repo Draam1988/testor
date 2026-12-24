@@ -424,7 +424,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                         <Check checked={!!settings.probeUrl} onChange={(v) => setSettings({ ...settings, probeUrl: v ? INTERNET_PROBE_URL : null })}>
                           Замечать интернет на телефонах
                         </Check>
-                        <div className="hint indent">Телефоны будут обращаться к {new URL(INTERNET_PROBE_URL).host}. Имён и ответов в запросе нет.</div>
+                        <div className="hint indent">Телефоны будут обращаться к {new URL(INTERNET_PROBE_URL).host}. Его владелец увидит IP, время, браузер и язык телефона; имён и ответов в запросе нет.</div>
                       </>
                     )}
                   </div>

@@ -7,7 +7,8 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 const MAX_PER_REQUEST: usize = 100;
-const MAX_PER_ATTEMPT: u32 = 1_000;
+/// Каждого вида; сброшенному телефону — четверть: он не должен исчерпать запас нынешнего.
+const MAX_PER_KIND: u32 = 1_000;
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -46,7 +47,7 @@ impl Journal {
                 |r| r.get(0),
             )?;
             let end = [ended.map(|t| t as u64), until].into_iter().flatten().fold(now, u64::min);
-            let mut count: u32 = conn.query_row("SELECT COUNT(*) FROM phone_signals WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
+            let limit = if until.is_some() { MAX_PER_KIND / 4 } else { MAX_PER_KIND };
             for s in signals.iter().take(MAX_PER_REQUEST) {
                 if !["focus", "internet"].contains(&s.kind.as_str()) || s.id.is_empty() || s.id.len() > 100 {
                     continue;
@@ -56,14 +57,23 @@ impl Journal {
                     _ => s.at.min(now),
                 }
                 .max(attempt.started_at);
-                if at >= end {
+                // Случилось прямо сейчас — годится; сразу после сдачи или сброса — нет.
+                if at > end || (at == end && end < now) {
                     continue;
                 }
                 let updated = conn.execute(
                     "UPDATE phone_signals SET ms = MAX(ms, MIN(?3, MAX(0, ?4 - at))) WHERE attempt_id = ?1 AND signal_id = ?2",
                     params![attempt.id, s.id, i64::try_from(s.ms).unwrap_or(i64::MAX), end as i64],
                 )?;
-                if updated > 0 || count >= MAX_PER_ATTEMPT {
+                if updated > 0 {
+                    continue;
+                }
+                let count: u32 = conn.query_row(
+                    "SELECT COUNT(*) FROM phone_signals WHERE attempt_id = ?1 AND kind = ?2",
+                    params![attempt.id, s.kind],
+                    |r| r.get(0),
+                )?;
+                if count >= limit {
                     continue;
                 }
                 let question = s.question.as_deref().filter(|q| q.len() <= 100);
@@ -71,17 +81,17 @@ impl Journal {
                     "INSERT INTO phone_signals (attempt_id, signal_id, kind, at, ms, question_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     params![attempt.id, s.id, s.kind, at as i64, s.ms.min(end - at) as i64, question],
                 )?;
-                count += 1;
             }
             Ok(())
         })
     }
 
-    /// Срабатывала ли проверка интернета за последний месяц: адрес мог умереть, а сертификат — истечь.
-    pub fn internet_check_worked(&self, now: u64) -> AppResult<bool> {
+    /// Срабатывала ли проверка по этому адресу за последний месяц: он мог умереть, а сертификат — истечь.
+    pub fn internet_check_worked(&self, url: &str, now: u64) -> AppResult<bool> {
         Ok(self.conn().query_row(
-            "SELECT EXISTS (SELECT 1 FROM phone_signals WHERE kind = 'internet' AND at > ?1)",
-            [now.saturating_sub(30 * 24 * 3_600_000) as i64],
+            "SELECT EXISTS (SELECT 1 FROM phone_signals s JOIN attempts a ON a.id = s.attempt_id JOIN works w ON w.id = a.work_id
+             WHERE s.kind = 'internet' AND s.at > ?1 AND json_extract(w.settings, '$.probeUrl') = ?2)",
+            params![now.saturating_sub(30 * 24 * 3_600_000) as i64, url],
             |r| r.get(0),
         )?)
     }

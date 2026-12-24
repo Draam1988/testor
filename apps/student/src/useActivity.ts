@@ -44,8 +44,19 @@ export function useActivity(token: string | null, workId: string | null, active:
       queues.push({ token, workId, queue });
     }
     let sending = false;
-    // Слабые признаки живут в памяти: пропажа при перезагрузке не страшна, они ничего не решают.
+    // Потеря фокуса живёт в памяти: пропадёт при перезагрузке — не страшно. Интернет переживает её.
     const signals = new Map<string, PhoneSignal>();
+    const signalsKey = `testor.internet.v1.${token}.${workId}`;
+    try {
+      for (const s of JSON.parse(storage?.getItem(signalsKey) ?? "[]") as PhoneSignal[]) if (s?.kind === "internet" && s.id) signals.set(s.id, s);
+    } catch { /* испорченная запись */ }
+    const keepSignals = () => {
+      const found = [...signals.values()].filter((s) => s.kind === "internet").slice(-50);
+      try {
+        if (found.length) storage?.setItem(signalsKey, JSON.stringify(found));
+        else storage?.removeItem(signalsKey);
+      } catch { /* хранилище недоступно */ }
+    };
     const focus = new FocusWatch();
     const suspect = (lost: FocusLoss | null, kind: PhoneSignal["kind"] = "focus") => {
       if (lost) signals.set(lost.id, { ...lost, kind, at: Math.max(0, Math.round(Date.now() + offset.current - (mono() - lost.mono))), load, question });
@@ -57,6 +68,7 @@ export function useActivity(token: string | null, workId: string | null, active:
       const now = mono();
       found = found ? { ...found, ms: now - found.mono } : { id: `i${now}-${Math.random().toString(36).slice(2)}`, mono: now, ms: 0 };
       suspect(found, "internet");
+      keepSignals();
       void flush();
     };
     const flush = async () => {
@@ -70,6 +82,7 @@ export function useActivity(token: string | null, workId: string | null, active:
         if (batch.length && token && workId) {
           const status = await send(token, workId, [], batch);
           if (status < 500) for (const s of batch) if (signals.get(s.id) === s) signals.delete(s.id);
+          keepSignals();
         }
       } catch { /* durable queue is retried on return / reconnection */ }
       finally { sending = false; }
@@ -78,7 +91,7 @@ export function useActivity(token: string | null, workId: string | null, active:
       if (active && queue) queue.record(hidden, Date.now() + offset.current, { load, mono: mono(), question });
     };
     const leave = () => {
-      focus.hidden();
+      suspect(focus.focus(mono())); // Дальше — уже уход.
       record(true);
       // Страницу могут заморозить в любой миг: прежняя отправка, если идёт, не ждётся. Повтор сервер узнаёт по id.
       if (sending && token && workId && queue) {
@@ -121,6 +134,7 @@ export function useActivity(token: string | null, workId: string | null, active:
       window.removeEventListener("online", online);
       window.removeEventListener("blur", blurred);
       window.removeEventListener("focus", focused);
+      suspect(focus.focus(mono())); // Работа кончилась, пока фокуса не было.
       void flush();
     };
   }, [token, workId, active]);

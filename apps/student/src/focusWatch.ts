@@ -18,8 +18,6 @@ export class FocusWatch {
     this.lost = { id: `f${mono}-${Math.random().toString(36).slice(2)}`, mono, ms: 0 };
     this.told = 0;
   }
-  /** Страница скрылась: это уже уход, его запишет другой признак. */
-  hidden() { this.lost = null; }
   /** Что сообщить серверу сейчас; повтор с тем же id уточняет длительность. */
   tick(mono: number): FocusLoss | null {
     if (!this.lost) return null;
@@ -28,6 +26,7 @@ export class FocusWatch {
     this.told = ms;
     return { ...this.lost, ms };
   }
+  /** Фокус вернулся — или страница скрылась, и дальше это уже уход. */
   focus(mono: number): FocusLoss | null {
     const lost = this.lost;
     this.lost = null;

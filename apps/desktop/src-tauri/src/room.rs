@@ -269,9 +269,9 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         .filter(|e| works.iter().any(|w| Some(&w.id) == e.work_id.as_ref() && w.settings.probe().is_some()))
         .filter_map(|e| e.progress.as_ref())
         .collect();
-    let internet = if works.iter().any(|w| w.settings.probe().is_some()) {
+    let internet = if let Some(url) = works.iter().find_map(|w| w.settings.probe()) {
         Some(InternetCheck {
-            confirmed: journal.internet_check_worked(crate::now_ms())?,
+            confirmed: journal.internet_check_worked(url, crate::now_ms())?,
             found: checked.iter().filter(|p| !p.watch.internet.is_empty()).count(),
             of: checked.len(),
         })

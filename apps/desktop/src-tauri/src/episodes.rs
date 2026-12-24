@@ -11,8 +11,9 @@ use serde::Serialize;
 
 /// Признак в стольких мс от ухода относится к нему.
 const NEAR_MS: u64 = 2_000;
+const MIN_BLUR_MS: u64 = 1_000;
 /// Проверка интернета идёт сразу после возврата; ответ, доклад и первые секунды связи — вот столько.
-const INTERNET_MS: u64 = 10_000;
+const INTERNET_MS: u64 = 15_000;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -136,7 +137,12 @@ impl Journal {
             // Сколько телефон молчал, пока страница, по его же словам, была на экране.
             let explained: u64 = episodes[..leaves]
                 .iter()
-                .map(|e| e.ended_at.unwrap_or(end).min(to).saturating_sub(e.started_at.max(from)))
+                .map(|e| {
+                    let back = e.ended_at.unwrap_or(end);
+                    // Уход мог начаться раньше, чем насчитал счётчик.
+                    let left = e.hidden_max_ms.map_or(e.started_at, |ms| back.saturating_sub(ms).min(e.started_at));
+                    back.min(to).saturating_sub(left.max(from))
+                })
                 .sum();
             let alone = (to - from).saturating_sub(explained);
             watch.offline_ms += alone;
@@ -154,12 +160,17 @@ impl Journal {
                 question: None,
             });
         }
-        // Фокус пропал рядом с уходом — это часть ухода, отдельно не показывается.
-        let near = |s: &Signal, e: &Episode| {
-            s.started_at <= e.ended_at.unwrap_or(end).saturating_add(NEAR_MS) && e.started_at <= (s.started_at + s.ms).saturating_add(NEAR_MS)
-        };
+        // Фокус пропал рядом с уходом — это часть ухода. Показывается только то, что им не объясняется.
         watch.blurs = self.signals(attempt, "focus")?;
-        watch.blurs.retain(|s| !episodes[..leaves].iter().any(|e| near(s, e)));
+        for s in &mut watch.blurs {
+            let to = s.started_at + s.ms;
+            let explained: u64 = episodes[..leaves]
+                .iter()
+                .map(|e| (e.ended_at.unwrap_or(end) + NEAR_MS).min(to).saturating_sub(e.started_at.saturating_sub(NEAR_MS).max(s.started_at)))
+                .sum();
+            s.ms = s.ms.saturating_sub(explained);
+        }
+        watch.blurs.retain(|s| s.ms >= MIN_BLUR_MS);
         episodes.sort_by_key(|e| e.started_at);
         watch.internet = self.signals(attempt, "internet")?;
         for e in &mut episodes {
@@ -316,6 +327,51 @@ mod tests {
         assert_eq!(p.watch(20).hidden_ms, 6000);
     }
 
+    /// Событие: загрузка, счётчик, время по часам телефона (секунды от начала попытки).
+    fn event(load: &str, mono: f64, clock: f64, hidden: bool) -> PhoneEvent {
+        let ms = |s: f64| (s * 1000.0) as u64;
+        PhoneEvent {
+            event: ActivityEvent { id: format!("{load}{mono}{hidden}"), at: 100_000 + ms(clock), hidden },
+            load: Some(load.into()),
+            mono: Some(ms(mono)),
+            question: None,
+        }
+    }
+
+    #[test]
+    fn sleeping_phone_gives_a_range_even_if_the_leave_came_before_the_return() {
+        // Ушёл на 10-й секунде без связи, телефон спал; «скрыто» дошло на 305-й, вернулся на 327-й.
+        let p = Phone::new();
+        let send = |events: &[PhoneEvent], mono: u64, now: u64| {
+            let page = PageClock { load: Some("a".into()), mono: Some(mono) };
+            p.j.record_activity_until(&p.attempt, events, &page, None, 100_000 + now * 1000).unwrap();
+        };
+        send(&[event("a", 0.0, 0.0, false)], 0, 0);
+        send(&[event("a", 10.0, 10.0, true)], 10_000, 305);
+        send(&[event("a", 32.0, 327.0, false)], 32_000, 327);
+        p.gap(10, 305, false, false);
+        let w = p.watch(400);
+        assert_eq!((w.episodes[0].hidden_ms, w.episodes[0].hidden_max_ms, w.approximate), (Some(22_000), Some(317_000), true));
+        // Обрыв на то же время уходом объяснён: дважды отсутствие не считается.
+        assert_eq!((w.leaves, w.gaps, w.offline_ms, w.episodes.len()), (1, 0, 0, 1));
+    }
+
+    #[test]
+    fn reload_after_sleep_keeps_the_long_leave_in_its_place() {
+        // Экран заблокирован на 10-й секунде, счётчик стоял до 310-й; на 320-й — перезагрузка без связи.
+        let p = Phone::new();
+        let send = |events: &[PhoneEvent], load: &str, mono: u64, now: u64| {
+            let page = PageClock { load: Some(load.into()), mono: Some(mono) };
+            p.j.record_activity_until(&p.attempt, events, &page, None, 100_000 + now * 1000).unwrap();
+        };
+        send(&[event("a", 0.0, 0.0, false)], "a", 0, 0);
+        send(&[event("a", 10.0, 10.0, true)], "a", 10_000, 10);
+        send(&[event("a", 10.3, 310.0, false), event("a", 20.3, 320.0, true), event("b", 0.0, 320.5, false)], "b", 4_500, 325);
+        let w = p.watch(400);
+        assert_eq!((w.leaves, w.hidden_ms, w.short, w.approximate), (1, 300_000, 1, false));
+        assert_eq!((w.episodes[0].started_at, w.episodes[0].ended_at), (110_000, Some(410_000)));
+    }
+
     #[test]
     fn clock_set_back_does_not_erase_the_last_leave() {
         let p = Phone::new();
@@ -357,6 +413,10 @@ mod tests {
         let w = p.watch(70);
         assert_eq!(w.blurs, [Signal { started_at: 105_000, ms: 7000, question: Some(1) }]);
         assert_eq!((w.leaves, w.hidden_ms, w.gaps, w.episodes.len()), (1, 10_000, 0, 1));
+        // Окно держали поверх долго и только потом ушли: остаток виден.
+        record(&[focus("f5", 11, 18_000)], 63);
+        assert_eq!(p.watch(70).blurs[1].ms, 17_000);
+        p.j.conn().execute("DELETE FROM phone_signals WHERE signal_id = 'f5'", []).unwrap();
         // После сдачи признаки не копятся.
         p.j.submit_attempt(&p.work, &p.attempt, 180_000).unwrap();
         record(&[focus("f3", 85, 2000), focus("f4", 75, 60_000)], 200);
@@ -372,13 +432,33 @@ mod tests {
             id: id.into(), kind: "internet".into(), at: 0, ms, load: "a".into(), mono: s * 1000, question: None,
         };
         let page = PageClock { load: Some("a".into()), mono: Some(200_000) };
-        assert!(!p.j.internet_check_worked(300_000).unwrap());
+        let url = "https://a.test";
+        p.j.conn().execute("UPDATE works SET settings = json_set(settings, '$.probeUrl', ?1)", [url]).unwrap();
+        assert!(!p.j.internet_check_worked(url, 300_000).unwrap());
         p.j.record_signals(&p.attempt, &[found("i1", 42, 20_000)], &page, None, 300_000).unwrap();
         let w = p.watch(210);
         assert_eq!(w.episodes.iter().map(|e| e.internet).collect::<Vec<_>>(), [true, false]);
         assert_eq!(w.internet.iter().map(|s| (s.started_at, s.ms)).collect::<Vec<_>>(), [(142_000, 20_000)]);
         assert_eq!((w.leaves, w.blurs.len()), (2, 0));
-        assert!(p.j.internet_check_worked(300_000).unwrap());
+        assert!(p.j.internet_check_worked(url, 300_000).unwrap() && !p.j.internet_check_worked("https://b.test", 300_000).unwrap());
+        // Удача в тот же миг, что и отправка, не теряется; сразу после сдачи — не принимается.
+        p.j.record_signals(&p.attempt, &[found("i2", 200, 0)], &page, None, 300_000).unwrap();
+        assert_eq!(p.watch(210).internet.len(), 2);
+        p.j.submit_attempt(&p.work, &p.attempt, 300_000).unwrap();
+        p.j.record_signals(&p.attempt, &[found("i3", 200, 0)], &page, None, 300_001).unwrap();
+        assert_eq!(p.watch(210).internet.len(), 2);
+        // Сброшенный телефон не занимает весь запас, один вид не вытесняет другой.
+        let p = Phone::new();
+        let many = |n: usize| (0..100).map(|i| PhoneSignal { kind: "focus".into(), ..found(&format!("{n}-{i}"), 10, 2000) }).collect::<Vec<_>>();
+        for n in 0..12 {
+            p.j.record_signals(&p.attempt, &many(n), &page, Some(290_000), 300_000).unwrap();
+        }
+        assert_eq!(p.j.signals(&p.attempt, "focus").unwrap().len(), 250);
+        for n in 20..32 {
+            p.j.record_signals(&p.attempt, &many(n), &page, None, 300_000).unwrap();
+        }
+        p.j.record_signals(&p.attempt, &[found("i", 100, 0)], &page, None, 300_000).unwrap();
+        assert_eq!((p.j.signals(&p.attempt, "focus").unwrap().len(), p.j.signals(&p.attempt, "internet").unwrap().len()), (1000, 1));
     }
 
     #[test]

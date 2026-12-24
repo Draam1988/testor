@@ -110,7 +110,7 @@ export function App() {
         <WorkScreen
           key={`${work.id}:${token}`}
           token={token}
-          probed={!!work.probeUrl}
+          probeUrl={work.probeUrl}
           deadlineAt={work.deadlineAt}
           clockOffset={clockOffset}
           online={online}

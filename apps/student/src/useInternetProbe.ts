@@ -9,8 +9,10 @@ export const probeAddress = (url: string) => `${url}${url.includes("?") ? "&" : 
 /** Следующий запрос — через 12–18 с: телефоны класса не должны стучаться разом. */
 export const probeDelay = (random = Math.random()) => Math.round(EVERY_MS * (0.8 + 0.4 * random));
 
-async function reachable(url: string) {
-  const controller = new AbortController();
+/** После возврата — ещё две проверки подряд: мобильной сети нужно время подняться. */
+const AFTER_RETURN_MS = [3_000, 4_000];
+
+async function reachable(url: string, controller: AbortController) {
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     await fetch(probeAddress(url), { mode: "no-cors", credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", signal: controller.signal });
@@ -29,26 +31,33 @@ export function useInternetProbe(url: string | null, active: boolean, report: (f
     if (!active || !url?.startsWith("https://")) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let running = false;
+    let current: AbortController | null = null;
+    let soon: number[] = [];
     const check = async () => {
       clearTimeout(timer);
-      if (running) return;
-      running = true;
+      // Прежний запрос мог начаться ещё до ухода и ждать впустую: он прерывается и ничего не сообщает.
+      current?.abort();
+      const mine = (current = new AbortController());
       if (document.visibilityState === "visible") {
-        const found = await reachable(url);
+        const found = await reachable(url, mine);
+        if (current !== mine) return;
         if (alive) report(found);
       }
-      running = false;
-      if (alive) timer = setTimeout(check, probeDelay());
+      if (alive) timer = setTimeout(check, soon.shift() ?? probeDelay());
     };
     // Сразу после возврата: интернет включают ради ухода.
-    const back = () => { if (document.visibilityState === "visible") void check(); };
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      soon = [...AFTER_RETURN_MS];
+      void check();
+    };
     document.addEventListener("visibilitychange", back);
     window.addEventListener("pageshow", back);
     void check();
     return () => {
       alive = false;
       clearTimeout(timer);
+      current?.abort();
       document.removeEventListener("visibilitychange", back);
       window.removeEventListener("pageshow", back);
     };

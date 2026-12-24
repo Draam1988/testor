@@ -20,7 +20,7 @@ describe("потеря фокуса", () => {
     w.blur(0, false);
     expect(w.focus(900)).toBeNull();
     w.blur(1000, false);
-    w.hidden();
+    expect(w.focus(2500)).toMatchObject({ mono: 1000, ms: 1500 }); // страница скрылась
     expect(w.focus(60_000)).toBeNull();
     expect(takesFocus({ tagName: "TEXTAREA" } as Element)).toBe(true);
     expect(takesFocus({ tagName: "BUTTON" } as Element)).toBe(false);

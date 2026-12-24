@@ -136,7 +136,17 @@ impl Journal {
                         )?;
                         by_phone.unwrap_or(end.unwrap_or(now)).max(floor.unwrap_or(0) as u64)
                     }
-                    Some(at) => at.max(attempt.started_at),
+                    Some(at) => {
+                        // Прежняя загрузка: счётчик мог стоять во сне, а поправить его уже нечем. Он только
+                        // отстаёт, поэтому более позднему времени телефона верим — до начала нынешней загрузки.
+                        let slept = match (short(&page.load), page.mono) {
+                            (Some(current), Some(sent)) if load != Some(current) => by_phone
+                                .map(|t| t.min(now.saturating_sub(sent + 1)))
+                                .filter(|t| *t > at + CLOCK_DRIFT_MS),
+                            _ => None,
+                        };
+                        slept.unwrap_or(at).max(attempt.started_at)
+                    }
                     None => {
                         // Прежняя загрузка кончилась раньше, чем началась нынешняя.
                         let latest = match (load, short(&page.load), page.mono) {
@@ -298,7 +308,10 @@ impl Journal {
                     // от последнего раза, когда страница была на экране, уход длиться не мог.
                     let limit = (by_phone.max(0) as u64).min(at.saturating_sub(seen));
                     // Об уходе программа узнала раньше, чем ученик вернулся: длительность она измерила сама.
-                    let measured = load.is_some() && left_received.is_some_and(|t| t < at as i64);
+                    // Но если начало расходится с часами телефона, его могли поставить по спавшему счётчику.
+                    let measured = load.is_some()
+                        && left_received.is_some_and(|t| t < at as i64)
+                        && left_said.abs_diff(leave.from as i64) <= CLOCK_DRIFT_MS;
                     leave.brief = leave.ms < BRIEF_MS && (measured || by_phone.unsigned_abs() < BRIEF_MS);
                     leave.max_ms = (!measured && leave.clock_wrong && limit > leave.ms + CLOCK_DRIFT_MS).then_some(limit);
                     open = None;

@@ -7,14 +7,14 @@
 | Метод и путь | Токен | Назначение |
 |---|---|---|
 | `GET /api/ping` | — | связь, версия, время; окну учителя — событие `device-connected` |
-| `GET /api/state` | необязателен | всё состояние экрана: урок, «я», список имён, работа, `needCode`, `serverNow` |
+| `GET /api/state` | необязателен | всё состояние экрана: урок, «я», список имён, работа (в идущей — `probeUrl`, адрес проверки интернета или null), `needCode`, `serverNow` |
 | `POST /api/join` | — | `{lessonId, studentId \| name, code}` → `{token, participantId}` |
 | `POST /api/leave` | да | «Это не я» |
 | `POST /api/work/open` | да | создаёт или продолжает попытку, отдаёт вопросы и сохранённые ответы |
 | `POST /api/work/answer` | да | `{workId, questionId, answer}` |
 | `POST /api/work/submit` | да | `{workId}`; повторная сдача не ошибка |
 | `POST /api/work/late` | да, и после урока | `{workId, answers}` — ответы, не успевшие уйти до конца работы → `{open, notCounted}`; `open` — попытка ещё открыта, слать обычным путём. Верность ответа не сообщается. Подпись сброшенного годится, если работа продолжена ([lessons-works.md](lessons-works.md)) |
-| `POST /api/work/activity` | да | `{workId, load, mono, events: [{id, at, hidden, load, mono, question}]}` (`load`, `mono`, `question` — необязательны; рядом может быть `signals: [{id, kind, at, ms, load, mono, question}]` — косвенные признаки, `kind`: `focus` или `internet`; повтор с тем же id уточняет `ms`; `mono` запроса — счётчик страницы при отправке), до 100 за раз, 10 000 на попытку (сброшенным телефонам — до 5 000); 200 — решено каждое событие, 409 — досылать по одному ([integrity.md](integrity.md)); принимается и после урока; от сброшенной подписи — только случившееся до сброса. 401 и 403 — принять некуда, телефон события стирает |
+| `POST /api/work/activity` | да | `{workId, load, mono, events: [{id, at, hidden, load, mono, question}]}` (`load`, `mono`, `question` — необязательны; рядом может быть `signals: [{id, kind, at, ms, load, mono, question}]` — косвенные признаки (все поля, кроме `question` и `ms`, обязательны), `kind`: `focus` или `internet`; повтор с тем же id уточняет `ms`; `mono` запроса — счётчик страницы при отправке), до 100 за раз, 10 000 на попытку (сброшенным телефонам — до 5 000); 200 — решено каждое событие, 409 — досылать по одному ([integrity.md](integrity.md)); принимается и после урока; от сброшенной подписи — только случившееся до сброса. 401 и 403 — принять некуда, телефон события стирает |
 | `GET /api/work/result` | да | разбор, если политика позволяет ([grading.md](grading.md)) |
 | `GET /api/work/{work}/asset/{asset}` | нет | картинка из снимка теста, вечный кэш |
 | `GET /ws?token=` | необязателен | события комнаты; открытое соединение = «на связи» |
