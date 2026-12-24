@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { RoomCode } from "@testor/shared";
-import { roomCodeCreate, roomCodeDelete, roomCodeRename, roomCodesList, serverInfo } from "../api";
+import { roomCodeCreate, roomCodeDelete, roomCodeRename, roomCodesList } from "../api";
+import { useNetwork } from "../network";
 import { useDialog } from "../components/Dialog";
 import { InlineEdit } from "../components/InlineEdit";
 import { Icon } from "../components/Icon";
@@ -9,7 +10,7 @@ import { QrPosterPrint } from "../print/QrPosterPrint";
 /** Коды кабинетов: постоянные QR-плакаты, которыми начинают уроки (см. README). */
 export function RoomCodes() {
   const [codes, setCodes] = useState<RoomCode[]>([]);
-  const [address, setAddress] = useState<string | null>(null);
+  const address = useNetwork().address?.url ?? null;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [newLabel, setNewLabel] = useState("");
@@ -31,8 +32,6 @@ export function RoomCodes() {
   const load = () =>
     run(async () => {
       setCodes(await roomCodesList());
-      const info = await serverInfo();
-      setAddress(info.addresses[0]?.url ?? null);
     });
 
   useEffect(() => {

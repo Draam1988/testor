@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import type { NetAddress, RoomCode } from "@testor/shared";
+import type { RoomCode } from "@testor/shared";
 import { invoke } from "@tauri-apps/api/core";
-import { qrSvg, serverInfo } from "../api";
+import { qrSvg } from "../api";
+import { selectNetwork, useNetwork } from "../network";
 
 /**
  * Печать QR-плакатов кодов кабинетов: один большой QR на лист (для стены)
@@ -10,39 +11,27 @@ import { qrSvg, serverInfo } from "../api";
  */
 export function QrPosterPrint({ codes, onClose }: { codes: RoomCode[]; onClose: () => void }) {
   const [layout, setLayout] = useState<"poster" | "compact">("poster");
-  const [address, setAddress] = useState<NetAddress | null>(null);
-  const [addresses, setAddresses] = useState<NetAddress[]>([]);
+  const { info, address } = useNetwork();
+  const addresses = info?.addresses ?? [];
+  const base = address?.url;
   const [qr, setQr] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    let live = true;
-    serverInfo()
-      .then((info) => {
-        if (!live) return;
-        setAddresses(info.addresses);
-        setAddress(info.addresses[0] ?? null);
-      })
-      .catch(onClose);
-    return () => {
-      live = false;
-    };
-  }, [onClose]);
-
-  useEffect(() => {
-    if (!address) return;
+    setQr({});
+    if (!base) return;
     let live = true;
     Promise.all(
       codes.map(async (rc) => {
-        const svg = await qrSvg(`${address.url}/${rc.code}`);
+        const svg = await qrSvg(`${base}/${rc.code}`);
         return [rc.code, svg] as const;
       }),
-    ).then((pairs) => {
-      if (live) setQr(Object.fromEntries(pairs));
-    });
+    )
+      .then((pairs) => live && setQr(Object.fromEntries(pairs)))
+      .catch(() => {});
     return () => {
       live = false;
     };
-  }, [address, codes]);
+  }, [base, codes]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -73,7 +62,10 @@ export function QrPosterPrint({ codes, onClose }: { codes: RoomCode[]; onClose: 
           </div>
         </div>
         {addresses.length > 1 && address && (
-          <select className="select" value={address.url} onChange={(e) => setAddress(addresses.find((a) => a.url === e.target.value) ?? null)}>
+          <select className="select" value={address.url} onChange={(e) => {
+            const chosen = addresses.find((a) => a.url === e.target.value);
+            if (chosen) selectNetwork(chosen);
+          }}>
             {addresses.map((a) => (
               <option key={a.url} value={a.url}>
                 {a.label} · {a.ip}
@@ -82,7 +74,7 @@ export function QrPosterPrint({ codes, onClose }: { codes: RoomCode[]; onClose: 
           </select>
         )}
         <span className="muted small">Печатать на плотной бумаге, вешать на видном месте</span>
-        <button className="btn btn-primary" onClick={print}>
+        <button className="btn btn-primary" onClick={print} disabled={codes.some((rc) => !qr[rc.code])}>
           Печать…
         </button>
         <button className="btn btn-ghost ink" onClick={onClose}>
