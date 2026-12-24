@@ -7,7 +7,7 @@ use crate::answer::Answer;
 use crate::answer_check::{exact_answer_matches, parse_number, passage_gap_ids, text_answer_matches};
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
-use crate::lessons::{Lesson, Participant};
+use crate::lessons::{Lesson, LessonMode, Participant};
 use crate::test_file::{Asset, Question, TestDoc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -864,7 +864,58 @@ pub(crate) fn check_answer(q: &Question, answer: &Answer) -> AppResult<()> {
     }
 }
 
+/// Новый урок вместе с запуском работы («Раздать»).
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct NewLesson {
+    pub mode: LessonMode,
+    pub class_id: Option<String>,
+    pub room_code_id: Option<String>,
+    /// Идущий урок, который учитель решил завершить ради нового; None — урок не шёл.
+    pub instead_of: Option<String>,
+}
+
+/// Что изменилось при запуске: об этом узнают телефоны.
+pub struct Launched {
+    pub work: Work,
+    pub lesson_ended: bool,
+    pub lesson_started: bool,
+}
+
 impl Journal {
+    /// Запуск работы: в идущем уроке, в новом или в новом вместо идущего. Всё одной операцией:
+    /// не запустилась работа — прежний урок идёт как шёл, а пустого нового не остаётся.
+    pub fn launch_work(
+        &self,
+        doc: &TestDoc,
+        source_path: Option<&str>,
+        settings: &WorkSettings,
+        assignees: Option<&[String]>,
+        new_lesson: Option<&NewLesson>,
+        now: u64,
+    ) -> AppResult<Launched> {
+        self.atomic(|| {
+            let current = self.active_lesson()?;
+            let (lesson, lesson_ended, lesson_started) = match (current, new_lesson) {
+                (None, None) => return Err(AppError::new("Урок не идёт — начните урок")),
+                (Some(lesson), None) => (lesson, false, false),
+                (current, Some(n)) => {
+                    let ended = current.is_some();
+                    if let Some(lesson) = current {
+                        // Завершается только тот урок, который учитель видел в окне запуска.
+                        if n.instead_of.as_ref() != Some(&lesson.id) {
+                            return Err(AppError::new("Урок уже идёт. Откройте запуск ещё раз: можно раздать работу в нём или начать новый"));
+                        }
+                        self.end_lesson(&lesson.id, now)?;
+                    }
+                    (self.start_lesson(n.mode, n.class_id.as_deref(), n.room_code_id.as_deref(), now)?, ended, true)
+                }
+            };
+            let work = self.start_work(&lesson.id, doc, source_path, settings, assignees, now)?;
+            Ok(Launched { work, lesson_ended, lesson_started })
+        })
+    }
+
     pub fn start_work(
         &self,
         lesson_id: &str,
@@ -1133,6 +1184,7 @@ impl Journal {
         // У работ, запущенных до версии 27, картинки лежат в самой копии теста.
         Ok(match image {
             Some(image) => Some(image),
+            None if self.work(work_id)?.is_none() => None,
             None => self.work_doc(work_id)?.assets.get(image_id).cloned(),
         })
     }

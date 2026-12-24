@@ -293,3 +293,47 @@ fn failed_operation_leaves_no_trace() {
     j.create_class("5Г", 1).unwrap();
     assert_eq!(j.classes().unwrap().len(), 1);
 }
+
+#[test]
+fn failed_launch_keeps_the_current_lesson() {
+    use crate::works::NewLesson;
+    let j = Journal::in_memory().unwrap();
+    let doc = sample_doc();
+    let lesson = next_lesson(&j);
+    let pid = join(&j, &lesson, "Иванов", &lesson.join_code).unwrap();
+    let w = work(&j, &lesson, &doc, &WorkSettings::default(), None);
+    let p = j.participants(&lesson.id).unwrap().remove(0);
+    let attempt = j.open_attempt(&w, &p.id, 1100).unwrap();
+    let launch = |doc: &TestDoc, new: Option<NewLesson>, assignees: Option<&[String]>| {
+        j.launch_work(doc, None, &WorkSettings::default(), assignees, new.as_ref(), 5000)
+    };
+    let new = |mode, instead_of: Option<&String>| {
+        Some(NewLesson { mode, class_id: None, room_code_id: None, instead_of: instead_of.cloned() })
+    };
+    let untouched = || {
+        assert_eq!(j.active_lesson().unwrap().unwrap().id, lesson.id);
+        assert!(j.work(&w.id).unwrap().unwrap().ended_at.is_none());
+        assert_eq!(j.attempt(&w.id, &pid).unwrap().unwrap().status, attempt.status);
+    };
+    // Негодный тест, не выбранный класс, неизвестный адресат, не тот урок.
+    let mut bad = doc.clone();
+    bad.questions.clear();
+    assert!(launch(&bad, new(LessonMode::Open, Some(&lesson.id)), None).is_err());
+    untouched();
+    assert!(launch(&doc, new(LessonMode::Named, Some(&lesson.id)), None).is_err());
+    untouched();
+    assert!(launch(&doc, new(LessonMode::Open, None), None).is_err());
+    untouched();
+    assert!(launch(&doc, new(LessonMode::Open, Some(&"другой".to_string())), None).is_err());
+    untouched();
+
+    let done = launch(&doc, new(LessonMode::Open, Some(&lesson.id)), None).unwrap();
+    assert!(done.lesson_ended && done.lesson_started);
+    let now = j.active_lesson().unwrap().unwrap();
+    assert!(now.id != lesson.id && done.work.lesson_id == now.id);
+    assert_eq!(j.attempt(&w.id, &pid).unwrap().unwrap().status, AttemptStatus::Closed);
+    // В идущем уроке новый не начинается.
+    j.end_work(&done.work.id, 6000).unwrap();
+    let done = launch(&doc, None, None).unwrap();
+    assert!(!done.lesson_ended && !done.lesson_started && done.work.lesson_id == now.id);
+}

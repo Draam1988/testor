@@ -357,17 +357,7 @@ fn lesson_end(j: State<Arc<journal::Journal>>, room: State<Arc<room::Room>>) -> 
     Ok(())
 }
 
-/// Новый урок для «Раздать», если урок ещё не идёт.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NewLesson {
-    mode: lessons::LessonMode,
-    class_id: Option<String>,
-    room_code_id: Option<String>,
-}
-
-/// Запуск работы: в идущем уроке или, для «Раздать», в новом уроке.
-/// Тест проверяется до начала урока, чтобы не создавать урок без работы.
+/// Запуск работы: в идущем уроке или, для «Раздать», в новом.
 #[tauri::command]
 fn work_start(
     j: State<Arc<journal::Journal>>,
@@ -376,24 +366,17 @@ fn work_start(
     source_path: Option<String>,
     settings: works::WorkSettings,
     assignees: Option<Vec<String>>,
-    new_lesson: Option<NewLesson>,
+    new_lesson: Option<works::NewLesson>,
 ) -> AppResult<works::Work> {
-    works::validate_test(&doc)?;
-    // Одной транзакцией: не запустилась работа — не остаётся и пустого урока.
-    let (work, lesson_started) = j.atomic(|| {
-        let (lesson, started) = match (j.active_lesson()?, &new_lesson) {
-            (Some(lesson), _) => (lesson, false),
-            (None, Some(n)) => (j.start_lesson(n.mode, n.class_id.as_deref(), n.room_code_id.as_deref(), now_ms())?, true),
-            (None, None) => return Err(AppError::new("Урок не идёт — начните урок")),
-        };
-        let work = j.start_work(&lesson.id, &doc, source_path.as_deref(), &settings, assignees.as_deref(), now_ms())?;
-        Ok((work, started))
-    })?;
-    if lesson_started {
+    let done = j.launch_work(&doc, source_path.as_deref(), &settings, assignees.as_deref(), new_lesson.as_ref(), now_ms())?;
+    if done.lesson_ended {
+        room.broadcast(room::RoomEvent::LessonEnded);
+    }
+    if done.lesson_started {
         room.broadcast(room::RoomEvent::LessonStarted);
     }
     room.broadcast(room::RoomEvent::WorkStarted);
-    Ok(work)
+    Ok(done.work)
 }
 
 #[tauri::command]

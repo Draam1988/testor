@@ -14,7 +14,7 @@ import {
   type VariantMode,
   type WorkSettings,
 } from "@testor/shared";
-import { classesList, lessonEnd, lessonView, roomCodesList, testOpen, testsDir, workStart } from "../api";
+import { classesList, lessonView, roomCodesList, testOpen, testsDir, workStart } from "../api";
 import { givesReview, hasVariants, questionIssues, variantQuestions } from "../model";
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
@@ -141,13 +141,12 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
     setBusy(true);
     setError(null);
     try {
-      if (lesson && !useCurrent) await lessonEnd();
       await workStart(
         doc,
         path,
         finalSettings,
         assignees,
-        newLessonNeeded ? { mode, classId: mode === "named" ? classId : null, roomCodeId: roomCodeId || null } : null,
+        newLessonNeeded ? { mode, classId: mode === "named" ? classId : null, roomCodeId: roomCodeId || null, insteadOf: lesson?.lesson.id ?? null } : null,
       );
       try {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(finalSettings));

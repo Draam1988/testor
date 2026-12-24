@@ -115,7 +115,8 @@ export const workStart = (
   sourcePath: string | null,
   settings: WorkSettings,
   assignees: string[] | null,
-  newLesson: { mode: LessonMode; classId: string | null; roomCodeId: string | null } | null,
+  /** Новый урок; insteadOf — идущий, который при этом завершится (не запустилась работа — продолжится). */
+  newLesson: { mode: LessonMode; classId: string | null; roomCodeId: string | null; insteadOf: string | null } | null,
 ) => invoke<Work>("work_start", { doc, sourcePath, settings, assignees, newLesson });
 export const workEnd = (workId: string) => invoke<void>("work_end", { workId });
 export const workExtend = (workId: string, minutes: number) => invoke<void>("work_extend", { workId, minutes });

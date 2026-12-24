@@ -170,6 +170,7 @@ const handlers: Record<string, (args: any) => unknown> = {
     return { lesson, works, entries, internet: works.length ? { confirmed: true, found: 1, of: entries.length } : null };
   },
   work_start: ({ doc, settings, assignees, newLesson }) => {
+    if (lesson && newLesson) handlers.lesson_end({});
     if (!lesson) handlers.lesson_start(newLesson);
     if (!assignees && works.some((w) => !w.endedAt && !w.assignees)) throw "Работа для всех уже идёт";
     if (works.every((w) => w.endedAt)) works = [];
