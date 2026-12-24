@@ -91,17 +91,10 @@ impl Journal {
             .sum())
     }
 
-    /// Записывает баллы закрытой попытки. `recheck` — вопрос, ответ на который только что
-    /// заменён; остальные остаются такими, какими их поставили при закрытии.
+    /// Записывает баллы закрытой попытки; итоги вопросов остаются такими, какими их поставили при закрытии.
     /// Вызывать внутри `atomic` вместе с изменением, из-за которого балл поменялся.
-    pub(crate) fn store_scores(&self, doc: &TestDoc, attempt_id: &str, recheck: Option<&str>) -> AppResult<f64> {
-        let mut checked = self.attempt_scores(doc, attempt_id)?.checked;
-        if let Some(q) = recheck.and_then(|id| doc.questions.iter().find(|q| q.id == id)) {
-            match self.answers(attempt_id)?.get(&q.id) {
-                Some(a) => checked.insert(q.id.clone(), check(q, a)),
-                None => checked.remove(&q.id),
-            };
-        }
+    pub(crate) fn store_scores(&self, doc: &TestDoc, attempt_id: &str) -> AppResult<f64> {
+        let checked = self.attempt_scores(doc, attempt_id)?.checked;
         let total = self.total(doc, attempt_id, &checked)?;
         self.conn().execute(
             "UPDATE attempts SET score = ?2, scored = ?3 WHERE id = ?1",
@@ -168,22 +161,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(everywhere(&j, &w, &a, &qid), (0.0, 0.0, 0.0, 0.0, 0, 0));
-    }
-
-    #[test]
-    fn late_answer_rechecks_only_its_own_question() {
-        let (j, w, a, qid) = closed();
-        j.conn().execute("UPDATE attempts SET score = 0, scored = '{}' WHERE id = ?1", [&a.id]).unwrap();
-        let doc = j.work_doc(&w.id).unwrap();
-        let other = doc.questions.iter().find(|q| q.id != qid && !q.options.is_empty()).unwrap();
-        let right: Vec<String> = other.options.iter().filter(|o| o.correct).map(|o| o.id.clone()).collect();
-        let p = j.participant(&a.participant_id).unwrap().unwrap();
-        j.end_work(&w.id, 1400).unwrap();
-        j.save_late_answers(&p, &w.id, &HashMap::from([(other.id.clone(), Answer::Choice(right))]), 1500).unwrap();
-        j.decide_late_answer(&w.id, &p.id, &other.id, true).unwrap();
-        let s = j.attempt_scores(&doc, &a.id).unwrap();
-        assert_eq!(s.total, other.points, "прежний вопрос остался как был при закрытии");
-        assert!(!s.checked.contains_key(&qid));
     }
 
     #[test]

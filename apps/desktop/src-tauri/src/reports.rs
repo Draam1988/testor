@@ -267,7 +267,7 @@ pub fn late_reports(journal: &Journal, work: &Work, attempt: &Attempt) -> AppRes
             // Засчитанный развёрнутый ответ уже мог получить балл; отклонённый проверки не ждёт.
             let review = reviews.get(&q.id).filter(|_| late.accepted == Some(true)).cloned();
             let mut question = question_report(q, number, attempt, Some(late.answer), checked, review, true);
-            question.pending &= late.accepted != Some(false);
+            question.pending &= late.accepted == Some(true);
             Some(LateReport {
                 question,
                 received_at: late.received_at,

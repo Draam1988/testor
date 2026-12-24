@@ -1501,7 +1501,7 @@ impl Journal {
 
     fn finish_attempt(&self, attempt_id: &str, doc: &TestDoc, status: AttemptStatus, now: u64) -> AppResult<f64> {
         // Баллы — по ответам на этот момент, пока попытка ещё считается идущей.
-        let score = self.store_scores(doc, attempt_id, None)?;
+        let score = self.store_scores(doc, attempt_id)?;
         self.conn().execute(
             "UPDATE attempts SET status = ?2, submitted_at = ?3 WHERE id = ?1 AND status = 'in_progress'",
             params![attempt_id, status.as_str(), now as i64],
@@ -1687,7 +1687,7 @@ impl Journal {
                  WHERE attempt_id = ?1 AND question_id = ?2",
                 params![attempt.id, question_id, score, comment, reviewed_at],
             )?;
-            self.store_scores(&doc, &attempt.id, None)
+            self.store_scores(&doc, &attempt.id)
         })
     }
 

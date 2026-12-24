@@ -16,7 +16,6 @@ let reviews: any[] = [
   { participantId: "p1", name: "Иванов Иван", questionId: "q9", number: 2, questionText: "Объясните, как сложить дроби", points: 3, answer: "Складываем верх и низ.", review: { score: 1, comment: "Неверно", reviewedAt: 1 } },
 ];
 const participants: { id: string; studentId: string | null; name: string; presence: string; warnings: number }[] = [];
-const lateDecisions: Record<string, boolean> = {};
 const roomCodes: { id: string; code: string; label: string; createdAt: number; lastUsedAt: number | null }[] = [];
 const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
@@ -232,9 +231,6 @@ const handlers: Record<string, (args: any) => unknown> = {
       avgScore: q.type === "essay" ? q.points / 2 : null,
       waiting: q.type === "essay" ? 1 : 0,
     })),
-  late_answer_decide: ({ decision: { questionId, senderId, accept } }) => {
-    lateDecisions[questionId + senderId] = accept;
-  },
   attempt_detail: ({ participantId }) => {
     const p = participants.find((p) => p.id === participantId);
     return {
@@ -257,7 +253,7 @@ const handlers: Record<string, (args: any) => unknown> = {
         afterClassReport: true,
         oldPhone: true,
         senderId: "old",
-        accepted: lateDecisions[q.id + "old"] ?? null,
+        accepted: null,
         question: {
           number: i + 1, id: q.id, type: q.type, text: q.text, imageId: null, points: q.points, earned: 0, answered: true,
           isCorrect: false, review: null, pending: false, parts: null, given: null, key: null,

@@ -1,6 +1,7 @@
 //! Ответы, пришедшие после конца работы: телефон был без связи, пока работа закрывалась.
 //!
-//! На балл сами не влияют. Учитель видит их отдельно и решает, засчитать ли.
+//! В балл не входят, засчитать их нельзя (решение владельца): учитель их только видит.
+//! Засчитанные в прежней версии остаются в балле.
 
 use crate::answer::Answer;
 use crate::error::{AppError, AppResult};
@@ -23,7 +24,7 @@ pub struct LateAnswer {
     pub after_class_report: bool,
     /// С телефона, с которого ученика сбросили: ответ мог быть дан раньше сохранённого.
     pub old_phone: bool,
-    /// None — учитель ещё не решил.
+    /// Решение учителя в прежней версии программы; у новых ответов — None.
     pub accepted: Option<bool>,
 }
 
@@ -128,7 +129,7 @@ impl Journal {
         .collect()
     }
 
-    /// Поздние ответы, по которым учитель ещё не решил.
+    /// Поздние ответы, кроме разобранных учителем в прежней версии.
     pub fn late_undecided(&self, attempt_id: &str) -> AppResult<u32> {
         Ok(self.conn().query_row(
             "SELECT COUNT(*) FROM late_answers WHERE attempt_id = ?1 AND accepted IS NULL",
@@ -147,54 +148,11 @@ impl Journal {
         )?)
     }
 
-    /// Решение учителя по одному позднему ответу. Только по тому, что он видел: пока открыта
-    /// работа ученика, могли прийти новые. Засчитанный заменяет прежний ответ на вопрос, балл
-    /// пересчитывается; отклонённый можно засчитать позже, обратно — нельзя.
-    /// `seen_until` — когда пришёл последний из ответов, показанных учителю: более новые остаются нерешёнными.
-    /// `sender_id` — ответ какого телефона: на один вопрос их может быть несколько, засчитан — один.
-    pub fn decide_late(&self, work_id: &str, participant_id: &str, question_id: &str, sender_id: &str, accept: bool, seen_until: u64) -> AppResult<()> {
-        self.atomic(|| {
-            let attempt = self.attempt(work_id, participant_id)?.ok_or_else(|| AppError::new("У ученика нет работы"))?;
-            let changed = self.conn().execute(
-                "UPDATE late_answers SET accepted = ?4
-                 WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id = ?3 AND accepted IS NOT 1",
-                params![attempt.id, question_id, sender_id, accept],
-            )?;
-            if accept && changed > 0 {
-                // Прежняя оценка учителя относилась к прежнему тексту ответа.
-                self.conn().execute(
-                    "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at)
-                     SELECT attempt_id, question_id, option_ids, received_at FROM late_answers
-                     WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id = ?3
-                     ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = excluded.option_ids,
-                       answered_at = excluded.answered_at, manual_score = NULL, comment = NULL, reviewed_at = NULL",
-                    params![attempt.id, question_id, sender_id],
-                )?;
-                // По вопросу решено: ответы других телефонов на него не засчитаны.
-                self.conn().execute(
-                    "UPDATE late_answers SET accepted = 0 WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id <> ?3 AND (accepted = 1 OR received_at <= ?4)",
-                    params![attempt.id, question_id, sender_id, i64::try_from(seen_until).unwrap_or(i64::MAX)],
-                )?;
-                self.store_scores(&*self.work_doc(work_id)?, &attempt.id, Some(question_id))?;
-            }
-            Ok(())
-        })
-    }
-
+    /// Решение учителя, записанное прежней версией программы.
     #[cfg(test)]
-    pub fn decide_late_answer(&self, work_id: &str, participant_id: &str, question_id: &str, accept: bool) -> AppResult<()> {
-        let attempt = self.attempt(work_id, participant_id)?.unwrap();
-        let sender = self.late_answers(&attempt.id)?.into_iter().find(|l| l.question_id == question_id).map(|l| l.sender_id);
-        self.decide_late(work_id, participant_id, question_id, &sender.unwrap_or_default(), accept, u64::MAX)
-    }
-
-    #[cfg(test)]
-    pub fn decide_late_answers(&self, work_id: &str, participant_id: &str, accept: bool) -> AppResult<()> {
-        let attempt = self.attempt(work_id, participant_id)?.unwrap();
-        for late in self.late_answers(&attempt.id)? {
-            self.decide_late_answer(work_id, participant_id, &late.question_id, accept)?;
-        }
-        Ok(())
+    pub fn mark_late_by_old_version(&self, attempt_id: &str, question_id: &str, sender_id: &str, accepted: bool) {
+        let sql = "UPDATE late_answers SET accepted = ?4 WHERE attempt_id = ?1 AND question_id = ?2 AND sender_id = ?3";
+        assert_eq!(self.conn().execute(sql, params![attempt_id, question_id, sender_id, accepted]).unwrap(), 1);
     }
 
     /// Ученик получил разбор с верными ответами: поздний ответ после этого — уже не самостоятельный.
@@ -239,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn late_answer_counts_only_after_teacher_accepts() {
+    fn late_answer_never_counts() {
         let s = setup(WorkSettings::default());
         assert_eq!(late(&s, 1200), LateOutcome::StillOpen);
         assert!(s.j.late_answers(&s.a.id).unwrap().is_empty());
@@ -251,14 +209,21 @@ mod tests {
         assert_eq!(score(), 0.0);
         assert_eq!(s.j.late_answers(&s.a.id).unwrap()[0].received_at, 1400);
 
-        s.j.decide_late_answers(&s.w.id, &s.p.id, false).unwrap();
-        assert_eq!((score(), s.j.late_undecided(&s.a.id).unwrap(), s.j.late_not_counted(&s.a.id).unwrap()), (0.0, 0, 1));
-        s.j.decide_late_answers(&s.w.id, &s.p.id, true).unwrap();
-        assert!(score() > 0.0);
-        assert_eq!(s.j.late_not_counted(&s.a.id).unwrap(), 0);
-        // Засчитанное обратно не отклоняется: балл и пометка не должны разойтись.
-        s.j.decide_late_answers(&s.w.id, &s.p.id, false).unwrap();
-        assert_eq!(s.j.late_answers(&s.a.id).unwrap()[0].accepted, Some(true));
+        assert_eq!((s.j.late_undecided(&s.a.id).unwrap(), s.j.late_not_counted(&s.a.id).unwrap()), (1, 1));
+        assert!(s.j.answers(&s.a.id).unwrap().is_empty());
+    }
+
+    /// Засчитанный в прежней версии остаётся засчитанным, отклонённый — нет.
+    #[test]
+    fn decision_of_the_old_version_stays() {
+        let s = setup(WorkSettings::default());
+        s.j.end_work(&s.w.id, 1300).unwrap();
+        late(&s, 1400);
+        let counts = || (s.j.late_undecided(&s.a.id).unwrap(), s.j.late_not_counted(&s.a.id).unwrap());
+        s.j.mark_late_by_old_version(&s.a.id, &s.right.0, &s.p.id, false);
+        assert_eq!(counts(), (0, 1));
+        s.j.mark_late_by_old_version(&s.a.id, &s.right.0, &s.p.id, true);
+        assert_eq!((counts(), late(&s, 1500)), ((0, 0), LateOutcome::Stored(0)));
     }
 
     #[test]
@@ -302,20 +267,6 @@ mod tests {
     }
 
     #[test]
-    fn decision_touches_only_the_shown_answer() {
-        let s = setup(WorkSettings::default());
-        let doc = sample_doc();
-        let other = doc.questions.iter().find(|q| q.id != s.right.0 && !q.options.is_empty()).unwrap();
-        let wrong = Answer::Choice(vec![other.options.iter().find(|o| !o.correct).unwrap().id.clone()]);
-        s.j.end_work(&s.w.id, 1300).unwrap();
-        late(&s, 1400);
-        s.j.save_late_answers(&s.p, &s.w.id, &HashMap::from([(other.id.clone(), wrong)]), 1500).unwrap();
-        s.j.decide_late_answer(&s.w.id, &s.p.id, &s.right.0, true).unwrap();
-        assert_eq!(s.j.late_undecided(&s.a.id).unwrap(), 1);
-        assert_eq!(s.j.answers(&s.a.id).unwrap().len(), 1);
-    }
-
-    #[test]
     fn report_seen_by_a_classmate_is_marked() {
         let s = setup(WorkSettings::default());
         let lesson = s.j.active_lesson().unwrap().unwrap();
@@ -330,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn journal_and_excel_show_undecided_answers() {
+    fn journal_shows_answers_not_counted() {
         let s = setup(WorkSettings::default());
         s.j.end_lesson(&s.w.lesson_id, 1300).unwrap();
         late(&s, 1400);
@@ -340,7 +291,7 @@ mod tests {
             (cell, summary)
         };
         assert_eq!(undecided(), (1, 1));
-        s.j.decide_late_answer(&s.w.id, &s.p.id, &s.right.0, false).unwrap();
+        s.j.mark_late_by_old_version(&s.a.id, &s.right.0, &s.p.id, false);
         assert_eq!(undecided(), (0, 0));
     }
 
@@ -366,7 +317,6 @@ mod tests {
         junk.insert("выдумано".into(), String::new());
         assert_eq!(send(Answer::Map(junk)), LateOutcome::Stored(0));
         assert_eq!(send(answer), LateOutcome::Stored(1));
-        j.decide_late_answer(&w.id, &p.id, &q.id, true).unwrap();
-        assert_eq!(j.attempt(&w.id, &p.id).unwrap().unwrap().score, Some(2.0));
+        assert_eq!(j.attempt(&w.id, &p.id).unwrap().unwrap().score, Some(0.0));
     }
 }

@@ -359,15 +359,12 @@ mod tests {
         assert_eq!(send(&late), LateOutcome::Stored(2));
         assert_eq!(j.answers(&a.id).unwrap(), saved);
         assert!(j.late_answers(&a.id).unwrap().iter().all(|l| l.old_phone));
-        // Нынешний телефон прислал свой ответ на тот же вопрос: учитель видит оба и решает по каждому.
+        // Нынешний телефон прислал свой ответ на тот же вопрос: учитель видит оба.
         let newer = HashMap::from([(empty.id.clone(), Answer::Choice(empty.options.iter().filter(|o| o.correct).map(|o| o.id.clone()).collect()))]);
         j.save_late_answers(&new, &w.id, &newer, now + 1).unwrap();
         let of = |old: bool| j.late_answers(&a.id).unwrap().into_iter().find(|l| l.question_id == empty.id && l.old_phone == old).unwrap();
         assert_eq!((&of(true).answer, &of(false).answer), (&late[&empty.id], &newer[&empty.id]));
-        j.decide_late(&w.id, &new.id, &empty.id, &of(true).sender_id, true, now + 1).unwrap();
-        j.decide_late(&w.id, &new.id, &empty.id, &of(false).sender_id, true, now + 1).unwrap();
-        assert_eq!(j.answers(&a.id).unwrap()[&empty.id], newer[&empty.id]);
-        assert_eq!((of(true).accepted, of(false).accepted), (Some(false), Some(true)));
+        assert_eq!(j.answers(&a.id).unwrap(), saved, "в балл не входит ни один");
 
         // В работу, начатую после сброса, старый телефон не пишет.
         let w2 = j.start_work(&w.lesson_id, &doc, None, &Default::default(), None, now).unwrap();
@@ -435,7 +432,7 @@ mod tests {
         assert!(j.submit_attempt(&w, &stale, 1700).is_err());
     }
 
-    /// Второй сброс подряд; «запрет перевыбора» не прячет ответ, пришедший после решения учителя.
+    /// Второй сброс подряд; ответ каждого телефона хранится отдельно, и ни один не входит в балл.
     #[test]
     fn every_phone_keeps_its_late_answer() {
         let (j, _, req, first, w) = started(LessonMode::Open);
@@ -462,16 +459,11 @@ mod tests {
         assert_eq!(send(1), LateOutcome::Stored(1), "вопрос один");
         let late = j.late_answers(&a.id).unwrap();
         assert_eq!(late.iter().map(|l| l.old_phone).collect::<Vec<_>>(), [true, true]);
-        j.decide_late(&w.id, &owner.id, &q.id, &late[0].sender_id, true, late[1].received_at).unwrap();
-        assert_eq!((j.late_undecided(&a.id).unwrap(), j.late_not_counted(&a.id).unwrap()), (0, 0), "вопрос решён");
         send(2);
         let late = j.late_answers(&a.id).unwrap();
         assert_eq!((late.len(), late.iter().filter(|l| !l.old_phone).count()), (3, 1));
-        assert_eq!(j.late_undecided(&a.id).unwrap(), 1);
-        // Учитель решает по открытому окну, где нового ответа ещё нет: он остаётся нерешённым.
-        j.decide_late(&w.id, &owner.id, &q.id, &late[1].sender_id, true, now).unwrap();
-        assert_eq!(j.late_undecided(&a.id).unwrap(), 1);
-        assert_eq!(j.late_answers(&a.id).unwrap().iter().filter(|l| l.accepted == Some(true)).count(), 1);
+        assert_eq!((j.late_undecided(&a.id).unwrap(), j.late_not_counted(&a.id).unwrap()), (3, 1));
+        assert_eq!(j.answers(&a.id).unwrap(), saved);
     }
 
     /// Прежний владелец имени не может приписать уходы тому, кто вошёл под этим именем после него.

@@ -629,9 +629,9 @@ function Progress({ work, entry }: { work: Work; entry: RosterEntry }) {
       {p.variant && <span className="variant-chip">{p.variant.replace("Вариант ", "В")}</span>}
       {p.status === "submitted" ? "сдано" : "время вышло"} ·{" "}
       {p.pendingReview ? <i>{formatScore(p.score ?? 0)}/{formatScore(p.maxScore)} б. · не проверено</i> : <>{formatScore(p.score ?? 0)}/{formatScore(p.maxScore)} б.</>}
-      {p.lateAnswers > 0 && <span className="warn-text" title="Откройте работу ученика, чтобы решить, засчитать ли">после конца: {p.lateAnswers}</span>}
+      {p.lateAnswers > 0 && <span className="muted" title="Ответы пришли после конца работы и в балл не входят">не засчитано после конца: {p.lateAnswers}</span>}
       {p.grade !== null && (
-        <span className={`grade g${p.grade}${p.pendingReview || p.lateAnswers > 0 ? " provisional" : ""}`}>
+        <span className={`grade g${p.grade}${p.pendingReview ? " provisional" : ""}`}>
           {p.grade}
         </span>
       )}

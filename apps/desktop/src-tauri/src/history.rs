@@ -605,7 +605,7 @@ pub fn export_class_xlsx(
                     None => sheet.write_string_with_format(row, col, "—", &missing)?,
                     Some(cell) if cell.status == AttemptStatus::InProgress => sheet.write_string_with_format(row, col, "…", &missing)?,
                     Some(cell) => {
-                        let format = if cell.pending_review || cell.late_answers > 0 { &provisional } else { &grade };
+                        let format = if cell.pending_review { &provisional } else { &grade };
                         if let Some(value) = cell.grade {
                             sheet.write_number_with_format(row, col, value, format)?
                         } else {
@@ -667,11 +667,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
             "{started} · {class}{subject} · вопросов: {}, баллов: {}{}",
             r.work.question_count,
             num(r.work.max_score),
-            match () {
-                _ if r.rows.iter().any(|x| x.pending_review) => " · ? — ждёт проверки, итог курсивом предварительный",
-                _ if r.rows.iter().any(|x| x.late_answers > 0) => " · итог курсивом предварительный: есть ответы после конца работы",
-                _ => "",
-            }
+            if r.rows.iter().any(|x| x.pending_review) { " · ? — ждёт проверки, итог курсивом предварительный" } else { "" }
         ),
         &sub,
     )?;
@@ -695,7 +691,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
         ws.write_number_with_format(row, 0, (i + 1) as f64, &int)?;
         ws.write_string(row, 1, &x.name)?;
         let st = if x.pending_review { "не проверено" } else { status_text(x.status) };
-        let late = if x.late_answers > 0 { format!("{st} · после конца: {}", x.late_answers) } else { st.to_string() };
+        let late = if x.late_answers > 0 { format!("{st} · не засчитано после конца: {}", x.late_answers) } else { st.to_string() };
         let st = late.as_str();
         match x.status {
             _ if x.pending_review || x.late_answers > 0 => ws.write_string_with_format(row, 2, st, &warn)?,
@@ -704,7 +700,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
             AttemptStatus::Submitted => ws.write_string(row, 2, st)?,
         };
         // Пока не проверено — итог предварительный: курсивом.
-        let provisional = x.pending_review || x.late_answers > 0;
+        let provisional = x.pending_review;
         if let Some(score) = x.score {
             ws.write_number_with_format(row, 3, score, if provisional { &dec_italic } else { &dec })?;
         }
@@ -736,7 +732,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
 
     ws.set_column_width(0, 5)?;
     ws.set_column_width(1, 30)?;
-    ws.set_column_width(2, if r.rows.iter().any(|x| x.late_answers > 0) { 30 } else { 14 })?;
+    ws.set_column_width(2, if r.rows.iter().any(|x| x.late_answers > 0) { 38 } else { 14 })?;
     ws.set_column_width(3, 8)?;
     ws.set_column_width(4, 7)?;
     ws.set_column_width(5, 8)?;

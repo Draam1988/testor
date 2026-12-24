@@ -181,14 +181,14 @@ export function ClassMatrix({
                     cell.percent !== null ? `${Math.round(cell.percent)}%` : null,
                     cell.variant ?? null,
                     cell.pendingReview ? "есть непроверенные ответы" : null,
-                    cell.lateAnswers > 0 ? `пришло после конца работы: ${cell.lateAnswers}` : null,
+                    cell.lateAnswers > 0 ? `не засчитано, пришло после конца работы: ${cell.lateAnswers}` : null,
                   ]
                     .filter(Boolean)
                     .join(" · ");
                   return (
                     <td key={c.workId} className="jm-cell">
                       <button
-                        className={`jm-grade g${cell.grade ?? 0}${cell.pendingReview || cell.lateAnswers > 0 ? " pending" : ""}`}
+                        className={`jm-grade g${cell.grade ?? 0}${cell.pendingReview ? " pending" : ""}`}
                         title={title}
                         onClick={() => setDetail({ workId: c.workId, participantId: cell.participantId })}
                       >

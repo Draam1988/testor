@@ -3,7 +3,7 @@ export function LateNote({ late, waiting, title }: { late: number; waiting: numb
   const text = waiting
     ? `Не ушли до конца работы ответы: ${waiting}. Отправляем их учителю, не закрывайте страницу.`
     : late
-      ? `${title ?? ""}Пришли после конца работы ответы: ${late}. Сами они в балл не входят — решает учитель.`
+      ? `${title ?? ""}Пришли после конца работы ответы: ${late}. В балл они не входят.`
       : null;
   return text && <p class="note small center-text" role="status">{text}</p>;
 }

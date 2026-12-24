@@ -542,11 +542,11 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                   </span>
                   <span className={`italic small ${row.pendingReview || row.status === "closed" ? "warn-text" : row.status === "in_progress" ? "muted" : ""}`}>
                     {row.pendingReview ? "не проверено" : STATUS[row.status]}
-                    {row.lateAnswers > 0 && ` · после конца: ${row.lateAnswers}`}
+                    {row.lateAnswers > 0 && ` · не засчитано после конца: ${row.lateAnswers}`}
                   </span>
                   <span className="num">{row.score === null ? "—" : `${formatScore(row.score)} / ${formatScore(row.variant ? row.perQuestionMax.reduce((a, b) => a + b, 0) : r.work.maxScore)}`}</span>
                   <span className="num">{row.percent === null ? "—" : Math.round(row.percent)}</span>
-                  <span>{row.grade !== null && <span className={`grade g${row.grade}${row.pendingReview || row.lateAnswers > 0 ? " provisional" : ""}`} title={row.pendingReview ? "Предварительно: есть непроверенные ответы" : row.lateAnswers > 0 ? "Предварительно: есть ответы после конца работы" : undefined}>{row.grade}</span>}</span>
+                  <span>{row.grade !== null && <span className={`grade g${row.grade}${row.pendingReview ? " provisional" : ""}`} title={row.pendingReview ? "Предварительно: есть непроверенные ответы" : undefined}>{row.grade}</span>}</span>
                   <span className="res-qs marks">
                     {row.status !== "in_progress" &&
                       row.perQuestion.map((v, q) =>
