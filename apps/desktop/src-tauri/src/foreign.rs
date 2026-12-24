@@ -17,6 +17,9 @@ const MAX_ROWS: [(&str, u32, &str); 4] = [
     ("assets", 4_000, "больше 4000 картинок"),
 ];
 const MAX_TEXT: u64 = 20 << 20;
+/// Настройки в JSON при разборе занимают в памяти в сотню раз больше, чем в файле.
+const MAX_META: u64 = 2 << 20;
+const MAX_DATA: u64 = 8 << 20;
 /// Дольше обычный тест не читается даже на слабом компьютере; карточка — быстрее всего теста.
 const CARD_TIME: Duration = Duration::from_secs(3);
 const LOAD_TIME: Duration = Duration::from_secs(30);
@@ -63,9 +66,8 @@ fn open(path: &Path, time: Duration) -> AppResult<Connection> {
     if info.len() > MAX_FILE {
         return Err(too_big("файл больше 200 МБ"));
     }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(broken)?;
-    // Библиотека читает все файлы подряд: занятый файл не должен её задерживать.
-    conn.busy_timeout(Duration::from_millis(500)).map_err(broken)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    let conn = Connection::open_with_flags(only_this_file(path)?, flags).map_err(broken)?;
     // Последний предохранитель — от испорченных указателей, которые проверки не предусмотрели.
     let started = Instant::now();
     conn.progress_handler(10_000, Some(move || started.elapsed() > time)).map_err(broken)?;
@@ -83,6 +85,20 @@ fn open(path: &Path, time: Duration) -> AppResult<Connection> {
     }
     check(&conn).map_err(|e| e.unwrap_or_else(broken))?;
     Ok(conn)
+}
+
+/// Адрес, по которому SQLite не трогает соседние файлы: подложенный рядом журнал изменений мог бы
+/// подменить содержимое или повесить чтение. Тестор пишет файл целиком, журнала рядом не бывает.
+fn only_this_file(path: &Path) -> AppResult<String> {
+    let path = path.to_str().ok_or_else(|| AppError::new("Имя файла не читается"))?;
+    let mut uri = String::from("file:");
+    for b in path.bytes() {
+        match b {
+            b'/' | b'.' | b'-' | b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => uri.push(b as char),
+            _ => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    Ok(uri + "?mode=ro&immutable=1")
 }
 
 /// Отказ с готовой фразой или сбой SQLite.
@@ -108,6 +124,16 @@ impl From<rusqlite::Error> for Refused {
 fn check(conn: &Connection) -> Checked<()> {
     conn.pragma_update(None, "trusted_schema", false)?;
     conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_IMAGE as i32)?;
+    // Раньше остального: сведения о таблицах SQLite собирает, раскрывая все представления файла,
+    // а их цепочка может раскрываться бесконечно.
+    let views: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type NOT IN ('table', 'index') OR sql LIKE 'CREATE VIRTUAL%')",
+        [],
+        |r| r.get(0),
+    )?;
+    if views {
+        return Err(Refused::Said(not_test()));
+    }
     for (table, max, what) in MAX_ROWS {
         // Под именем таблицы может стоять представление с бесконечным запросом, виртуальная таблица
         // или вычисляемое поле. Читаются только обычные.
@@ -133,12 +159,17 @@ fn check(conn: &Connection) -> Checked<()> {
         conn.query_row(&format!("SELECT SUM({}) FROM {table} NOT INDEXED", row.join(" + ")), [], |r| r.get::<_, Option<i64>>(0))
             .map(|n| n.unwrap_or(0).max(0) as u64)
     };
-    let text = sum("meta", &["key", "value"])?
-        + sum("questions", &["id", "type", "text", "image_id", "data"])?
+    let (meta, data) = (sum("meta", &["key", "value"])?, sum("questions", &["data"])?);
+    let text = meta
+        + data
+        + sum("questions", &["id", "type", "text", "image_id"])?
         + sum("options", &["id", "question_id", "text", "image_id"])?
         + sum("assets", &["id", "mime"])?;
     if text > MAX_TEXT {
         return Err(Refused::Said(too_big("тексты больше 20 МБ")));
+    }
+    if meta > MAX_META || data > MAX_DATA {
+        return Err(Refused::Said(too_big("настройки теста или вопросов больше 8 МБ")));
     }
     if sum("assets", &["data"])? > MAX_FILE {
         return Err(Refused::Said(too_big("картинки больше 200 МБ")));
@@ -164,6 +195,31 @@ pub fn served_mime(declared: &str, bytes: &[u8]) -> &'static str {
     image_mime(bytes).or_else(|| MIMES.into_iter().find(|m| *m == declared)).unwrap_or("application/octet-stream")
 }
 
+/// Самый большой кадр GIF: он бывает больше заявленного размера картинки.
+fn gif_pixels(bytes: &[u8]) -> usize {
+    let byte = |i: usize| bytes.get(i).copied().unwrap_or(0) as usize;
+    let palette = |flags: usize| if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
+    let skip_blocks = |mut i: usize| {
+        while byte(i) != 0 {
+            i += byte(i) + 1;
+        }
+        i + 1
+    };
+    let mut largest = 0;
+    let mut i = 13 + palette(byte(10));
+    loop {
+        match bytes.get(i) {
+            Some(0x21) => i = skip_blocks(i + 2),
+            Some(0x2c) => {
+                let side = |at: usize| byte(i + at) | (byte(i + at + 1) << 8);
+                largest = largest.max((side(1) + side(5)) * (side(3) + side(7)));
+                i = skip_blocks(i + 11 + palette(byte(i + 9)));
+            }
+            _ => return largest,
+        }
+    }
+}
+
 /// Картинка чужого файла: вид исправляется по содержимому, не картинка и слишком большая — отказ
 /// (фраза продолжает «Вопрос 3: …»).
 pub fn image(declared: &str, bytes: &[u8]) -> AppResult<Asset> {
@@ -177,7 +233,8 @@ pub fn image(declared: &str, bytes: &[u8]) -> AppResult<Asset> {
     }
     if image_mime(bytes).is_some() {
         let size = imagesize::blob_size(bytes).map_err(|_| AppError::new("картинка повреждена"))?;
-        if size.width.saturating_mul(size.height) > MAX_PIXELS {
+        let pixels = size.width.saturating_mul(size.height).max(if mime == "image/gif" { gif_pixels(bytes) } else { 0 });
+        if pixels > MAX_PIXELS {
             return Err(too_big());
         }
     }
@@ -313,6 +370,45 @@ mod tests {
         let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n";
         let e = conn.query_row(endless, [], |r| r.get::<_, i64>(0)).unwrap_err();
         assert!(broken(e).0.contains("слишком долго"));
+    }
+
+    /// Представления с посторонними именами: каждое вдвое длиннее предыдущего.
+    #[test]
+    fn chain_of_views_is_refused() {
+        let mut sql = format!("{META}{QUESTIONS}{OPTIONS}{ASSETS} CREATE VIEW v0 AS SELECT 1 AS a;");
+        (1..18).for_each(|i| sql += &format!("CREATE VIEW v{i} AS SELECT x.a FROM v{0} x, v{0} y;", i - 1));
+        assert_eq!(refused(&sql), not_test().0);
+    }
+
+    #[test]
+    fn neighbours_of_the_file_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        // Знаки, которые в адресе значат другое.
+        let path = dir.path().join(if cfg!(windows) { "тест 100% №1 #2.test" } else { "тест 100% №1 #2?.test" });
+        let doc = serde_json::from_value(serde_json::json!({ "title": "Т", "questions": [] })).unwrap();
+        crate::test_file::save(&path, &doc, 1).unwrap();
+        for end in ["-journal", "-wal"] {
+            let mut near = path.clone().into_os_string();
+            near.push(end);
+            std::fs::write(near, vec![0xd9; 4096]).unwrap();
+        }
+        assert_eq!(read_meta(&path).unwrap().title, "Т");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn settings_have_their_own_limit() {
+        let long = "INSERT INTO questions VALUES ('a', 0, 'essay', '?', NULL, 1, printf('%.*c', 9000000, ' '));";
+        assert!(refused(&format!("{META}{QUESTIONS}{OPTIONS}{ASSETS}{long}")).contains("настройки"));
+    }
+
+    #[test]
+    fn frame_larger_than_the_gif_is_counted() {
+        let mut gif = b"GIF89a\x01\0\x01\0\0\0\0\x21\xf9\x04\0\0\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b".to_vec();
+        assert_eq!(gif_pixels(&gif), 1);
+        assert!(image("image/gif", &gif).is_ok());
+        gif[26..30].copy_from_slice(&[0x80, 0x3e, 0x80, 0x3e]); // 16 000 × 16 000
+        assert_eq!(image("image/gif", &gif).unwrap_err().0, "слишком большая картинка");
     }
 
     #[test]

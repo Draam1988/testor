@@ -9,6 +9,7 @@ import "mathjax-full/js/input/tex/base/BaseConfiguration.js";
 import "mathjax-full/js/input/tex/ams/AmsConfiguration.js";
 import "mathjax-full/js/input/tex/noundefined/NoUndefinedConfiguration.js";
 import "mathjax-full/js/input/tex/configmacros/ConfigMacrosConfiguration.js";
+import type { MmlNode } from "mathjax-full/js/core/MmlTree/MmlNode.js";
 import { splitMathWithFractions } from "@testor/shared";
 
 const adaptor = liteAdaptor();
@@ -39,14 +40,27 @@ const doc = mathjax.document("", {
   OutputJax: new SVG({ fontCache: "none" }),
 });
 
+/** Этим формула из чужого теста могла бы стать ссылкой, обратиться наружу или закрыть собой страницу (`\mmlToken`). */
+const UNSAFE = ["href", "id", "class", "style", "background", "fontfamily"];
+doc.inputJax[0].postFilters.add(({ data }: { data: { root: MmlNode } }) => {
+  data.root.walkTree((node) => {
+    const all = (node as MmlNode).attributes?.getAllAttributes() ?? {};
+    for (const name of Object.keys(all)) if (UNSAFE.includes(name) || /[():<>&;]/.test(String(all[name]))) Reflect.deleteProperty(all, name);
+  });
+});
+
 const cache = new Map<string, string>();
 
 /** SVG формулы; размеры — в ex, цвет — currentColor (наследует цвет текста). */
 export function latexToSvg(latex: string): string {
   let svg = cache.get(latex);
   if (!svg) {
-    const node = doc.convert(latex, { display: false });
-    svg = adaptor.innerHTML(node); // node — <mjx-container>, внутри — <svg>
+    try {
+      svg = adaptor.innerHTML(doc.convert(latex, { display: false })); // снаружи — <mjx-container>, внутри — <svg>
+    } catch {
+      // Слишком глубокая формула: лучше её запись, чем текст предыдущего вопроса или пустое окно.
+      svg = escapeHtml(latex);
+    }
     cache.set(latex, svg);
   }
   return svg;

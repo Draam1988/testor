@@ -44,3 +44,19 @@ describe("показ формул", () => {
     expect(latexToSvg("\\nope")).toContain('fill="red"');
   });
 });
+
+describe("формула из чужого теста", () => {
+  it("не становится ссылкой и не обращается наружу", () => {
+    const attrs = ['href="javascript:alert(1)"', "href='http://a.b'", 'style="background-image:url(http://a.b)"', 'id="root"', 'class="x"', 'mathcolor="url(http://a.b)"', 'mathbackground="url(http://a.b)"', 'fontfamily="x;y:z"'];
+    for (const attr of attrs) {
+      const svg = latexToSvg(`\\mmlToken{mi}[${attr}]{x}`);
+      expect(svg).toContain("<svg");
+      expect(svg, attr).not.toMatch(/<a[\s>]|href|javascript|a\.b|id="root"|class="x"|x;y/);
+    }
+  });
+
+  it("слишком глубокая показывается записью, соседний текст цел", () => {
+    const deep = "\\sqrt{".repeat(5000) + "<b>" + "}".repeat(5000);
+    expect(mathTextToHtml(`Вопрос $${deep}$ и всё`)).toMatch(/^Вопрос .*&lt;b&gt;.* и всё$/);
+  });
+});
