@@ -283,3 +283,35 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS wake up shows VNIMANIE overlay with triangle and hides it by itself")
+
+# ── Связь пропала до конца работы: ответ не теряется, но сам не засчитывается ──
+for ending, told in (("/dev/work_end", "Пришли после конца работы ответы: 1"), ("/dev/end", "Пришли после конца работы ответы: 1")):
+    api("/dev/end")
+    api("/dev/start?mode=open")
+    api("/dev/work")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome", headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        token = join("Поздний Ответ")
+        page.goto(BASE)
+        page.evaluate("t => localStorage.setItem('testor.token', t)", token)
+        page.reload()
+        expect(page.locator(".work")).to_be_visible()
+        # Ответы не уходят, а остальная связь есть — так же, как при обрыве прямо перед концом.
+        page.route("**/api/work/answer", lambda route: route.abort())
+        page.route("**/api/work/late", lambda route: route.abort())
+        page.get_by_role("radio").first.click()
+        page.wait_for_timeout(200)
+        api(ending)
+        eventually(page, lambda: page.locator(".work").count() == 0)
+        expect(page.get_by_text("Отправляем их учителю").or_(page.get_by_text("отправляем ответы"))).to_be_visible(timeout=10000)
+        page.unroute("**/api/work/late")
+        expect(page.get_by_text(told)).to_be_visible(timeout=10000)
+        assert page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('testor.pending.')).length") == 0
+        browser.close()
+    if ending == "/dev/work_end":
+        entry = next(e for e in api("/dev/view")["entries"] if e["name"] == "Поздний Ответ")
+        assert entry["progress"]["lateAnswers"] == 1 and entry["progress"]["score"] == 0, entry["progress"]
+api("/dev/end")
+print("PASS late answers reach the teacher, are not counted and the pupil is told")

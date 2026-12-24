@@ -231,6 +231,8 @@ pub struct AttemptProgress {
     pub grade: Option<u8>,
     /// Есть развёрнутые ответы, которые учитель ещё не оценил.
     pub pending_review: bool,
+    /// Ответы, пришедшие после конца работы: учитель ещё не решил, засчитать ли.
+    pub late_answers: u32,
     /// Максимальный балл варианта этого ученика.
     pub max_score: f64,
     /// Название варианта теста; None — у теста один вариант.
@@ -1260,6 +1262,7 @@ impl Journal {
                             correct: 0,
                             checkable: 0,
                             pending_review: false,
+                            late_answers: 0,
                             max_score: 0.0,
                             variant: None,
                         },
@@ -1279,6 +1282,7 @@ impl Journal {
                 p.correct = *correct;
                 p.checkable = *checkable;
             }
+            p.late_answers = self.late_undecided(attempt_id)?;
             // Максимум и оценка — по варианту самого ученика.
             p.max_score = attempt_max(&doc, variant.as_deref());
             p.grade = p.score.map(|s| work.settings.grade_scale.grade(percent(s, p.max_score)));

@@ -1,3 +1,5 @@
+import { storedPending } from "./pending";
+
 // Токен телефона в уроке. localStorage может быть недоступен (приватный режим) —
 // тогда токен живёт только в памяти до перезагрузки страницы.
 const KEY = "testor.token";
@@ -44,14 +46,18 @@ export function saveWasInLesson(value: boolean) {
   }
 }
 
+/** localStorage или undefined, если браузер его не даёт. */
+export function safeStorage(): Storage | undefined {
+  try {
+    return localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Есть ли на телефоне неотправленные ответы (очередь WorkScreen в localStorage). */
 export function hasPendingAnswers(): boolean {
-  try {
-    const token = loadToken();
-    return !!token && Object.keys(localStorage).some((k) => k.startsWith(`testor.pending.v2.${encodeURIComponent(token)}.`) && localStorage.getItem(k) !== "{}");
-  } catch {
-    return false;
-  }
+  return storedPending(safeStorage()).length > 0;
 }
 
 // Код урока из адреса: http://ip:port/K7QX2 (или ?k=K7QX2). Запоминается — после перезагрузки

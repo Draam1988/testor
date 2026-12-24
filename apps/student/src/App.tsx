@@ -5,7 +5,9 @@ import { Icon } from "./Icon";
 import { hasPendingAnswers, loadWasInLesson, saveWasInLesson } from "./token";
 import { lessonCode, useRoom } from "./useRoom";
 import { useActivity } from "./useActivity";
+import { useLateAnswers } from "./useLateAnswers";
 import { Finished } from "./Finished";
+import { LateNote } from "./LateNote";
 import { WorkScreen } from "./WorkScreen";
 import { WakeUp } from "./WakeUp";
 
@@ -20,6 +22,8 @@ export const splitName = (name: string): [string, string] => {
 export function App() {
   const { state, online, loadError, refresh, setToken, token, clockOffset, revision, wakeAt } = useRoom();
   useActivity(token, state?.work?.id ?? null, !!state?.work?.active && state.work.myStatus === "in_progress", clockOffset);
+  const openWork = state?.me && state.work?.active && (state.work.myStatus === null || state.work.myStatus === "in_progress") ? state.work.id : null;
+  const late = useLateAnswers(token, openWork, state !== null, refresh);
   // Был ли ученик в уроке — чтобы после завершения показать «урок завершён», а не «ещё не начался».
   const [wasInLesson, setWasInLesson] = useState(loadWasInLesson);
 
@@ -49,7 +53,8 @@ export function App() {
           <div class="fleuron">❦</div>
           <h1>Урок завершён</h1>
           <div class="rule" />
-          <p class="lead">Спасибо. Страницу можно закрыть.</p>
+          <p class="lead">{late.waiting ? "Не закрывайте страницу: отправляем ответы, которые не успели уйти." : "Спасибо. Страницу можно закрыть."}</p>
+          <LateNote late={late.notCounted} waiting={0} />
         </div>
       ) : (
         <div class="state">
@@ -108,7 +113,7 @@ export function App() {
     }
 
     if (state.me && token && work && (work.myStatus === "submitted" || work.myStatus === "closed")) {
-      return <Finished key={work.id} work={work} name={state.me.name} token={token} revision={revision} />;
+      return <Finished key={work.id} work={work} name={state.me.name} token={token} revision={revision} waiting={late.waiting} />;
     }
 
     if (state.me) {

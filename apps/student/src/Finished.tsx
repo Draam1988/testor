@@ -4,9 +4,10 @@ import { assetUrl, workResult } from "./api";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
 import { formatNextGrade } from "./resultNote";
+import { LateNote } from "./LateNote";
 
 /** S10–S12: работа сдана; результат и разбор — если учитель разрешил. */
-export function Finished({ work, name, token, revision }: { work: StudentWork; name: string; token: string; revision: number }) {
+export function Finished({ work, name, token, revision, waiting: unsent }: { work: StudentWork; name: string; token: string; revision: number; waiting: number }) {
   const [report, setReport] = useState<AttemptReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
@@ -47,6 +48,7 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
     return () => { alive = false; clearTimeout(retry); };
   }, [work.id, work.resultsAvailable, work.pendingReview, token, revision]);
 
+  const lateNote = <LateNote late={work.lateAnswers} waiting={unsent} />;
   // Пока учитель проверяет развёрнутые ответы, оценки нет: она появится сама.
   const waiting = work.pendingReview || !!report?.pendingReview;
   if (!report || waiting) {
@@ -68,6 +70,7 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
           {waiting && " Развёрнутые ответы проверяет учитель — результат появится здесь."}
           {!waiting && work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
         </p>
+        {lateNote}
         {error && <p class="error-text">{error}</p>}
         <p class="note small">Не закрывайте страницу: учитель может запустить следующую работу.</p>
       </div>
@@ -100,6 +103,7 @@ export function Finished({ work, name, token, revision }: { work: StudentWork; n
           </div>
         </div>
       </div>
+      {lateNote}
       {report.nextGrade && <p class="note small center-text">{formatNextGrade(report.nextGrade)}</p>}
 
       {hasReview && !showDetails ? (

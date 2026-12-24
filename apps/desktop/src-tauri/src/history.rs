@@ -76,6 +76,8 @@ pub struct ResultRow {
     pub grade: Option<u8>,
     /// Есть развёрнутые ответы, которые ещё не оценены.
     pub pending_review: bool,
+    /// Ответы, пришедшие после конца работы: учитель ещё не решил, засчитать ли.
+    pub late_answers: u32,
     /// Вариант теста ученика; None — у теста один вариант.
     pub variant: Option<String>,
     /// Баллы за каждый вопрос в порядке варианта ученика.
@@ -120,6 +122,7 @@ pub fn work_results(journal: &Journal, work_id: &str) -> AppResult<WorkResults> 
             percent: finished.then_some(report.percent),
             grade: finished.then_some(report.grade),
             pending_review: finished && report.pending_review,
+            late_answers: prog.map_or(0, |x| x.late_answers),
             variant: report.variant.clone(),
             per_question: doc
                 .variant_questions(attempt.variant.as_deref())

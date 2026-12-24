@@ -453,6 +453,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                   </span>
                   <span className={`italic small ${row.pendingReview || row.status === "closed" ? "warn-text" : row.status === "in_progress" ? "muted" : ""}`}>
                     {row.pendingReview ? "не проверено" : STATUS[row.status]}
+                    {row.lateAnswers > 0 && ` · после конца: ${row.lateAnswers}`}
                   </span>
                   <span className="num">{row.score === null ? "—" : `${formatScore(row.score)} / ${formatScore(row.variant ? row.perQuestionMax.reduce((a, b) => a + b, 0) : r.work.maxScore)}`}</span>
                   <span className="num">{row.percent === null ? "—" : Math.round(row.percent)}</span>

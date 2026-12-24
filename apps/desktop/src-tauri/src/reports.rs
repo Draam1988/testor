@@ -89,6 +89,19 @@ pub struct AttemptReport {
     /// Подробный разбор; пустой, если учитель его не включил: без него телефон
     /// не получает ни текстов вопросов, ни своих ответов — только балл и счёт.
     pub questions: Vec<QuestionReport>,
+    /// Ответы, пришедшие после конца работы; заполняется только для учителя.
+    pub late: Vec<LateReport>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LateReport {
+    pub question: QuestionReport,
+    pub received_at: u64,
+    /// К этому моменту ученик уже открывал разбор с верными ответами.
+    pub after_report: bool,
+    /// None — учитель ещё не решил.
+    pub accepted: Option<bool>,
 }
 
 /// Отчёт о попытке. `reveal_correct` — включён ли разбор по вопросам:
@@ -110,63 +123,8 @@ pub fn attempt_report(
         .enumerate()
         .map(|(i, q)| {
             let given = answers.get(&q.id).filter(|a| !a.is_empty()).cloned();
-            let empty = Answer::Choice(Vec::new());
             let review = reviews.get(&q.id).filter(|_| q.kind == "essay").cloned();
-            let earned = match (&review, q.kind.as_str()) {
-                (Some(r), "essay") => r.score.min(q.points),
-                _ => grade_question(q, given.as_ref().unwrap_or(&empty)),
-            };
-            let key = if reveal_correct { answer_key(q) } else { None };
-            let order = attempt.option_order.get(&q.id);
-            let options = match order {
-                Some(ids) => ids.iter().filter_map(|id| q.options.iter().find(|o| &o.id == id)).collect(),
-                None => q.options.iter().collect::<Vec<_>>(),
-            };
-            QuestionReport {
-                number: i as u32 + 1,
-                id: q.id.clone(),
-                kind: q.kind.clone(),
-                text: q.text.clone(),
-                image_id: q.image_id.clone(),
-                points: q.points,
-                earned,
-                answered: given.is_some(),
-                is_correct: earned > 0.0,
-                review: review.clone(),
-                pending: q.kind == "essay" && given.is_some() && review.is_none(),
-                given: given.clone(),
-                key,
-                parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze").then(|| {
-                    let mut parts = public_data(q, &attempt.option_order);
-                    // Какие пропуски верны — только если учитель показывает правильные ответы.
-                    if reveal_correct && q.kind == "cloze" {
-                        let d = ClozeData::of(q);
-                        let results: serde_json::Map<String, serde_json::Value> = d
-                            .ordered()
-                            .into_iter()
-                            .map(|g| {
-                                let v = match &given {
-                                    Some(Answer::Map(m)) => m.get(&g.id).map(String::as_str).unwrap_or(""),
-                                    _ => "",
-                                };
-                                (g.id.clone(), serde_json::Value::Bool(gap_is_right(g, v)))
-                            })
-                            .collect();
-                        parts["results"] = serde_json::Value::Object(results);
-                    }
-                    parts
-                }),
-                options: options
-                    .into_iter()
-                    .map(|o| OptionReport {
-                        id: o.id.clone(),
-                        text: o.text.clone(),
-                        image_id: o.image_id.clone(),
-                        chosen: given.as_ref().is_some_and(|g| g.choice().contains(&o.id)),
-                        correct: reveal_correct.then_some(o.correct),
-                    })
-                    .collect(),
-            }
+            question_report(q, i as u32 + 1, attempt, given, review, reveal_correct)
         })
         .collect();
     let score: f64 = questions.iter().map(|q| q.earned).sum();
@@ -193,7 +151,96 @@ pub fn attempt_report(
         next_grade: next_grade(work, grade, score, max_score, &questions),
         // Без разбора телефон не получает ни текстов вопросов, ни своих ответов.
         questions: if reveal_correct { questions } else { Vec::new() },
+        late: Vec::new(),
     })
+}
+
+/// Один вопрос разбора: ответ, баллы за него и, если можно, верный ответ.
+fn question_report(
+    q: &Question,
+    number: u32,
+    attempt: &Attempt,
+    given: Option<Answer>,
+    review: Option<Review>,
+    reveal_correct: bool,
+) -> QuestionReport {
+    let empty = Answer::Choice(Vec::new());
+    let earned = match (&review, q.kind.as_str()) {
+        (Some(r), "essay") => r.score.min(q.points),
+        _ => grade_question(q, given.as_ref().unwrap_or(&empty)),
+    };
+    let key = if reveal_correct { answer_key(q) } else { None };
+    let order = attempt.option_order.get(&q.id);
+    let options = match order {
+        Some(ids) => ids.iter().filter_map(|id| q.options.iter().find(|o| &o.id == id)).collect(),
+        None => q.options.iter().collect::<Vec<_>>(),
+    };
+    QuestionReport {
+        number,
+        id: q.id.clone(),
+        kind: q.kind.clone(),
+        text: q.text.clone(),
+        image_id: q.image_id.clone(),
+        points: q.points,
+        earned,
+        answered: given.is_some(),
+        is_correct: earned > 0.0,
+        review: review.clone(),
+        pending: q.kind == "essay" && given.is_some() && review.is_none(),
+        given: given.clone(),
+        key,
+        parts: matches!(q.kind.as_str(), "matching" | "ordering" | "cloze").then(|| {
+            let mut parts = public_data(q, &attempt.option_order);
+            // Какие пропуски верны — только если учитель показывает правильные ответы.
+            if reveal_correct && q.kind == "cloze" {
+                let d = ClozeData::of(q);
+                let results: serde_json::Map<String, serde_json::Value> = d
+                    .ordered()
+                    .into_iter()
+                    .map(|g| {
+                        let v = match &given {
+                            Some(Answer::Map(m)) => m.get(&g.id).map(String::as_str).unwrap_or(""),
+                            _ => "",
+                        };
+                        (g.id.clone(), serde_json::Value::Bool(gap_is_right(g, v)))
+                    })
+                    .collect();
+                parts["results"] = serde_json::Value::Object(results);
+            }
+            parts
+        }),
+        options: options
+            .into_iter()
+            .map(|o| OptionReport {
+                id: o.id.clone(),
+                text: o.text.clone(),
+                image_id: o.image_id.clone(),
+                chosen: given.as_ref().is_some_and(|g| g.choice().contains(&o.id)),
+                correct: reveal_correct.then_some(o.correct),
+            })
+            .collect(),
+    }
+}
+
+/// Ответы, пришедшие после конца работы, — только для учителя: здесь верные ответы.
+pub fn late_reports(journal: &Journal, work: &Work, attempt: &Attempt) -> AppResult<Vec<LateReport>> {
+    let doc = journal.work_doc(&work.id)?;
+    let mut list: Vec<LateReport> = journal
+        .late_answers(&attempt.id)?
+        .into_iter()
+        .filter_map(|late| {
+            let q = doc.questions.iter().find(|q| q.id == late.question_id)?;
+            let number = attempt.question_order.iter().position(|id| id == &q.id)? as u32 + 1;
+            Some(LateReport {
+                question: question_report(q, number, attempt, Some(late.answer), None, true),
+                received_at: late.received_at,
+                after_report: late.after_report,
+                accepted: late.accepted,
+            })
+        })
+        .collect();
+    list.sort_by_key(|l| l.question.number);
+    Ok(list)
 }
 
 /// Сколько не хватило до следующей оценки. Все вопросы по 1 баллу — считаем

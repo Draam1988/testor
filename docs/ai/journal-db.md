@@ -18,6 +18,7 @@ SQLite в папке данных программы (`app_data_dir`). WAL, `for
 | `works` | работы | `test_snapshot` — весь тест JSON с картинками; `settings`, `assignees`, `join_code`, `qr_open`, `deadline_at`, `results_released_at` |
 | `attempts` | попытки | уникальна по `(work_id, participant_id)`; `status`, `score`, порядок вопросов и вариантов, `variant` |
 | `answers` | ответы | `option_ids` — исторически так названный JSON ответа **любого** вида; `manual_score`, `comment`, `reviewed_at` |
+| `late_answers` | ответы после конца работы | `accepted`: NULL — учитель не решил, 1 — засчитано, 0 — нет; `after_report` — разбор уже был открыт |
 | `matching_aliases` | подменные id | каскадно удаляется с попыткой |
 | `activity_events` | скрытия страницы | `at`, `hidden`; ключ `(attempt_id, event_id)`; каскадно |
 | `room_codes` | коды кабинетов | `code` уникален |

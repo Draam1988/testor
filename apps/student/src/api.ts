@@ -49,5 +49,8 @@ export const workOpen = (token: string, signal?: AbortSignal) => request<WorkPay
 export const workAnswer = (token: string, questionId: string, answer: Answer, workId: string, signal?: AbortSignal) =>
   request<null>("/api/work/answer", { method: "POST", body: JSON.stringify({ questionId, answer, workId }), signal }, token);
 export const workSubmit = (token: string, workId: string) => request<null>("/api/work/submit", { method: "POST", body: JSON.stringify({ workId }) }, token);
+/** Ответы, не успевшие уйти до конца работы. open — попытка ещё открыта, слать обычным путём. */
+export const workLate = (token: string, workId: string, answers: Record<string, Answer>) =>
+  request<{ open: boolean; notCounted: number }>("/api/work/late", { method: "POST", body: JSON.stringify({ workId, answers }) }, token);
 export const assetUrl = (workId: string, assetId: string) => `/api/work/${workId}/asset/${assetId}`;
 export const workResult = (token: string) => request<AttemptReport>("/api/work/result", {}, token);

@@ -122,6 +122,18 @@ CREATE TABLE room_codes (
 );
 ", "
 ALTER TABLE participants ADD COLUMN warnings INTEGER NOT NULL DEFAULT 0;
+", "
+-- Ответы, пришедшие после конца работы. accepted: NULL — не решено, 1 — засчитано, 0 — нет.
+CREATE TABLE late_answers (
+    attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    question_id TEXT NOT NULL,
+    option_ids TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    after_report INTEGER NOT NULL,
+    accepted INTEGER,
+    PRIMARY KEY (attempt_id, question_id)
+);
+ALTER TABLE attempts ADD COLUMN report_seen_at INTEGER;
 "];
 
 pub struct Journal {

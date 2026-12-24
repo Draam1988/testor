@@ -6,6 +6,7 @@ mod drafts;
 mod error;
 mod history;
 mod journal;
+mod late_answers;
 mod lessons;
 mod library;
 mod net;
@@ -530,7 +531,24 @@ fn attempt_detail(
         .attempt(&work_id, &participant_id)?
         .ok_or_else(|| AppError::new("Ученик не открывал эту работу"))?;
     let name = j.participant(&participant_id)?.map(|p| p.name).unwrap_or_default();
-    reports::attempt_report(&j, &work, &attempt, &name, true)
+    let mut report = reports::attempt_report(&j, &work, &attempt, &name, true)?;
+    report.late = reports::late_reports(&j, &work, &attempt)?;
+    Ok(report)
+}
+
+/// Засчитать (или нет) ответы, пришедшие после конца работы.
+#[tauri::command]
+fn late_answers_decide(
+    j: State<Arc<journal::Journal>>,
+    room: State<Arc<room::Room>>,
+    work_id: String,
+    participant_id: String,
+    accept: bool,
+) -> AppResult<()> {
+    j.decide_late_answers(&work_id, &participant_id, accept)?;
+    room.broadcast(room::RoomEvent::ResultsReleased);
+    room.notify_teacher();
+    Ok(())
 }
 
 // ── Журнал работ ───────────────────────────────────────────────────────
@@ -685,6 +703,7 @@ pub fn run() {
             print_window,
             review_answer,
             attempt_detail,
+            late_answers_decide,
             history_overview,
             history_class,
             history_work,

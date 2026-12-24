@@ -10,6 +10,7 @@ import {
 } from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
 import { loadPending, savePending, type Answers } from "./pending";
+import { safeStorage } from "./token";
 import { Icon } from "./Icon";
 import { MathText } from "./MathText";
 import { QuestionInput } from "./QuestionInput";
@@ -59,7 +60,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
     workOpen(token, controller.current.signal)
       .then((w) => {
         if (!alive.current) return;
-        try { pending.current = loadPending(w.workId, token, localStorage); } catch { pending.current = {}; }
+        pending.current = loadPending(w.workId, token, safeStorage());
         setPendingCount(Object.keys(pending.current).length);
         // Неотправленные ответы новее сохранённых на сервере.
         setAnswers({ ...w.answers, ...pending.current });
@@ -107,7 +108,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
           if (!alive.current) return;
           // Пока отправляли, ученик мог снова изменить ответ — тогда он остаётся в очереди.
           if (pending.current[qid] === ans) delete pending.current[qid];
-          try { savePending(w.workId, token, pending.current, localStorage); } catch { /* memory queue remains */ }
+          savePending(w.workId, token, pending.current, safeStorage());
           setPendingCount(Object.keys(pending.current).length);
         }
       } while (alive.current && again.current);
@@ -161,7 +162,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
     pending.current = { ...pending.current, [qid]: answer };
     rejected.current.delete(qid);
     setAnswerErrors((prev) => { const next = { ...prev }; delete next[qid]; return next; });
-    try { savePending(work.workId, token, pending.current, localStorage); } catch { /* memory queue remains */ }
+    savePending(work.workId, token, pending.current, safeStorage());
     setPendingCount(Object.keys(pending.current).length);
     if (now) flush();
   };
@@ -213,7 +214,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
       if (rejected.current.size) throw new Error("Есть непринятые ответы — исправьте отмеченные вопросы");
       if (Object.keys(pending.current).length) throw new Error("Не все ответы отправлены — проверьте связь с Wi‑Fi");
       await workSubmit(token, work.workId);
-      try { savePending(work.workId, token, {}, localStorage); } catch { /* storage unavailable */ }
+      savePending(work.workId, token, {}, safeStorage());
       onFinished();
     } catch (e) {
       setSubmitError(e instanceof Error ? e.message : String(e));

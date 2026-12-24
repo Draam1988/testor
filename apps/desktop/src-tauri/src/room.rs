@@ -285,6 +285,8 @@ pub struct StudentWork {
     pub allow_download: bool,
     /// Работа сдана, но учитель ещё проверяет развёрнутые ответы.
     pub pending_review: bool,
+    /// Ответы, пришедшие после конца работы и не вошедшие в балл.
+    pub late_answers: u32,
 }
 
 #[derive(Serialize, Debug)]
@@ -383,6 +385,7 @@ fn student_work(journal: &Journal, p: &Participant) -> AppResult<Option<StudentW
         results: work.settings.results,
         allow_download: work.settings.allow_download,
         pending_review,
+        late_answers: attempt.as_ref().map_or(Ok(0), |a| journal.late_not_counted(&a.id))?,
     }))
 }
 

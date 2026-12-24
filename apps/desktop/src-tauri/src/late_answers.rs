@@ -1,0 +1,251 @@
+//! Ответы, пришедшие после конца работы: телефон был без связи, пока работа закрывалась.
+//!
+//! На балл сами не влияют. Учитель видит их отдельно и решает, засчитать ли.
+
+use crate::answer::Answer;
+use crate::error::{AppError, AppResult};
+use crate::journal::Journal;
+use crate::lessons::Participant;
+use crate::works::{check_answer, AttemptStatus};
+use rusqlite::{params, OptionalExtension};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LateAnswer {
+    pub question_id: String,
+    pub answer: Answer,
+    pub received_at: u64,
+    /// К этому моменту ученик уже открывал разбор с верными ответами.
+    pub after_report: bool,
+    /// None — учитель ещё не решил.
+    pub accepted: Option<bool>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum LateOutcome {
+    /// Попытка ещё открыта: ответы надо слать обычным путём, телефон их не удаляет.
+    StillOpen,
+    /// Сколько поздних ответов попытки не засчитано.
+    Stored(u32),
+}
+
+impl Journal {
+    /// Принимает неотправленные ответы закрытой попытки. Повтор безопасен: первый присланный
+    /// ответ на вопрос остаётся, поэтому подменить его позже нельзя.
+    pub fn save_late_answers(
+        &self,
+        participant: &Participant,
+        work_id: &str,
+        answers: &HashMap<String, Answer>,
+        now: u64,
+    ) -> AppResult<LateOutcome> {
+        self.atomic(|| {
+            let work = self.work(work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
+            let attempt = self.attempt(work_id, &participant.id)?.ok_or_else(|| AppError::new("Работа не открыта"))?;
+            if attempt.status == AttemptStatus::InProgress {
+                return Ok(LateOutcome::StillOpen);
+            }
+            let doc = self.work_doc(work_id)?;
+            let saved = self.answers(&attempt.id)?;
+            let report_seen: bool =
+                self.conn().query_row("SELECT report_seen_at IS NOT NULL FROM attempts WHERE id = ?1", [&attempt.id], |r| r.get(0))?;
+            for (qid, answer) in answers {
+                let Some(q) = doc.questions.iter().find(|q| &q.id == qid && attempt.question_order.contains(qid)) else { continue };
+                let answer = if q.kind == "matching" {
+                    let aliases = crate::matching_public::aliases(self, &attempt, q)?;
+                    match crate::matching_public::decode_answer(answer, &aliases) {
+                        Ok(a) => a,
+                        Err(_) => continue,
+                    }
+                } else {
+                    answer.clone()
+                };
+                let on_time = saved.get(qid);
+                if answer.is_empty()
+                    || check_answer(q, &answer).is_err()
+                    // Потерялось только подтверждение: ответ дошёл вовремя.
+                    || on_time == Some(&answer)
+                    || (work.settings.lock_answers && on_time.is_some())
+                {
+                    continue;
+                }
+                self.conn().execute(
+                    "INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report)
+                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+                    params![attempt.id, qid, serde_json::to_string(&answer)?, now as i64, report_seen],
+                )?;
+            }
+            Ok(LateOutcome::Stored(self.late_not_counted(&attempt.id)?))
+        })
+    }
+
+    pub fn late_answers(&self, attempt_id: &str) -> AppResult<Vec<LateAnswer>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT question_id, option_ids, received_at, after_report, accepted FROM late_answers WHERE attempt_id = ?1",
+        )?;
+        let rows = stmt.query_map([attempt_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        rows.map(|row| {
+            let (question_id, json, received_at, after_report, accepted) = row?;
+            Ok(LateAnswer { question_id, answer: serde_json::from_str(&json)?, received_at: received_at as u64, after_report, accepted })
+        })
+        .collect()
+    }
+
+    /// Поздние ответы, по которым учитель ещё не решил.
+    pub fn late_undecided(&self, attempt_id: &str) -> AppResult<u32> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM late_answers WHERE attempt_id = ?1 AND accepted IS NULL",
+            [attempt_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Поздние ответы, не вошедшие в балл: и нерешённые, и отклонённые.
+    pub fn late_not_counted(&self, attempt_id: &str) -> AppResult<u32> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM late_answers WHERE attempt_id = ?1 AND accepted IS NOT 1",
+            [attempt_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Решение учителя по всем поздним ответам попытки. Засчитанные становятся обычными
+    /// ответами, балл пересчитывается; отклонённые можно засчитать позже, обратно — нельзя.
+    pub fn decide_late_answers(&self, work_id: &str, participant_id: &str, accept: bool) -> AppResult<()> {
+        self.atomic(|| {
+            let attempt = self.attempt(work_id, participant_id)?.ok_or_else(|| AppError::new("У ученика нет работы"))?;
+            if accept {
+                // Прежняя оценка учителя относилась к прежнему тексту ответа.
+                self.conn().execute(
+                    "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at)
+                     SELECT attempt_id, question_id, option_ids, received_at FROM late_answers
+                     WHERE attempt_id = ?1 AND accepted IS NOT 1
+                     ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = excluded.option_ids,
+                       answered_at = excluded.answered_at, manual_score = NULL, comment = NULL, reviewed_at = NULL",
+                    [&attempt.id],
+                )?;
+                let score = self.attempt_score(&*self.work_doc(work_id)?, &attempt.id)?;
+                self.conn().execute("UPDATE attempts SET score = ?2 WHERE id = ?1", params![attempt.id, score])?;
+            }
+            self.conn().execute(
+                "UPDATE late_answers SET accepted = ?2 WHERE attempt_id = ?1 AND accepted IS NOT 1",
+                params![attempt.id, accept],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Ученик получил разбор с верными ответами: поздний ответ после этого — уже не самостоятельный.
+    pub fn mark_report_seen(&self, attempt_id: &str, now: u64) -> AppResult<()> {
+        self.conn().execute(
+            "UPDATE attempts SET report_seen_at = ?2 WHERE id = ?1 AND report_seen_at IS NULL",
+            params![attempt_id, now as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Участник по токену, даже если урок уже завершён.
+    pub fn participant_for_late_answers(&self, token: &str) -> AppResult<Option<Participant>> {
+        let id: Option<String> =
+            self.conn().query_row("SELECT id FROM participants WHERE token = ?1", [token], |r| r.get(0)).optional()?;
+        id.map_or(Ok(None), |id| self.participant(&id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lessons::{JoinRequest, LessonMode};
+    use crate::works::{tests::sample_doc, Attempt, Work, WorkSettings};
+
+    struct Setup {
+        j: Journal,
+        p: Participant,
+        w: Work,
+        a: Attempt,
+        right: (String, Answer),
+    }
+
+    fn setup(settings: WorkSettings) -> Setup {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1000).unwrap();
+        let req = JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов".into()), code: Some(l.join_code.clone()) };
+        let p = j.join_lesson(&req, 1000).unwrap().participant;
+        let doc = sample_doc();
+        let w = j.start_work(&l.id, &doc, None, &settings, None, 1000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 1100).unwrap();
+        let q = doc.questions.iter().find(|q| q.kind == "single").unwrap();
+        let right = (q.id.clone(), Answer::Choice(vec![q.options.iter().find(|o| o.correct).unwrap().id.clone()]));
+        Setup { j, p, w, a, right }
+    }
+
+    fn late(s: &Setup, now: u64) -> LateOutcome {
+        s.j.save_late_answers(&s.p, &s.w.id, &HashMap::from([s.right.clone()]), now).unwrap()
+    }
+
+    #[test]
+    fn late_answer_counts_only_after_teacher_accepts() {
+        let s = setup(WorkSettings::default());
+        assert_eq!(late(&s, 1200), LateOutcome::StillOpen);
+        assert!(s.j.late_answers(&s.a.id).unwrap().is_empty());
+        s.j.end_lesson(&s.w.lesson_id, 1300).unwrap();
+        assert_eq!(late(&s, 1400), LateOutcome::Stored(1));
+        // Повтор ничего не меняет.
+        assert_eq!(late(&s, 1500), LateOutcome::Stored(1));
+        let score = || s.j.attempt(&s.w.id, &s.p.id).unwrap().unwrap().score.unwrap();
+        assert_eq!(score(), 0.0);
+        assert_eq!(s.j.late_answers(&s.a.id).unwrap()[0].received_at, 1400);
+
+        s.j.decide_late_answers(&s.w.id, &s.p.id, false).unwrap();
+        assert_eq!((score(), s.j.late_undecided(&s.a.id).unwrap(), s.j.late_not_counted(&s.a.id).unwrap()), (0.0, 0, 1));
+        s.j.decide_late_answers(&s.w.id, &s.p.id, true).unwrap();
+        assert!(score() > 0.0);
+        assert_eq!(s.j.late_not_counted(&s.a.id).unwrap(), 0);
+        // Засчитанное обратно не отклоняется: балл и пометка не должны разойтись.
+        s.j.decide_late_answers(&s.w.id, &s.p.id, false).unwrap();
+        assert_eq!(s.j.late_answers(&s.a.id).unwrap()[0].accepted, Some(true));
+    }
+
+    #[test]
+    fn first_late_answer_stays_and_junk_is_dropped() {
+        let s = setup(WorkSettings::default());
+        s.j.end_work(&s.w.id, 1300).unwrap();
+        late(&s, 1400);
+        let junk = HashMap::from([
+            (s.right.0.clone(), Answer::Choice(vec!["нет такого".into()])),
+            ("чужой вопрос".to_string(), Answer::Text("x".into())),
+        ]);
+        s.j.save_late_answers(&s.p, &s.w.id, &junk, 1500).unwrap();
+        let list = s.j.late_answers(&s.a.id).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].answer, s.right.1);
+    }
+
+    #[test]
+    fn delivered_and_locked_answers_are_not_late() {
+        let s = setup(WorkSettings { lock_answers: true, ..Default::default() });
+        s.j.save_answer(&s.w, &s.a, &s.right.0, &s.right.1, 1200).unwrap();
+        s.j.end_work(&s.w.id, 1300).unwrap();
+        assert_eq!(late(&s, 1400), LateOutcome::Stored(0));
+        let doc = sample_doc();
+        let q = doc.questions.iter().find(|q| q.id == s.right.0).unwrap();
+        let other = Answer::Choice(vec![q.options.iter().find(|o| !o.correct).unwrap().id.clone()]);
+        let changed = HashMap::from([(s.right.0.clone(), other)]);
+        assert_eq!(s.j.save_late_answers(&s.p, &s.w.id, &changed, 1500).unwrap(), LateOutcome::Stored(0));
+    }
+
+    #[test]
+    fn answer_after_seen_report_is_marked_and_deletion_cleans_up() {
+        let s = setup(WorkSettings::default());
+        s.j.end_lesson(&s.w.lesson_id, 1300).unwrap();
+        s.j.mark_report_seen(&s.a.id, 1350).unwrap();
+        late(&s, 1400);
+        assert!(s.j.late_answers(&s.a.id).unwrap()[0].after_report);
+        s.j.delete_work(&s.w.id).unwrap();
+        let left: i64 = s.j.conn().query_row("SELECT COUNT(*) FROM late_answers", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+}

@@ -36,6 +36,10 @@ export const startupRetry = () => invoke<StartupProblem | null>("startup_retry")
 export const startupNewJournal = () => invoke<StartupProblem | null>("startup_new_journal");
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
+/** Засчитать (или нет) ответы, пришедшие после конца работы. */
+export const lateAnswersDecide = (workId: string, participantId: string, accept: boolean) =>
+  invoke<void>("late_answers_decide", { workId, participantId, accept });
+
 export const serverInfo = () => invoke<ServerInfo>("server_info");
 export const qrSvg = (text: string) => invoke<string>("qr_svg", { text });
 

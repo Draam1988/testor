@@ -1,7 +1,7 @@
 import { ActivityIndicator } from "./ActivityIndicator";
 import { useEffect, useState } from "react";
-import { formatScore, reviewLines, type AttemptReport } from "@testor/shared";
-import { attemptDetail, reviewAnswer } from "../api";
+import { formatScore, reviewLines, type AttemptReport, type QuestionReport } from "@testor/shared";
+import { attemptDetail, lateAnswersDecide, reviewAnswer } from "../api";
 import { useAssetUrl } from "../serverUrl";
 import { count, POINTS } from "../text";
 import { Icon } from "./Icon";
@@ -75,6 +75,14 @@ export function AttemptDetail({
               )}
               <p className="small muted">Скрытие страницы не доказывает списывание. При потере связи события могут поступить с задержкой.</p>
             </div>
+            <LateAnswers report={report} onDecide={async (accept) => {
+              try {
+                await lateAnswersDecide(workId, participantId, accept);
+                await load();
+              } catch (e) {
+                setError(String(e));
+              }
+            }} />
             {report.questions.map((q) => (
               <div key={q.id} className="panel-q">
                 <div className="panel-q-head">
@@ -107,35 +115,88 @@ export function AttemptDetail({
                     }}
                   />
                 )}
-                {reviewLines(q).map((line, i) => (
-                  <div key={i} className={`panel-opt ${line.state === "right" ? "ok-text" : line.state === "wrong" ? "bad-text" : "muted"}`}>
-                    <span className={line.note?.startsWith("ваш") || line.state === "wrong" ? "ring filled" : "ring"} />
-                    <span>
-                      <MathText text={line.text} />
-                    </span>
-                    {line.note && <span className="panel-note">{line.note}</span>}
-                  </div>
-                ))}
-                {q.options.map((o) => {
-                  const cls = o.correct ? "ok-text" : o.chosen ? "bad-text" : "muted";
-                  const note = o.chosen && o.correct ? "выбран · верный" : o.correct ? "верный" : o.chosen ? "выбран" : "";
-                  return (
-                    <div key={o.id} className={`panel-opt ${cls}`}>
-                      <span className={o.chosen ? "ring filled" : "ring"} />
-                      <span>
-                        <MathText text={o.text} />
-                        {o.imageId && assetUrl && <img className="panel-img small" src={assetUrl(report.workId, o.imageId)} alt="" />}
-                      </span>
-                      {note && <span className="panel-note">{note}</span>}
-                    </div>
-                  );
-                })}
+                <AnswerLines q={q} workId={report.workId} />
               </div>
             ))}
           </>
         )}
       </aside>
     </>
+  );
+}
+
+/** Ответ ученика и верный ответ — строки под текстом вопроса. */
+function AnswerLines({ q, workId }: { q: QuestionReport; workId: string }) {
+  const assetUrl = useAssetUrl();
+  return (
+    <>
+      {reviewLines(q).map((line, i) => (
+        <div key={i} className={`panel-opt ${line.state === "right" ? "ok-text" : line.state === "wrong" ? "bad-text" : "muted"}`}>
+          <span className={line.note?.startsWith("ваш") || line.state === "wrong" ? "ring filled" : "ring"} />
+          <span>
+            <MathText text={line.text} />
+          </span>
+          {line.note && <span className="panel-note">{line.note}</span>}
+        </div>
+      ))}
+      {q.options.map((o) => {
+        const cls = o.correct ? "ok-text" : o.chosen ? "bad-text" : "muted";
+        const note = o.chosen && o.correct ? "выбран · верный" : o.correct ? "верный" : o.chosen ? "выбран" : "";
+        return (
+          <div key={o.id} className={`panel-opt ${cls}`}>
+            <span className={o.chosen ? "ring filled" : "ring"} />
+            <span>
+              <MathText text={o.text} />
+              {o.imageId && assetUrl && <img className="panel-img small" src={assetUrl(workId, o.imageId)} alt="" />}
+            </span>
+            {note && <span className="panel-note">{note}</span>}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** Ответы, пришедшие после конца работы: на балл не влияют, пока учитель не решит. */
+function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (accept: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  if (!report.late.length) return null;
+  const open = report.late.some((l) => l.accepted !== true);
+  const undecided = report.late.some((l) => l.accepted === null);
+  const decide = (accept: boolean) => {
+    setBusy(true);
+    onDecide(accept).finally(() => setBusy(false));
+  };
+  return (
+    <section className="late-answers">
+      <h3>Пришло после конца работы</h3>
+      <p className="small muted">
+        Телефон был без связи, когда работа закончилась. {open ? "В балл эти ответы не входят." : "Вы засчитали эти ответы."}
+      </p>
+      {report.late.map((l) => (
+        <div key={l.question.id} className="panel-q">
+          <div className="panel-q-head">
+            <span className="kicker">Вопрос {l.question.number}</span>
+            <span className="num muted" style={{ marginLeft: "auto" }}>
+              получен в {new Date(l.receivedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}
+              {l.question.type !== "essay" && ` · дал бы ${formatScore(l.question.earned)} / ${formatScore(l.question.points)}`}
+            </span>
+          </div>
+          {l.afterReport && <p className="small warn-text">До этого ученик уже открывал разбор с верными ответами.</p>}
+          <AnswerLines q={l.question} workId={report.workId} />
+        </div>
+      ))}
+      {open && (
+        <div className="late-actions">
+          <button className="btn btn-primary" disabled={busy} onClick={() => decide(true)}>Засчитать</button>
+          {undecided ? (
+            <button className="btn btn-secondary" disabled={busy} onClick={() => decide(false)}>Не засчитывать</button>
+          ) : (
+            <span className="small muted">Вы решили не засчитывать</span>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

@@ -495,6 +495,8 @@ export interface AttemptProgress {
   grade: number | null;
   /** Есть развёрнутые ответы, которые учитель ещё не оценил. */
   pendingReview: boolean;
+  /** Ответы, пришедшие после конца работы: учитель ещё не решил, засчитать ли. */
+  lateAnswers: number;
   /** Максимальный балл варианта этого ученика. */
   maxScore: number;
   /** Название варианта теста; null — вариант один. */
@@ -515,6 +517,8 @@ export interface StudentWork {
   allowDownload: boolean;
   /** Работа сдана, но учитель ещё проверяет развёрнутые ответы. */
   pendingReview: boolean;
+  /** Ответы, пришедшие после конца работы и не вошедшие в балл. */
+  lateAnswers: number;
 }
 
 /** Вопрос для телефона — без отметок правильных ответов. */
@@ -569,6 +573,17 @@ export interface AttemptReport {
   nextGrade: NextGrade | null;
   /** Подробный разбор; пустой, если учитель его не включил. */
   questions: QuestionReport[];
+  /** Ответы, пришедшие после конца работы; только у учителя. */
+  late: LateReport[];
+}
+
+export interface LateReport {
+  question: QuestionReport;
+  receivedAt: number;
+  /** К этому моменту ученик уже открывал разбор с верными ответами. */
+  afterReport: boolean;
+  /** null — учитель ещё не решил. */
+  accepted: boolean | null;
 }
 
 /** Пометка «До «4» не хватило …» под результатом. */
@@ -698,8 +713,10 @@ export interface ResultRow {
   score: number | null;
   percent: number | null;
   grade: number | null;
-  /** Баллы за каждый вопрос в порядке исходного теста. */
   pendingReview: boolean;
+  /** Ответы, пришедшие после конца работы: учитель ещё не решил, засчитать ли. */
+  lateAnswers: number;
+  /** Баллы за каждый вопрос в порядке исходного теста. */
   variant: string | null;
   perQuestion: number[];
   /** Максимум за каждый вопрос варианта ученика. */

@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::answer::Answer;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorKind};
 use crate::journal::Journal;
 use crate::lessons::{JoinRequest, LessonMode, Participant};
 use crate::works::{AttemptStatus, Work};
@@ -73,6 +73,7 @@ pub fn router(ctx: ServerCtx) -> Router {
         .route("/api/work/open", post(work_open))
         .route("/api/work/answer", post(work_answer))
         .route("/api/work/submit", post(work_submit))
+        .route("/api/work/late", post(work_late))
         .route("/api/work/activity", post(work_activity))
         .route("/api/work/result", get(work_result))
         .route("/api/work/{work_id}/asset/{asset_id}", get(work_asset))
@@ -157,7 +158,12 @@ struct ApiError(StatusCode, String);
 
 impl From<AppError> for ApiError {
     fn from(e: AppError) -> Self {
-        Self(StatusCode::CONFLICT, e.0)
+        if e.1 == ErrorKind::Refusal {
+            return Self(StatusCode::CONFLICT, e.0);
+        }
+        // Сбой программы, а не отказ: 5xx велит телефону повторить, подробности ученику не нужны.
+        eprintln!("сбой при обработке запроса: {e}");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "Сбой на компьютере учителя — попробуйте ещё раз".into())
     }
 }
 
@@ -372,6 +378,40 @@ async fn work_submit(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req)
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct LateRequest {
+    work_id: String,
+    /// Разбираются по одному: один испорченный ответ не должен потерять остальные.
+    answers: std::collections::HashMap<String, serde_json::Value>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LateResponse {
+    /// Попытка ещё открыта: ответы остаются на телефоне и уйдут обычным путём.
+    open: bool,
+    /// Сколько поздних ответов не вошло в балл.
+    not_counted: u32,
+}
+
+/// Ответы, которые телефон не успел отправить до конца работы. Работает и после урока.
+async fn work_late(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<LateRequest>) -> ApiResult<LateResponse> {
+    use crate::late_answers::LateOutcome;
+    let participant = token(&headers)
+        .map(|t| ctx.journal.participant_for_late_answers(t))
+        .transpose()?
+        .flatten()
+        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+    let answers = req.answers.into_iter().filter_map(|(id, v)| Some((id, serde_json::from_value(v).ok()?))).collect();
+    let outcome = ctx.journal.save_late_answers(&participant, &req.work_id, &answers, now_ms())?;
+    ctx.room.notify_teacher();
+    Ok(Json(match outcome {
+        LateOutcome::StillOpen => LateResponse { open: true, not_counted: 0 },
+        LateOutcome::Stored(n) => LateResponse { open: false, not_counted: n },
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ActivityRequest {
     work_id: String,
     events: Vec<crate::activity::ActivityEvent>,
@@ -418,6 +458,9 @@ async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
         &participant.name,
         work.settings.show_correct,
     )?;
+    if work.settings.show_correct {
+        ctx.journal.mark_report_seen(&attempt.id, now_ms())?;
+    }
     let doc = ctx.journal.work_doc(&work.id)?;
     for item in &mut report.questions {
         if item.kind != "matching" { continue; }
@@ -1095,6 +1138,37 @@ mod tests {
         assert_eq!(row["activity"]["hiddenMs"], 5000);
         s.journal.end_lesson(&lesson.id, now_ms()).unwrap();
         assert_eq!(s.post("/api/work/activity", token, serde_json::json!({ "workId": w.id, "events": [{ "id": "late-show", "at": now - 4000, "hidden": false }] })).await.0, 200, "late visibility delivery must survive lesson completion");
+    }
+
+    #[tokio::test]
+    async fn late_answers_reach_the_teacher_after_lesson_end() {
+        let s = start().await;
+        let l = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": l.id, "name": "Иванов", "code": l.join_code })).await;
+        let t = body["token"].as_str().unwrap().to_string();
+        let doc = crate::works::tests::sample_doc();
+        let w = s.journal.start_work(&l.id, &doc, None, &Default::default(), None, now_ms()).unwrap();
+        s.post("/api/work/open", &t, serde_json::json!({})).await;
+        let q = doc.questions.iter().find(|q| q.kind == "single").unwrap();
+        let right = &q.options.iter().find(|o| o.correct).unwrap().id;
+        // Рядом с верным ответом — испорченный: он не должен потерять остальные.
+        let req = serde_json::json!({ "workId": w.id, "answers": { q.id.clone(): [right], "x": { "a": [1] } } });
+        let (status, body) = s.post("/api/work/late", &t, req.clone()).await;
+        assert_eq!((status, &body["open"]), (200, &serde_json::json!(true)));
+
+        s.journal.end_lesson(&l.id, now_ms()).unwrap();
+        let (status, body) = s.post("/api/work/late", &t, req.clone()).await;
+        assert_eq!((status, body), (200, serde_json::json!({ "open": false, "notCounted": 1 })));
+        assert_eq!(s.post("/api/work/late", "чужой", req).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn internal_failure_is_retryable_for_the_phone() {
+        let s = start().await;
+        s.journal.conn().execute_batch("ALTER TABLE participants RENAME TO broken").unwrap();
+        let (status, body) = s.post("/api/work/open", "t", serde_json::json!({})).await;
+        assert_eq!(status, 500);
+        assert!(!body["error"].as_str().unwrap().contains("SELECT"), "{body}");
     }
 
     #[tokio::test]
