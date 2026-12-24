@@ -14,9 +14,10 @@
 <label>Телефон и браузер <input id="phone" placeholder="Например: iPhone 12, iOS 17, Safari" /></label>
 <label>Действие, которое сейчас проверяется <input id="step" placeholder="Например: другое приложение на 5 с" /></label>
 <button id="mark">Начинаю действие</button>
-<label>Адрес в интернете для проверки (пусто — не проверять) <input id="url" inputmode="url" placeholder="https://…" /></label>
+<label>Адрес в интернете для проверки (пусто — не проверять) <input id="url" inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://…" /></label>
 <button id="probe">Проверить интернет сейчас</button>
-<button id="video">Не гасить экран (беззвучное видео)</button>
+<button id="video">Не гасить экран (видео с тихим звуком)</button>
+<video id="awake" playsinline style="width: 64px; height: 36px; background: #000"></video>
 <label>Поле ввода: проверить, что даёт клавиатура <textarea id="text" rows="2"></textarea></label>
 <div id="status"></div>
 <pre id="log"></pre>
@@ -42,24 +43,47 @@
     if (navigator.connection) e.net = navigator.connection.type || navigator.connection.effectiveType;
     write(read().concat(e).slice(-500));
     $("log").textContent = new Date(e.at).toLocaleTimeString() + " " + kind + " " + e.visible + (e.focus ? "" : ", без фокуса") + " " + e.more + "\n" + $("log").textContent.slice(0, 6000);
-    send();
+    send(/^(visibilitychange|pagehide|freeze|beforeunload)$/.test(kind));
   }
-  function send() {
+  // now — страницу вот-вот заморозят: прежняя отправка не ждётся, повтор сервер узнаёт по id.
+  function send(now) {
     var q = read().slice(0, 50);
-    if (sending || !q.length) return;
-    sending = true;
+    if ((sending && !now) || !q.length) return;
+    if (!now) sending = true;
+    var ok = false;
+    q.forEach(function (e) { e.sent = Date.now(); });
     var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 5000);
     fetch("/dev/signals", { method: "POST", keepalive: true, signal: stop.signal, headers: { "content-type": "application/json" }, body: JSON.stringify(q) })
       .then(function (r) {
         if (!r.ok) throw 0;
         var done = q.map(function (e) { return e.id; });
         write(read().filter(function (e) { return done.indexOf(e.id) < 0; }));
-        $("status").textContent = "Сервер на связи";
+        ok = true;
       })
-      .catch(function () { $("status").textContent = "Нет связи с сервером, событий в очереди: " + read().length; })
-      .then(function () { clearTimeout(timer); sending = false; });
+      .catch(function () {})
+      .then(function () { clearTimeout(timer); if (!now) sending = false; if (ok && !now) send(); });
   }
   setInterval(send, 2000);
+
+  // Связь с сервером проверяется сама: телефон может уйти из Wi‑Fi без единого события.
+  var contact = Date.now(), lost = false, asking = false;
+  setInterval(function () {
+    if (asking) return;
+    asking = true;
+    var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 3000);
+    fetch("/api/ping", { cache: "no-store", signal: stop.signal })
+      .then(function (r) {
+        if (!r.ok) throw 0;
+        if (lost) { lost = false; log("сервер ВЕРНУЛСЯ", "не было " + Math.round((Date.now() - contact) / 1000) + " с"); }
+        contact = Date.now();
+        $("status").textContent = "Сервер на связи";
+      })
+      .catch(function () {
+        if (!lost) { lost = true; log("сервер ПОТЕРЯН", "последний ответ " + Math.round((Date.now() - contact) / 1000) + " с назад"); }
+        $("status").textContent = "Нет связи с сервером, событий в очереди: " + read().length;
+      })
+      .then(function () { clearTimeout(timer); asking = false; });
+  }, 3000);
 
   document.addEventListener("visibilitychange", function () { log("visibilitychange"); if (document.visibilityState === "visible") probe("после возврата"); });
   ["freeze", "resume", "fullscreenchange"].forEach(function (k) { document.addEventListener(k, function () { log(k); }); });
@@ -83,7 +107,10 @@
 
   function probe(why) {
     var url = $("url").value.trim();
-    if (!/^https:\/\//.test(url)) return;
+    if (!/^https:\/\//i.test(url)) {
+      if (url || why === "по кнопке") log("интернет НЕ ПРОВЕРЕН", "нужен адрес вида https://…");
+      return;
+    }
     var stop = new AbortController(), started = performance.now();
     var timer = setTimeout(function () { stop.abort(); }, 4000);
     var took = function () { return why + ", " + Math.round(performance.now() - started) + " мс"; };
@@ -93,20 +120,22 @@
   }
   setInterval(function () { if (document.visibilityState === "visible") probe("по таймеру"); }, 15000);
   $("probe").onclick = function () { probe("по кнопке"); };
-  $("mark").onclick = function () { log("НАЧАЛО: " + $("step").value); };
-
-  // Wake Lock по http:// недоступен. Обход: беззвучное видео с холста, запущенное касанием.
-  $("video").onclick = function () {
-    try {
-      var c = document.createElement("canvas"), v = document.createElement("video");
-      c.width = c.height = 16;
-      var ctx = c.getContext("2d"), t = 0;
-      setInterval(function () { ctx.fillStyle = t++ % 2 ? "#000" : "#111"; ctx.fillRect(0, 0, 16, 16); }, 500);
-      v.muted = true; v.setAttribute("playsinline", ""); v.srcObject = c.captureStream(2);
-      v.style.cssText = "position:fixed;width:1px;height:1px;opacity:.01"; document.body.appendChild(v);
-      v.play().then(function () { log("видео идёт"); $("video").className = "on"; }, function (e) { log("видео не запустилось", e); });
-    } catch (e) { log("видео не поддерживается", e); }
+  $("mark").onclick = function () {
+    // Клавиатура закрывается и меняет размер: её след не должен попасть в проверяемое действие.
+    if (document.activeElement) document.activeElement.blur();
+    $("mark").textContent = "Подождите…";
+    setTimeout(function () { log("НАЧАЛО: " + $("step").value); $("mark").textContent = "Начинаю действие"; }, 1200);
   };
+
+  // Wake Lock по http:// недоступен. Обход — видео со звуковой дорожкой: беззвучное (muted) и зацикленное
+  // (loop) iPhone за причину не гасить экран не считает. Файл целиком в blob: Safari иначе просит части.
+  var awake = $("awake");
+  ["playing", "pause", "error"].forEach(function (k) {
+    awake.addEventListener(k, function () { $("video").className = k === "playing" ? "on" : ""; log("видео: " + k); });
+  });
+  awake.addEventListener("ended", function () { awake.play().catch(function (e) { log("видео не продолжилось", e); }); });
+  fetch("/dev/awake.mp4").then(function (r) { return r.blob(); }).then(function (b) { awake.src = URL.createObjectURL(b); });
+  $("video").onclick = function () { awake.play().catch(function (e) { log("видео не запустилось", e); }); };
   log("загрузка", navigator.userAgent + "; secure=" + window.isSecureContext + "; wakeLock=" + ("wakeLock" in navigator));
 </script>
 </html>
