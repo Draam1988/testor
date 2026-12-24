@@ -899,6 +899,10 @@ impl Journal {
             let (lesson, lesson_ended, lesson_started) = match (current, new_lesson) {
                 (None, None) => return Err(AppError::new("Урок не идёт — начните урок")),
                 (Some(lesson), None) => (lesson, false, false),
+                // Участников у нового урока ещё нет: список из прежнего к нему не относится.
+                (_, Some(_)) if assignees.is_some_and(|a| !a.is_empty()) => {
+                    return Err(AppError::new("В новом уроке работу можно выдать только всем"));
+                }
                 (current, Some(n)) => {
                     let ended = current.is_some();
                     if let Some(lesson) = current {

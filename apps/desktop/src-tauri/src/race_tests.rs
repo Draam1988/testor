@@ -315,7 +315,7 @@ fn failed_launch_keeps_the_current_lesson() {
         assert!(j.work(&w.id).unwrap().unwrap().ended_at.is_none());
         assert_eq!(j.attempt(&w.id, &pid).unwrap().unwrap().status, attempt.status);
     };
-    // Негодный тест, не выбранный класс, неизвестный адресат, не тот урок.
+    // Негодный тест, не выбранный класс, не тот урок, список учеников прежнего урока.
     let mut bad = doc.clone();
     bad.questions.clear();
     assert!(launch(&bad, new(LessonMode::Open, Some(&lesson.id)), None).is_err());
@@ -325,6 +325,8 @@ fn failed_launch_keeps_the_current_lesson() {
     assert!(launch(&doc, new(LessonMode::Open, None), None).is_err());
     untouched();
     assert!(launch(&doc, new(LessonMode::Open, Some(&"другой".to_string())), None).is_err());
+    untouched();
+    assert!(launch(&doc, new(LessonMode::Open, Some(&lesson.id)), Some(std::slice::from_ref(&pid))).is_err());
     untouched();
 
     let done = launch(&doc, new(LessonMode::Open, Some(&lesson.id)), None).unwrap();
