@@ -1014,6 +1014,24 @@ mod tests {
         }
     }
 
+    /// Список имён обновляется у тех, кто ещё выбирает; подписанных чужая подпись не тревожит.
+    #[tokio::test]
+    async fn another_pupil_signing_in_wakes_only_the_unsigned() {
+        let s = start().await;
+        let class = s.journal.create_class("5А", 1).unwrap();
+        let students = s.journal.add_students(&class.id, &["Петрова Анна".into(), "Сидоров Олег".into()], 1).unwrap().added;
+        let lesson = s.journal.start_lesson(LessonMode::Named, Some(&class.id), None, 1).unwrap();
+        let join = |i: usize| s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "studentId": students[i].id }));
+        let (_, body) = join(0).await;
+        let mut choosing = s.ws(None).await;
+        let mut signed = s.ws(body["token"].as_str()).await;
+        eventually(|| s.presence().iter().any(|(_, p)| *p == Presence::Online)).await;
+        assert_eq!(join(1).await.0, 200);
+        assert_eq!(next_event(&mut choosing).await["type"], "refresh");
+        s.room.broadcast(RoomEvent::LessonEnded);
+        assert_eq!(next_event(&mut signed).await["type"], "lesson_ended");
+    }
+
     #[tokio::test]
     async fn long_message_breaks_the_socket() {
         let s = start().await;

@@ -83,6 +83,18 @@ export function Home({ onNew, onOpen, onOpenDraft, onDistributed }: Props) {
     } catch (e) {
       setError(`Не удалось открыть «${fileName(path)}»: ${e}`);
       load();
+      // Файл испорчен, а несохранённые правки к нему целы: в списке черновиков их нет, раз файл на месте.
+      const draft = await draftLoad(path).catch(() => null);
+      if (!draft) return;
+      const choice = await ask({
+        title: "Открыть черновик?",
+        text: `Файл «${fileName(path)}» не открывается, но к нему есть черновик с несохранёнными правками.`,
+        buttons: [
+          { id: "cancel", label: "Отмена" },
+          { id: "draft", label: "Открыть черновик", kind: "primary" },
+        ],
+      });
+      if (choice === "draft") onOpenDraft(draft.doc, path);
     }
   };
 
