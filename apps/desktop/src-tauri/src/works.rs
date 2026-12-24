@@ -1243,7 +1243,7 @@ impl Journal {
     fn own_attempt(&self, attempt: &Attempt) -> AppResult<Attempt> {
         self.attempt_by_id(&attempt.id)?
             .filter(|a| a.participant_id == attempt.participant_id)
-            .ok_or_else(|| AppError::new("Работа не открыта"))
+            .ok_or_else(|| AppError::closed("Работа не открыта"))
     }
 
     /// Сколько раз работу открывали, включая начатые заново: по этому числу варианты идут по кругу.

@@ -27,6 +27,14 @@ describe("черновики при запрете перевыбора", () => 
     expect(Object.keys(s)).toEqual(["testor.token"]);
   });
 
+  it("вторая вкладка не стирает черновики первой", () => {
+    const s = fakeStorage();
+    saveDrafts("w", "t", { q1: ["a"] }, s);
+    saveDrafts("w", "t", { q4: ["b"] }, s);
+    saveDrafts("w", "t", { q1: ["c"] }, s);
+    expect(loadDrafts("w", "t", s)).toEqual({ q1: ["c"], q4: ["b"] });
+  });
+
   it("испорченная запись и полное хранилище не мешают работе", () => {
     const s = fakeStorage();
     s.setItem("testor.drafts.v1.t.w", "{");

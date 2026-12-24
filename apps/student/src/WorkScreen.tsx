@@ -48,6 +48,8 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
   const [answers, setAnswers] = useState<Answers>({});
   // Запрет перевыбора: выбор — черновик, «Ответить» закрепляет его в answers.
   const [drafts, setDrafts] = useState<Answers>({});
+  /** Вопросы, где показан ответ, принятый раньше из другой вкладки, а не выбранный здесь. */
+  const [earlier, setEarlier] = useState<Record<string, true>>({});
   const [index, setIndex] = useState(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -117,6 +119,12 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
       again.current = true;
       return flushing.current;
     }
+    /** Ответ на вопрос, который уже есть у учителя; undefined — нет или не узнать. */
+    const acceptedAnswer = async (qid: string): Promise<Answer | undefined> => {
+      const saved = await workOpen(token, controller.current?.signal).catch(() => null);
+      const answer = saved?.workId === w.workId ? saved.answers[qid] : undefined;
+      return answerIsEmpty(answer) ? undefined : answer;
+    };
     const run = async () => {
       let failed: unknown = null;
       do {
@@ -135,6 +143,18 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
           } catch (e) {
             if (!alive.current) return;
             if (e instanceof ApiError && !e.retryable && !e.closed) {
+              // При запрете перевыбора ответ мог раньше уйти из другой вкладки: показываем принятый,
+              // а этот снимаем — иначе он навсегда встал бы на пути у «Сдать работу».
+              const accepted = w.lockAnswers ? await acceptedAnswer(qid) : undefined;
+              if (!alive.current) return;
+              if (accepted !== undefined) {
+                if (pending.current[qid] === ans) delete pending.current[qid];
+                updatePending(w.workId, token, { sent: { [qid]: ans } }, safeStorage());
+                setPendingCount(Object.keys(pending.current).length);
+                setAnswers((a) => ({ ...a, [qid]: accepted }));
+                setEarlier((prev) => ({ ...prev, [qid]: true }));
+                continue;
+              }
               if (pending.current[qid] === ans) {
                 rejected.current.add(qid);
                 setAnswerErrors((prev) => ({ ...prev, [qid]: e.message }));
@@ -221,7 +241,7 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
     if (locked) {
       const next = { ...drafts, [qid]: answer };
       setDrafts(next);
-      saveDrafts(work.workId, token, next, safeStorage());
+      saveDrafts(work.workId, token, { [qid]: answer }, safeStorage());
     } else send(qid, answer, now);
   };
 
@@ -336,7 +356,8 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
 
       {isCommitted(q.id) && (
         <div class="note small center-text locked-note">
-          <Icon name="check" size={13} stroke={1.6} /> Ответ принят — изменить его нельзя
+          <Icon name="check" size={13} stroke={1.6} />{" "}
+          {earlier[q.id] ? "Показан ваш прежний ответ: он принят раньше, изменить его нельзя" : "Ответ принят — изменить его нельзя"}
         </div>
       )}
 

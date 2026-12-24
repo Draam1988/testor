@@ -44,7 +44,11 @@ pub fn save(dir: &Path, draft: &Draft) -> AppResult<()> {
     std::fs::create_dir_all(dir)?;
     let target = path(dir, &draft.key);
     let tmp = target.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(draft)?)?;
+    let mut file = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut file, &serde_json::to_vec(draft)?)?;
+    // Без этого после отключения питания на месте черновика мог бы остаться пустой файл.
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, &target)?;
     Ok(())
 }
@@ -64,13 +68,26 @@ pub fn remove(dir: &Path, key: &str) -> AppResult<()> {
 
 /// Черновики ещё не сохранённых тестов (ключ "new:*"), свежие сверху.
 pub fn list_new(dir: &Path) -> AppResult<Vec<DraftInfo>> {
+    list(dir, |key| key.starts_with("new:"))
+}
+
+/// То же и черновики тестов, чьих файлов нет на месте: файл переименовали или перенесли,
+/// и открыть черновик вместе с ним уже нельзя.
+pub fn list_homeless(dir: &Path) -> AppResult<Vec<DraftInfo>> {
+    let mut all = list_new(dir)?;
+    all.extend(list(dir, |key| !key.starts_with("new:") && !Path::new(key).exists())?);
+    all.sort_by_key(|d| std::cmp::Reverse(d.saved_at));
+    Ok(all)
+}
+
+fn list(dir: &Path, wanted: impl Fn(&str) -> bool) -> AppResult<Vec<DraftInfo>> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Ok(Vec::new()) };
     let mut list: Vec<DraftInfo> = entries
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| std::fs::read(e.path()).ok())
         .filter_map(|b| serde_json::from_slice::<Draft>(&b).ok())
-        .filter(|d| d.key.starts_with("new:"))
+        .filter(|d| wanted(&d.key))
         .map(|d| DraftInfo { key: d.key, title: d.title, saved_at: d.saved_at })
         .collect();
     list.sort_by_key(|d| std::cmp::Reverse(d.saved_at));
@@ -123,6 +140,20 @@ mod tests {
         assert_ne!(file_name("/t/a.test"), file_name("/t/b.test"));
         let list = list_new(dir.path()).unwrap();
         assert_eq!(list.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), vec!["new:2", "new:1"]);
+    }
+
+    #[test]
+    fn draft_of_a_renamed_test_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Дроби.test");
+        std::fs::write(&file, b"x").unwrap();
+        let drafts = dir.path().join("drafts");
+        save(&drafts, &draft(file.to_str().unwrap(), "Дроби", 1)).unwrap();
+        save(&drafts, &draft("new:1", "Новый", 2)).unwrap();
+        let titles = || list_homeless(&drafts).unwrap().into_iter().map(|d| d.title).collect::<Vec<_>>();
+        assert_eq!(titles(), ["Новый"]);
+        std::fs::rename(&file, dir.path().join("Дроби 5А.test")).unwrap();
+        assert_eq!(titles(), ["Новый", "Дроби"]);
     }
 
     #[test]

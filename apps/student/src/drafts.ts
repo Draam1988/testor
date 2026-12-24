@@ -19,9 +19,12 @@ export function loadDrafts(workId: string, token: string, storage?: Storage): An
   }
 }
 
-/** Без хранилища (приватный режим) черновики живут только на экране. */
-export function saveDrafts(workId: string, token: string, drafts: Answers, storage?: Storage) {
+/**
+ * Меняет только названные черновики: во второй вкладке могли выбрать свои.
+ * Без хранилища (приватный режим) черновики живут только на экране.
+ */
+export function saveDrafts(workId: string, token: string, changed: Answers, storage?: Storage) {
   try {
-    storage?.setItem(draftsKey(workId, token), JSON.stringify(drafts));
+    storage?.setItem(draftsKey(workId, token), JSON.stringify({ ...loadDrafts(workId, token, storage), ...changed }));
   } catch { /* нет места */ }
 }

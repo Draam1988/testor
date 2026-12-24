@@ -682,3 +682,31 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS review with the key opens by itself only after the work ends")
+
+# ── Запрет перевыбора в двух вкладках: устаревшая показывает принятый ответ и не мешает сдать ──
+api("/dev/end")
+api("/dev/start?mode=open")
+api("/dev/work?lock=1")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    token = join("Две Вкладки")
+    context.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ")")
+    first, second = context.new_page(), context.new_page()
+    for page in (first, second):
+        page.goto(BASE)
+        expect(page.get_by_role("radio").first).to_be_visible()
+    first.get_by_role("radio").nth(0).click()
+    first.get_by_role("button", name="Ответить", exact=True).click()
+    eventually(first, lambda: len(api("/api/work/open", {}, token)["answers"]) == 1)
+    accepted = api("/api/work/open", {}, token)["answers"]
+    second.get_by_role("radio").nth(1).click()
+    second.get_by_role("button", name="Ответить", exact=True).click()
+    eventually(second, lambda: second.evaluate("Object.keys(localStorage).filter(k => k.startsWith('testor.pending')).length") == 0)
+    assert api("/api/work/open", {}, token)["answers"] == accepted
+    second.get_by_role("button", name="Сдать работу", exact=True).click()
+    second.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    expect(second.locator(".grade")).to_be_visible()
+    browser.close()
+api("/dev/end")
+print("PASS stale tab with locked answers shows the accepted one and can submit")

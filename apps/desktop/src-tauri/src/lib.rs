@@ -191,15 +191,22 @@ fn qr_svg(text: String) -> Result<String, String> {
 #[tauri::command]
 fn test_open(app: AppHandle, path: String) -> AppResult<test_file::TestDoc> {
     let doc = test_file::load(&PathBuf::from(&path))?;
-    recent::touch(&app, &path, &doc.title, now_ms())?;
+    remember(&app, &path, &doc.title);
     Ok(doc)
 }
 
 #[tauri::command]
 fn test_save(app: AppHandle, path: String, doc: test_file::TestDoc) -> AppResult<test_file::TestDoc> {
     let saved = test_file::save(&PathBuf::from(&path), &doc, now_ms())?;
-    recent::touch(&app, &path, &saved.title, now_ms())?;
+    remember(&app, &path, &saved.title);
     Ok(saved)
+}
+
+/// Список недавних — удобство: его сбой не должен выглядеть как «тест не открылся» или «не сохранился».
+fn remember(app: &AppHandle, path: &str, title: &str) {
+    if let Err(e) = recent::touch(app, path, title, now_ms()) {
+        eprintln!("список недавних тестов не записан: {e}");
+    }
 }
 
 /// Папка черновиков: рядом с настройками программы.
@@ -224,7 +231,7 @@ fn draft_remove(app: AppHandle, key: String) -> AppResult<()> {
 
 #[tauri::command]
 fn drafts_new(app: AppHandle) -> AppResult<Vec<drafts::DraftInfo>> {
-    drafts::list_new(&drafts_dir(&app)?)
+    drafts::list_homeless(&drafts_dir(&app)?)
 }
 
 /// Удаляет файл теста с диска (журнал проведённых работ не затрагивается — у него своя копия теста).
@@ -240,7 +247,7 @@ fn test_delete(app: AppHandle, path: String) -> AppResult<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(error::AppError::new(format!("Не удалось удалить файл: {e}"))),
     }
-    recent::remove(&app, &path)?;
+    let _ = recent::remove(&app, &path);
     let _ = drafts::remove(&drafts_dir(&app)?, &path);
     Ok(())
 }

@@ -38,7 +38,7 @@ pub struct LessonSummary {
 /// Уроки с работами — для экрана «Журнал».
 pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
     journal
-        .lessons_with_works(500)?
+        .lessons_with_works(u32::MAX)?
         .into_iter()
         .map(|lesson| {
             let works = journal
@@ -450,18 +450,25 @@ pub fn question_history(journal: &Journal, path: &str, current: &TestDoc) -> App
         .filter_map(|(id, _)| journal.work(&id).ok().flatten())
         .collect();
     works.sort_by_key(|w| w.started_at);
-    let Some(last) = works.last().cloned() else { return Ok(Vec::new()) };
-    let last_doc = journal.work_doc(&last.id)?;
-    let last_class = journal.lesson(&last.lesson_id)?.and_then(|l| l.class_name);
+    // В копии работы одинаковые картинки уже сведены к одному id.
+    let mut current = current.clone();
+    current.unify_images();
 
     let mut list: Vec<QuestionHistory> = Vec::new();
     for work in &works {
+        let doc = journal.work_doc(&work.id)?;
+        let class = journal.lesson(&work.lesson_id)?.and_then(|l| l.class_name);
         for stat in crate::reports::question_stats(journal, work)? {
             // Развёрнутый ответ до проверки ни верный, ни неверный.
             let answered = if stat.kind == "essay" { stat.reviewed } else { stat.answered };
             if answered == 0 {
                 continue;
             }
+            // Изменён ли вопрос с последней работы, где он был: сравнение без учёта баллов.
+            let same = |q: &crate::test_file::Question| crate::test_file::Question { points: 0.0, ..q.clone() };
+            let was = doc.questions.iter().find(|q| q.id == stat.id).map(same);
+            let now = current.questions.iter().find(|q| q.id == stat.id).map(same);
+            let changed = was.is_some() && now.is_some() && was != now;
             let share = stat.avg_score.filter(|_| stat.points > 0.0).map(|s| s / stat.points);
             match list.iter_mut().find(|h| h.question_id == stat.id) {
                 Some(h) => {
@@ -475,6 +482,9 @@ pub fn question_history(journal: &Journal, path: &str, current: &TestDoc) -> App
                     h.works += 1;
                     h.answered += answered;
                     h.correct += stat.correct;
+                    h.last_at = work.started_at;
+                    h.last_class = class.clone();
+                    h.changed = changed;
                 }
                 None => list.push(QuestionHistory {
                     question_id: stat.id,
@@ -482,26 +492,12 @@ pub fn question_history(journal: &Journal, path: &str, current: &TestDoc) -> App
                     answered,
                     correct: stat.correct,
                     avg_share: share,
-                    last_at: last.started_at,
-                    last_class: last_class.clone(),
-                    changed: false,
+                    last_at: work.started_at,
+                    last_class: class.clone(),
+                    changed,
                 }),
             }
         }
-    }
-    // Изменён ли вопрос с последней работы: сравнение без учёта баллов.
-    for h in &mut list {
-        let was = last_doc.questions.iter().find(|q| q.id == h.question_id);
-        let now = current.questions.iter().find(|q| q.id == h.question_id);
-        h.changed = match (was, now) {
-            (Some(a), Some(b)) => {
-                let (mut a, mut b) = (a.clone(), b.clone());
-                a.points = 0.0;
-                b.points = 0.0;
-                a != b
-            }
-            _ => false,
-        };
     }
     // Вопросов, которых больше нет в файле, показывать некуда.
     list.retain(|h| current.questions.iter().any(|q| q.id == h.question_id));

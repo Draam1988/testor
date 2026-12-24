@@ -146,7 +146,7 @@ export function History() {
           )}
         </>
       ) : (
-        <WorksFeed lessons={lessons} deleting={deleting} onDeleteLesson={deleteLesson} onOpenWork={setWorkId} />
+        <WorksFeed lessons={lessons} classes={classes} deleting={deleting} onDeleteLesson={deleteLesson} onOpenWork={setWorkId} />
       )}
 
       {copiesOpen && (
@@ -186,25 +186,31 @@ export function History() {
 /** Лента всех работ: поиск по названию, фильтры по классу и предмету. */
 function WorksFeed({
   lessons,
+  classes,
   deleting,
   onDeleteLesson,
   onOpenWork,
 }: {
   lessons: LessonSummary[] | null;
+  classes: JournalClass[];
   deleting: boolean;
   onDeleteLesson: (l: LessonSummary) => void;
   onOpenWork: (workId: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [classFilter, setClassFilter] = useState("все");
+  const [classFilter, setClassFilter] = useState("");
   const [subject, setSubject] = useState("");
 
-  const classNames = [...new Set((lessons ?? []).map(({ lesson }) => lesson.className ?? "Без класса"))];
+  // По id, а не по имени: удалённый «5А» и новый «5А» — разные классы.
+  const classOf = (l: LessonSummary["lesson"]) => l.classId ?? "нет";
+  const isRemoved = (l: LessonSummary["lesson"]) => !!classes.find((c) => c.id === l.classId)?.removed;
+  const feedClasses = new Map((lessons ?? []).map(({ lesson: l }) => [classOf(l), l.className ? `${l.className}${isRemoved(l) ? " (удалён)" : ""}` : "Без класса"]));
+  const selectedClass = feedClasses.has(classFilter) ? classFilter : "";
   const allWorks = (lessons ?? []).flatMap(({ works }) => works);
   const selectedSubject = allWorks.some((w) => subjectKey(w.subject) === subject) ? subject : "";
   const q = query.trim().toLowerCase();
   const filtered = (lessons ?? []).flatMap((summary) => {
-    if (classFilter !== "все" && (summary.lesson.className ?? "Без класса") !== classFilter) return [];
+    if (selectedClass && classOf(summary.lesson) !== selectedClass) return [];
     const visibleWorks = summary.works.filter((w) => !selectedSubject || subjectKey(w.subject) === selectedSubject);
     if (!visibleWorks.length || (q && !visibleWorks.some((w) => w.work.title.toLowerCase().includes(q)))) return [];
     return [{ summary, visibleWorks }];
@@ -219,11 +225,11 @@ function WorksFeed({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <select className="select" value={classFilter} onChange={(e) => setClassFilter(e.target.value)}>
-          <option value="все">Все классы</option>
-          {classNames.map((n) => (
-            <option key={n} value={n}>
-              {n}
+        <select className="select" value={selectedClass} onChange={(e) => setClassFilter(e.target.value)}>
+          <option value="">Все классы</option>
+          {[...feedClasses].map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
             </option>
           ))}
         </select>
@@ -239,7 +245,10 @@ function WorksFeed({
           <div key={lesson.id} className="jr-lesson">
             <div className="jr-head">
               <span className="jr-date">{dateTime(lesson.startedAt)}</span>
-              <span className="muted">{lesson.className ?? "открытый урок"}</span>
+              <span className="muted">
+                {lesson.className ?? "открытый урок"}
+                {isRemoved(lesson) && <span className="small"> удалён</span>}
+              </span>
               <span className={lesson.endedAt ? "italic small muted" : "italic small ok-text"}>
                 {lesson.endedAt ? "завершён" : "идёт сейчас"}
               </span>
@@ -419,7 +428,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
   const dist = [5, 4, 3, 2].map((g) => [g, graded.filter((x) => x.grade === g).length] as const);
 
   return (
-    <div className="page">
+    <div className="page results">
       {error && <div className="alert">{error}</div>}
       {r && (
         <>
