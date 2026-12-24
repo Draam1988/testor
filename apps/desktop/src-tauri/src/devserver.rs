@@ -15,6 +15,8 @@
 //!   (у /dev/work ещё results=immediate|manual|never, show=1 — показывать правильные,
 //!    lock=1 — запрет перевыбора, nodl=1 — без сохранения разбора картинкой)
 //!   /dev/release                  открыть результаты
+//!   /dev/phone                    страница для телефона: все сигналы ухода и связи
+//!   /dev/signals                  что прислали телефоны, таблицей (&clear=1 — стереть)
 
 use crate::journal::Journal;
 use crate::lessons::LessonMode;
@@ -236,7 +238,8 @@ pub fn run() {
             .route(
                 "/dev/view",
                 get(move || async move { Json(serde_json::to_value(lesson_view(&j, &r).ok().flatten()).unwrap_or_default()) }),
-            );
+            )
+            .merge(signals_routes());
 
         tokio::spawn(deadline_watcher(journal.clone(), room.clone()));
         let app = dev.merge(router(ServerCtx { app: None, journal, room }));
@@ -246,6 +249,51 @@ pub fn run() {
             .await
             .expect("serve");
     });
+}
+
+/// Проверка на настоящих телефонах, какие сигналы они дают (docs/ai/integrity.md, матрица).
+fn signals_routes() -> Router {
+    type Signals = Arc<std::sync::Mutex<Vec<(u64, serde_json::Value)>>>;
+    let saved = Signals::default();
+    let received = saved.clone();
+    Router::new()
+        .route("/dev/phone", get(|| async { axum::response::Html(include_str!("devsignals.html")) }))
+        .route(
+            "/dev/signals",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let mut list = saved.lock().unwrap_or_else(|e| e.into_inner());
+                if q.contains_key("clear") {
+                    list.clear();
+                }
+                signals_table(&list)
+            })
+            .post(move |Json(events): Json<Vec<serde_json::Value>>| async move {
+                let mut list = received.lock().unwrap_or_else(|e| e.into_inner());
+                for e in events {
+                    // Ответ мог потеряться: повтор не записывается дважды.
+                    if list.len() < 50_000 && !list.iter().any(|(_, old)| old["id"] == e["id"]) {
+                        list.push((now_ms(), e));
+                    }
+                }
+            }),
+        )
+}
+
+/// Таблица с табуляцией — вставляется в электронную таблицу. «Задержка» — от события до получения.
+fn signals_table(list: &[(u64, serde_json::Value)]) -> String {
+    let mut out = String::from("телефон\tдействие\tзагрузка\tвремя\tсчётчик\tзадержка\tсобытие\tвидимость\tфокус\tonLine\tсеть\tразмер\tподробности\n");
+    for (received, e) in list {
+        let cell = |key: &str| match &e[key] {
+            serde_json::Value::String(s) => s.replace(['\t', '\n', '\r'], " "),
+            serde_json::Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        let delay = *received as i64 - e["at"].as_i64().unwrap_or_default();
+        let row = ["phone", "step", "load", "at", "mono"].map(cell).join("\t");
+        let rest = ["kind", "visible", "focus", "online", "net", "size", "more"].map(cell).join("\t");
+        out.push_str(&format!("{row}\t{delay}\t{rest}\n"));
+    }
+    out
 }
 
 /// Демо-тест: оба типа вопросов и картинка.

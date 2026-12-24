@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Проверка сигналов телефона</title>
+<style>
+  body { font: 16px/1.4 system-ui, sans-serif; margin: 0; padding: 12px; }
+  input, button, textarea { font: inherit; padding: 8px; margin: 4px 0; box-sizing: border-box; }
+  input, textarea { width: 100%; }
+  button.on { background: #1b5e20; color: #fff; }
+  pre { font-size: 12px; white-space: pre-wrap; word-break: break-word; border-top: 1px solid #999; padding-top: 8px; }
+</style>
+<h1 style="font-size: 20px">Проверка сигналов телефона</h1>
+<label>Телефон и браузер <input id="phone" placeholder="Например: iPhone 12, iOS 17, Safari" /></label>
+<label>Действие, которое сейчас проверяется <input id="step" placeholder="Например: другое приложение на 5 с" /></label>
+<button id="mark">Начинаю действие</button>
+<label>Адрес в интернете для проверки (пусто — не проверять) <input id="url" inputmode="url" placeholder="https://…" /></label>
+<button id="probe">Проверить интернет сейчас</button>
+<button id="video">Не гасить экран (беззвучное видео)</button>
+<label>Поле ввода: проверить, что даёт клавиатура <textarea id="text" rows="2"></textarea></label>
+<div id="status"></div>
+<pre id="log"></pre>
+<script>
+  // Работает без сборки и в Safari iOS 15. Очередь — в localStorage: события сна и выгрузки доходят позже.
+  var KEY = "testor.signals", load = Math.random().toString(36).slice(2, 8), n = 0, sending = false, memory = [];
+  var $ = function (id) { return document.getElementById(id); };
+  ["phone", "step", "url"].forEach(function (id) {
+    try { $(id).value = localStorage.getItem(KEY + "." + id) || ""; } catch (e) {}
+    $(id).oninput = function () { try { localStorage.setItem(KEY + "." + id, $(id).value); } catch (e) {} };
+  });
+  function read() { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return memory; } }
+  function write(q) { memory = q; try { localStorage.setItem(KEY, JSON.stringify(q)); } catch (e) {} }
+
+  function log(kind, more) {
+    var e = {
+      id: load + "-" + ++n, load: load, kind: kind, phone: $("phone").value, step: $("step").value,
+      at: Date.now(), mono: Math.round(performance.now()),
+      visible: document.visibilityState, focus: document.hasFocus(), online: navigator.onLine,
+      size: innerWidth + "×" + innerHeight, more: more === undefined ? "" : String(more)
+    };
+    if (window.visualViewport) e.size += " / " + Math.round(visualViewport.width) + "×" + Math.round(visualViewport.height);
+    if (navigator.connection) e.net = navigator.connection.type || navigator.connection.effectiveType;
+    write(read().concat(e).slice(-500));
+    $("log").textContent = new Date(e.at).toLocaleTimeString() + " " + kind + " " + e.visible + (e.focus ? "" : ", без фокуса") + " " + e.more + "\n" + $("log").textContent.slice(0, 6000);
+    send();
+  }
+  function send() {
+    var q = read().slice(0, 50);
+    if (sending || !q.length) return;
+    sending = true;
+    var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 5000);
+    fetch("/dev/signals", { method: "POST", keepalive: true, signal: stop.signal, headers: { "content-type": "application/json" }, body: JSON.stringify(q) })
+      .then(function (r) {
+        if (!r.ok) throw 0;
+        var done = q.map(function (e) { return e.id; });
+        write(read().filter(function (e) { return done.indexOf(e.id) < 0; }));
+        $("status").textContent = "Сервер на связи";
+      })
+      .catch(function () { $("status").textContent = "Нет связи с сервером, событий в очереди: " + read().length; })
+      .then(function () { clearTimeout(timer); sending = false; });
+  }
+  setInterval(send, 2000);
+
+  document.addEventListener("visibilitychange", function () { log("visibilitychange"); if (document.visibilityState === "visible") probe("после возврата"); });
+  ["freeze", "resume", "fullscreenchange"].forEach(function (k) { document.addEventListener(k, function () { log(k); }); });
+  ["pagehide", "pageshow"].forEach(function (k) { addEventListener(k, function (e) { log(k, e.persisted ? "из памяти" : ""); }); });
+  ["blur", "focus", "online", "offline", "beforeunload"].forEach(function (k) { addEventListener(k, function () { log(k); }); });
+  if (navigator.connection) navigator.connection.addEventListener("change", function () { log("connection"); });
+  var resizeTimer = 0;
+  function resized() { clearTimeout(resizeTimer); resizeTimer = setTimeout(function () { log("resize"); }, 300); }
+  addEventListener("resize", resized);
+  if (window.visualViewport) visualViewport.addEventListener("resize", resized);
+  $("text").onfocus = function () { log("поле: фокус"); };
+  $("text").onblur = function () { log("поле: без фокуса"); };
+
+  // Таймер стоит, пока страница заморожена: пропуск виден и тогда, когда событий не было.
+  var lastWall = Date.now(), lastMono = performance.now();
+  setInterval(function () {
+    var wall = Date.now() - lastWall, mono = performance.now() - lastMono;
+    lastWall = Date.now(); lastMono = performance.now();
+    if (wall > 3000 || mono > 3000 || Math.abs(wall - mono) > 1000) log("пауза таймера", "часы " + Math.round(wall) + " мс, счётчик " + Math.round(mono) + " мс");
+  }, 1000);
+
+  function probe(why) {
+    var url = $("url").value.trim();
+    if (!/^https:\/\//.test(url)) return;
+    var stop = new AbortController(), started = performance.now();
+    var timer = setTimeout(function () { stop.abort(); }, 4000);
+    var took = function () { return why + ", " + Math.round(performance.now() - started) + " мс"; };
+    fetch(url + (url.indexOf("?") < 0 ? "?" : "&") + "t=" + Date.now(), { mode: "no-cors", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: stop.signal })
+      .then(function () { log("интернет ЕСТЬ", took()); }, function () { log("интернет: нет ответа", took()); })
+      .then(function () { clearTimeout(timer); });
+  }
+  setInterval(function () { if (document.visibilityState === "visible") probe("по таймеру"); }, 15000);
+  $("probe").onclick = function () { probe("по кнопке"); };
+  $("mark").onclick = function () { log("НАЧАЛО: " + $("step").value); };
+
+  // Wake Lock по http:// недоступен. Обход: беззвучное видео с холста, запущенное касанием.
+  $("video").onclick = function () {
+    try {
+      var c = document.createElement("canvas"), v = document.createElement("video");
+      c.width = c.height = 16;
+      var ctx = c.getContext("2d"), t = 0;
+      setInterval(function () { ctx.fillStyle = t++ % 2 ? "#000" : "#111"; ctx.fillRect(0, 0, 16, 16); }, 500);
+      v.muted = true; v.setAttribute("playsinline", ""); v.srcObject = c.captureStream(2);
+      v.style.cssText = "position:fixed;width:1px;height:1px;opacity:.01"; document.body.appendChild(v);
+      v.play().then(function () { log("видео идёт"); $("video").className = "on"; }, function (e) { log("видео не запустилось", e); });
+    } catch (e) { log("видео не поддерживается", e); }
+  };
+  log("загрузка", navigator.userAgent + "; secure=" + window.isSecureContext + "; wakeLock=" + ("wakeLock" in navigator));
+</script>
+</html>

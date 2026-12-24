@@ -46,7 +46,7 @@ cd apps/desktop/src-tauri && cargo run --locked --features devserver --bin devse
 uv run --with playwright python tests/browser_regressions.py
 ```
 
-Порт 8765 один на машину: прогоны не параллелить. Действия учителя — GET-адреса `/dev/…`: `start?mode=named|open`, `end`, `work?timer=2&shuffle=1`, `work_end`, `extend?min=1`, `release`, `kick?name=`, `wake`, `newcode`, `room`, `view` (состояние пульта в JSON). Все маршруты — `devserver.rs`.
+Порт 8765 один на машину: прогоны не параллелить. Действия учителя — GET-адреса `/dev/…`: `start?mode=named|open`, `end`, `work?timer=2&shuffle=1`, `work_end`, `extend?min=1`, `release`, `kick?name=`, `wake`, `newcode`, `room`, `view` (состояние пульта в JSON). Сигналы телефона: страница `phone`, записанное — `signals`. Все маршруты — `devserver.rs`.
 
 ## Чего автоматика не проверяет
 
