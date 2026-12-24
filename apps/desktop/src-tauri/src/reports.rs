@@ -100,6 +100,10 @@ pub struct LateReport {
     pub received_at: u64,
     /// К этому моменту ученик уже открывал разбор с верными ответами.
     pub after_report: bool,
+    /// К этому моменту разбор этой работы уже открывал кто-то из класса.
+    pub after_class_report: bool,
+    /// Через сколько после конца попытки пришёл ответ.
+    pub delay_ms: u64,
     /// None — учитель ещё не решил.
     pub accepted: Option<bool>,
 }
@@ -235,6 +239,8 @@ pub fn late_reports(journal: &Journal, work: &Work, attempt: &Attempt) -> AppRes
                 question: question_report(q, number, attempt, Some(late.answer), None, true),
                 received_at: late.received_at,
                 after_report: late.after_report,
+                after_class_report: late.after_class_report,
+                delay_ms: late.received_at.saturating_sub(attempt.submitted_at.unwrap_or(late.received_at)),
                 accepted: late.accepted,
             })
         })

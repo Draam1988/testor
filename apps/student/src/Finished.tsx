@@ -35,6 +35,8 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
 
   useEffect(() => {
     if (!work.resultsAvailable) { setReport(null); return; }
+    // Сначала уходят задержавшиеся ответы: после открытого разбора учитель не сможет им верить.
+    if (unsent) return;
     let alive = true;
     let retry: ReturnType<typeof setTimeout>;
     const load = () => workResult(token).then((result) => {
@@ -46,7 +48,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
     });
     load();
     return () => { alive = false; clearTimeout(retry); };
-  }, [work.id, work.resultsAvailable, work.pendingReview, token, revision]);
+  }, [work.id, work.resultsAvailable, work.pendingReview, token, revision, unsent > 0]);
 
   const lateNote = <LateNote late={work.lateAnswers} waiting={unsent} />;
   // Пока учитель проверяет развёрнутые ответы, оценки нет: она появится сама.
@@ -66,7 +68,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
         </div>
         <div class="rule" />
         <p class="lead">
-          {closed ? "Работа сдана автоматически: засчитаны ответы, которые вы успели дать." : "Ответы приняты."}
+          {closed ? "Работа сдана автоматически: засчитаны ответы, которые успели дойти." : "Ответы приняты."}
           {waiting && " Развёрнутые ответы проверяет учитель — результат появится здесь."}
           {!waiting && work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
         </p>

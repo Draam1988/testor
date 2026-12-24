@@ -315,3 +315,36 @@ for ending, told in (("/dev/work_end", "Пришли после конца ра�
         assert entry["progress"]["lateAnswers"] == 1 and entry["progress"]["score"] == 0, entry["progress"]
 api("/dev/end")
 print("PASS late answers reach the teacher, are not counted and the pupil is told")
+
+# ── Пока ответ отправляется, ученику не говорят, что страницу можно закрыть; пометка переживает перезагрузку ──
+api("/dev/start?mode=open")
+api("/dev/work?results=immediate&show=1")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    token = join("Медленный Ответ")
+    page.goto(BASE)
+    page.evaluate("t => localStorage.setItem('testor.token', t)", token)
+    page.reload()
+    expect(page.locator(".work")).to_be_visible()
+    order = []
+    held = []
+    page.on("request", lambda r: order.append(r.url.rsplit("/", 1)[-1]) if "/api/work/" in r.url else None)
+    page.route("**/api/work/answer", lambda route: route.abort())
+    page.route("**/api/work/late", lambda route: held.append(route))
+    page.get_by_role("radio").first.click()
+    page.wait_for_timeout(200)
+    api("/dev/work_end")
+    eventually(page, lambda: held)
+    expect(page.get_by_text("Не ушли до конца работы ответы: 1")).to_be_visible()
+    page.wait_for_timeout(500)
+    assert "result" not in order, "разбор запрошен раньше, чем ушли ответы"
+    held[0].continue_()
+    expect(page.locator(".result-head")).to_be_visible(timeout=10000)
+    api("/dev/end")
+    expect(page.get_by_text("Урок завершён")).to_be_visible(timeout=10000)
+    page.reload()
+    expect(page.get_by_text("Пришли после конца работы ответы: 1")).to_be_visible(timeout=10000)
+    browser.close()
+print("PASS slow late delivery: no early goodbye, no early report, note survives reload")

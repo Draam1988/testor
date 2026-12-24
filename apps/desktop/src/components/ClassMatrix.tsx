@@ -40,9 +40,13 @@ export function ClassMatrix({
   const [exportError, setExportError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  useEffect(() => setData(null), [classId]);
+
+  // Пока открыта работа ученика, учитель мог изменить балл: после закрытия матрица перечитывается.
+  const reading = detail !== null;
   useEffect(() => {
+    if (reading) return;
     let alive = true;
-    setData(null);
     historyClass(classId)
       .then((d) => {
         if (alive) {
@@ -54,7 +58,7 @@ export function ClassMatrix({
     return () => {
       alive = false;
     };
-  }, [classId]);
+  }, [classId, reading]);
 
   const selectedSubject = data?.columns.some((c) => subjectKey(c.subject) === subject) ? subject : "";
   const { columns, groups } = useMemo(() => {
@@ -168,13 +172,14 @@ export function ClassMatrix({
                     cell.percent !== null ? `${Math.round(cell.percent)}%` : null,
                     cell.variant ?? null,
                     cell.pendingReview ? "есть непроверенные ответы" : null,
+                    cell.lateAnswers > 0 ? `пришло после конца работы: ${cell.lateAnswers}` : null,
                   ]
                     .filter(Boolean)
                     .join(" · ");
                   return (
                     <td key={c.workId} className="jm-cell">
                       <button
-                        className={`jm-grade g${cell.grade ?? 0}${cell.pendingReview ? " pending" : ""}`}
+                        className={`jm-grade g${cell.grade ?? 0}${cell.pendingReview || cell.lateAnswers > 0 ? " pending" : ""}`}
                         title={title}
                         onClick={() => setDetail({ workId: c.workId, participantId: cell.participantId })}
                       >

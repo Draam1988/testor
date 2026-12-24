@@ -17,6 +17,8 @@ pub struct LateAnswer {
     pub received_at: u64,
     /// К этому моменту ученик уже открывал разбор с верными ответами.
     pub after_report: bool,
+    /// К этому моменту разбор этой работы уже открывал кто-то из класса.
+    pub after_class_report: bool,
     /// None — учитель ещё не решил.
     pub accepted: Option<bool>,
 }
@@ -82,14 +84,24 @@ impl Journal {
     pub fn late_answers(&self, attempt_id: &str) -> AppResult<Vec<LateAnswer>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT question_id, option_ids, received_at, after_report, accepted FROM late_answers WHERE attempt_id = ?1",
+            "SELECT question_id, option_ids, received_at, after_report, accepted,
+                    received_at >= (SELECT MIN(o.report_seen_at) FROM attempts o
+                                    JOIN attempts mine ON mine.work_id = o.work_id WHERE mine.id = attempt_id)
+             FROM late_answers WHERE attempt_id = ?1",
         )?;
         let rows = stmt.query_map([attempt_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?, r.get::<_, Option<bool>>(5)?))
         })?;
         rows.map(|row| {
-            let (question_id, json, received_at, after_report, accepted) = row?;
-            Ok(LateAnswer { question_id, answer: serde_json::from_str(&json)?, received_at: received_at as u64, after_report, accepted })
+            let (question_id, json, received_at, after_report, accepted, after_class) = row?;
+            Ok(LateAnswer {
+                question_id,
+                answer: serde_json::from_str(&json)?,
+                received_at: received_at as u64,
+                after_report,
+                after_class_report: after_class.unwrap_or(false),
+                accepted,
+            })
         })
         .collect()
     }
@@ -112,30 +124,40 @@ impl Journal {
         )?)
     }
 
-    /// Решение учителя по всем поздним ответам попытки. Засчитанные становятся обычными
-    /// ответами, балл пересчитывается; отклонённые можно засчитать позже, обратно — нельзя.
-    pub fn decide_late_answers(&self, work_id: &str, participant_id: &str, accept: bool) -> AppResult<()> {
+    /// Решение учителя по одному позднему ответу. Только по тому, что он видел: пока открыта
+    /// работа ученика, могли прийти новые. Засчитанный заменяет прежний ответ на вопрос, балл
+    /// пересчитывается; отклонённый можно засчитать позже, обратно — нельзя.
+    pub fn decide_late_answer(&self, work_id: &str, participant_id: &str, question_id: &str, accept: bool) -> AppResult<()> {
         self.atomic(|| {
             let attempt = self.attempt(work_id, participant_id)?.ok_or_else(|| AppError::new("У ученика нет работы"))?;
-            if accept {
+            let changed = self.conn().execute(
+                "UPDATE late_answers SET accepted = ?3 WHERE attempt_id = ?1 AND question_id = ?2 AND accepted IS NOT 1",
+                params![attempt.id, question_id, accept],
+            )?;
+            if accept && changed > 0 {
                 // Прежняя оценка учителя относилась к прежнему тексту ответа.
                 self.conn().execute(
                     "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at)
                      SELECT attempt_id, question_id, option_ids, received_at FROM late_answers
-                     WHERE attempt_id = ?1 AND accepted IS NOT 1
+                     WHERE attempt_id = ?1 AND question_id = ?2
                      ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = excluded.option_ids,
                        answered_at = excluded.answered_at, manual_score = NULL, comment = NULL, reviewed_at = NULL",
-                    [&attempt.id],
+                    [&attempt.id, question_id],
                 )?;
                 let score = self.attempt_score(&*self.work_doc(work_id)?, &attempt.id)?;
                 self.conn().execute("UPDATE attempts SET score = ?2 WHERE id = ?1", params![attempt.id, score])?;
             }
-            self.conn().execute(
-                "UPDATE late_answers SET accepted = ?2 WHERE attempt_id = ?1 AND accepted IS NOT 1",
-                params![attempt.id, accept],
-            )?;
             Ok(())
         })
+    }
+
+    #[cfg(test)]
+    pub fn decide_late_answers(&self, work_id: &str, participant_id: &str, accept: bool) -> AppResult<()> {
+        let attempt = self.attempt(work_id, participant_id)?.unwrap();
+        for late in self.late_answers(&attempt.id)? {
+            self.decide_late_answer(work_id, participant_id, &late.question_id, accept)?;
+        }
+        Ok(())
     }
 
     /// Ученик получил разбор с верными ответами: поздний ответ после этого — уже не самостоятельный.
@@ -254,5 +276,74 @@ mod tests {
         s.j.delete_work(&s.w.id).unwrap();
         let left: i64 = s.j.conn().query_row("SELECT COUNT(*) FROM late_answers", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn decision_touches_only_the_shown_answer() {
+        let s = setup(WorkSettings::default());
+        let doc = sample_doc();
+        let other = doc.questions.iter().find(|q| q.id != s.right.0 && !q.options.is_empty()).unwrap();
+        let wrong = Answer::Choice(vec![other.options.iter().find(|o| !o.correct).unwrap().id.clone()]);
+        s.j.end_work(&s.w.id, 1300).unwrap();
+        late(&s, 1400);
+        s.j.save_late_answers(&s.p, &s.w.id, &HashMap::from([(other.id.clone(), wrong)]), 1500).unwrap();
+        s.j.decide_late_answer(&s.w.id, &s.p.id, &s.right.0, true).unwrap();
+        assert_eq!(s.j.late_undecided(&s.a.id).unwrap(), 1);
+        assert_eq!(s.j.answers(&s.a.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn report_seen_by_a_classmate_is_marked() {
+        let s = setup(WorkSettings::default());
+        let lesson = s.j.active_lesson().unwrap().unwrap();
+        let req = JoinRequest { lesson_id: lesson.id, student_id: None, name: Some("Петров".into()), code: Some(lesson.join_code) };
+        let friend = s.j.join_lesson(&req, 1100).unwrap().participant;
+        let fa = s.j.open_attempt(&s.w, &friend.id, 1100).unwrap();
+        s.j.end_work(&s.w.id, 1300).unwrap();
+        s.j.mark_report_seen(&fa.id, 1350).unwrap();
+        late(&s, 1400);
+        let l = s.j.late_answers(&s.a.id).unwrap().remove(0);
+        assert_eq!((l.after_report, l.after_class_report), (false, true));
+    }
+
+    #[test]
+    fn journal_and_excel_show_undecided_answers() {
+        let s = setup(WorkSettings::default());
+        s.j.end_lesson(&s.w.lesson_id, 1300).unwrap();
+        late(&s, 1400);
+        let undecided = || {
+            let cell = crate::history::class_journal(&s.j, None).unwrap().cells[0].late_answers;
+            let summary = crate::history::overview(&s.j).unwrap()[0].works[0].late;
+            (cell, summary)
+        };
+        assert_eq!(undecided(), (1, 1));
+        s.j.decide_late_answer(&s.w.id, &s.p.id, &s.right.0, false).unwrap();
+        assert_eq!(undecided(), (0, 0));
+    }
+
+    #[test]
+    fn late_matching_uses_phone_ids_and_bounds_size() {
+        let j = Journal::in_memory().unwrap();
+        let l = j.start_lesson(LessonMode::Open, None, None, 1000).unwrap();
+        let req = JoinRequest { lesson_id: l.id.clone(), student_id: None, name: Some("Иванов".into()), code: Some(l.join_code.clone()) };
+        let p = j.join_lesson(&req, 1000).unwrap().participant;
+        let mut doc = sample_doc();
+        let q = crate::works::tests::matching_question();
+        doc.questions = vec![q.clone()];
+        let w = j.start_work(&l.id, &doc, None, &Default::default(), None, 1000).unwrap();
+        let a = j.open_attempt(&w, &p.id, 1100).unwrap();
+        let phone = crate::matching_public::aliases(&j, &a, &q).unwrap();
+        j.end_work(&w.id, 1300).unwrap();
+        let send = |answer: Answer| j.save_late_answers(&p, &w.id, &HashMap::from([(q.id.clone(), answer)]), 1400).unwrap();
+        let canonical = crate::works::tests::map(&[("p1", "p1"), ("p2", "p2")]);
+        assert_eq!(send(canonical.clone()), LateOutcome::Stored(0), "настоящие id телефону неизвестны");
+        let mut answer = canonical;
+        crate::matching_public::encode_answer(&mut answer, &phone);
+        let Answer::Map(mut junk) = answer.clone() else { unreachable!() };
+        junk.insert("выдумано".into(), String::new());
+        assert_eq!(send(Answer::Map(junk)), LateOutcome::Stored(0));
+        assert_eq!(send(answer), LateOutcome::Stored(1));
+        j.decide_late_answer(&w.id, &p.id, &q.id, true).unwrap();
+        assert_eq!(j.attempt(&w.id, &p.id).unwrap().unwrap().score, Some(2.0));
     }
 }

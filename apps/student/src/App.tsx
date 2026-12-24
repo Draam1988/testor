@@ -24,6 +24,8 @@ export function App() {
   useActivity(token, state?.work?.id ?? null, !!state?.work?.active && state.work.myStatus === "in_progress", clockOffset);
   const openWork = state?.me && state.work?.active && (state.work.myStatus === null || state.work.myStatus === "in_progress") ? state.work.id : null;
   const late = useLateAnswers(token, openWork, state !== null, refresh);
+  /** Доставленное по другим работам: у текущей число знает сервер. */
+  const earlier = Object.entries(late.delivered).reduce((n, [id, k]) => (id === state?.work?.id ? n : n + k), 0);
   // Был ли ученик в уроке — чтобы после завершения показать «урок завершён», а не «ещё не начался».
   const [wasInLesson, setWasInLesson] = useState(loadWasInLesson);
 
@@ -54,7 +56,7 @@ export function App() {
           <h1>Урок завершён</h1>
           <div class="rule" />
           <p class="lead">{late.waiting ? "Не закрывайте страницу: отправляем ответы, которые не успели уйти." : "Спасибо. Страницу можно закрыть."}</p>
-          <LateNote late={late.notCounted} waiting={0} />
+          <LateNote late={earlier} waiting={0} />
         </div>
       ) : (
         <div class="state">
@@ -146,6 +148,7 @@ export function App() {
         {(state || loadError) && <span class={offline ? "net off" : "net"}>{offline ? "нет связи" : "на связи"}</span>}
       </header>
       {body()}
+      {state?.lesson && !openWork && !(state.me && state.work?.myStatus) && <LateNote title="Прошлая работа. " late={earlier} waiting={late.waiting} />}
       {wakeAt > 0 && <WakeUp key={wakeAt} />}
     </main>
   );

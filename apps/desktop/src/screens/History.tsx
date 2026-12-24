@@ -223,6 +223,7 @@ function WorksFeed({
                 </span>
                 <span className="muted">
                   писали {w.participants} · сдали {w.finished}
+                  {w.late > 0 && <span className="warn-text" title="Ответы пришли после конца работы — решите, засчитать ли"> · после конца: {w.late}</span>}
                 </span>
                 <span className="jr-avg">
                   {w.avgPercent === null ? (

@@ -12,6 +12,7 @@ let lesson: any = null;
 let work: any = null;
 let works: any[] = [];
 const participants: { id: string; studentId: string | null; name: string; presence: string; warnings: number }[] = [];
+const lateDecisions: Record<string, boolean> = {};
 const roomCodes: { id: string; code: string; label: string; createdAt: number; lastUsedAt: number | null }[] = [];
 const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
@@ -197,6 +198,9 @@ const handlers: Record<string, (args: any) => unknown> = {
       reviewed: 0,
       avgScore: null,
     })),
+  late_answer_decide: ({ questionId, accept }) => {
+    lateDecisions[questionId] = accept;
+  },
   attempt_detail: ({ participantId }) => {
     const p = participants.find((p) => p.id === participantId);
     return {
@@ -209,7 +213,19 @@ const handlers: Record<string, (args: any) => unknown> = {
       percent: (100 * (work.maxScore - 1)) / work.maxScore,
       grade: 4,
       warnings: p?.warnings ?? 0,
-      late: [],
+      // Поздний ответ на первый вопрос заменил бы данный вовремя, на второй — новый.
+      late: work.doc.questions.slice(0, 2).map((q: any, i: number) => ({
+        receivedAt: Date.now(),
+        delayMs: (i + 1) * 45 * 60_000,
+        afterReport: i === 0,
+        afterClassReport: true,
+        accepted: lateDecisions[q.id] ?? null,
+        question: {
+          number: i + 1, id: q.id, type: q.type, text: q.text, imageId: null, points: q.points, earned: 0, answered: true,
+          isCorrect: false, review: null, pending: false, parts: null, given: null, key: null,
+          options: q.options.map((o: any, k: number) => ({ id: o.id, text: o.text, imageId: null, chosen: k === 1, correct: o.correct })),
+        },
+      })),
       questions: work.doc.questions.map((q: any, i: number) => ({
         number: i + 1,
         id: q.id,
@@ -218,7 +234,7 @@ const handlers: Record<string, (args: any) => unknown> = {
         imageId: null,
         points: q.points,
         earned: i === 0 ? q.points : 0,
-        answered: true,
+        answered: i === 0,
         isCorrect: i === 0,
         review: null,
         pending: false,
@@ -308,12 +324,12 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
   history_overview: () =>
     lesson && work
-      ? [{ lesson: { ...lesson, endedAt: null }, works: [{ work, subject: work.doc.subject.trim(), participants: 3, finished: 2, avgPercent: 72.5 }] }]
+      ? [{ lesson: { ...lesson, endedAt: null }, works: [{ work, subject: work.doc.subject.trim(), participants: 3, finished: 2, pending: 0, late: 1, avgPercent: 72.5 }] }]
       : [],
   history_class: ({ classId }) => {
     const row = (id: string, name: string) => ({ id, name });
     const cell = (rowId: string, workId: string, patch: Partial<any> = {}) => ({
-      rowId, workId, participantId: `p-${rowId}`, grade: 4, score: 2, percent: 75, status: "submitted", pendingReview: false, variant: null, ...patch,
+      rowId, workId, participantId: `p-${rowId}`, grade: 4, score: 2, percent: 75, status: "submitted", pendingReview: false, lateAnswers: 0, variant: null, ...patch,
     });
     return {
       className: classId ? classes.find((c) => c.id === classId)?.name ?? "5А" : null,

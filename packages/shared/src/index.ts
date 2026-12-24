@@ -582,6 +582,10 @@ export interface LateReport {
   receivedAt: number;
   /** К этому моменту ученик уже открывал разбор с верными ответами. */
   afterReport: boolean;
+  /** К этому моменту разбор этой работы уже открывал кто-то из класса. */
+  afterClassReport: boolean;
+  /** Через сколько после конца попытки пришёл ответ. */
+  delayMs: number;
   /** null — учитель ещё не решил. */
   accepted: boolean | null;
 }
@@ -658,6 +662,8 @@ export interface WorkSummary {
   avgPercent: number | null;
   /** Сколько учеников ждут проверки развёрнутых ответов. */
   pending: number;
+  /** У скольких учеников есть нерешённые ответы после конца работы. */
+  late: number;
 }
 
 export interface LessonSummary {
@@ -699,6 +705,8 @@ export interface JournalCell {
   percent: number | null;
   status: AttemptStatus;
   pendingReview: boolean;
+  /** Нерешённые ответы после конца работы: оценка может измениться. */
+  lateAnswers: number;
   variant: string | null;
 }
 

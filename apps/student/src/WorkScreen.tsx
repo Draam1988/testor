@@ -87,8 +87,10 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
       return flushing.current;
     }
     const run = async () => {
+      let failed: unknown = null;
       do {
         again.current = false;
+        failed = null;
         for (const [qid, ans] of Object.entries(pending.current)) {
           if (!alive.current) return;
           if (rejected.current.has(qid)) continue;
@@ -103,6 +105,8 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
               }
               continue;
             }
+            // Сбой у учителя на одном вопросе не держит остальные ответы.
+            if (e instanceof ApiError && e.status >= 500) { failed = e; continue; }
             throw e;
           }
           if (!alive.current) return;
@@ -112,6 +116,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
           setPendingCount(Object.keys(pending.current).length);
         }
       } while (alive.current && again.current);
+      if (failed) throw failed;
       setSyncFailed(false);
     };
     flushing.current = run()
@@ -288,7 +293,7 @@ export function WorkScreen({ token, deadlineAt, clockOffset, online, onFinished 
       <div class="work-foot">
         <div class={syncFailed || !online ? "sync off" : "sync"}>
           {syncFailed || !online ? (
-            "Нет связи — ответы сохранены на телефоне и отправятся сами"
+            "Не удаётся отправить — ответы сохранены на телефоне и уйдут сами"
           ) : Object.keys(answerErrors).length ? (
             "Есть непринятые ответы — проверьте отмеченные вопросы"
           ) : pendingCount ? (

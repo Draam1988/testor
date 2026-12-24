@@ -1,7 +1,7 @@
 import { ActivityIndicator } from "./ActivityIndicator";
 import { useEffect, useState } from "react";
 import { formatScore, reviewLines, type AttemptReport, type QuestionReport } from "@testor/shared";
-import { attemptDetail, lateAnswersDecide, reviewAnswer } from "../api";
+import { attemptDetail, lateAnswerDecide, reviewAnswer } from "../api";
 import { useAssetUrl } from "../serverUrl";
 import { count, POINTS } from "../text";
 import { Icon } from "./Icon";
@@ -75,9 +75,9 @@ export function AttemptDetail({
               )}
               <p className="small muted">Скрытие страницы не доказывает списывание. При потере связи события могут поступить с задержкой.</p>
             </div>
-            <LateAnswers report={report} onDecide={async (accept) => {
+            <LateAnswers report={report} onDecide={async (questionId, accept) => {
               try {
-                await lateAnswersDecide(workId, participantId, accept);
+                await lateAnswerDecide(workId, participantId, questionId, accept);
                 await load();
               } catch (e) {
                 setError(String(e));
@@ -157,45 +157,77 @@ function AnswerLines({ q, workId }: { q: QuestionReport; workId: string }) {
   );
 }
 
+/** «через 40 мин», «через 2 ч», «через 3 дн.» */
+function delayText(ms: number) {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  if (min < 60) return `через ${min} мин`;
+  if (min < 48 * 60) return `через ${Math.round(min / 60)} ч`;
+  return `через ${Math.round(min / 60 / 24)} дн.`;
+}
+
 /** Ответы, пришедшие после конца работы: на балл не влияют, пока учитель не решит. */
-function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (accept: boolean) => Promise<void> }) {
+function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (questionId: string, accept: boolean) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
   if (!report.late.length) return null;
-  const open = report.late.some((l) => l.accepted !== true);
-  const undecided = report.late.some((l) => l.accepted === null);
-  const decide = (accept: boolean) => {
+  const decide = (questionId: string, accept: boolean) => {
     setBusy(true);
-    onDecide(accept).finally(() => setBusy(false));
+    setConfirming(null);
+    onDecide(questionId, accept).finally(() => setBusy(false));
   };
   return (
     <section className="late-answers">
       <h3>Пришло после конца работы</h3>
       <p className="small muted">
-        Телефон был без связи, когда работа закончилась. {open ? "В балл эти ответы не входят." : "Вы засчитали эти ответы."}
+        {report.status === "submitted"
+          ? "Ученик уже сдал работу сам, а эти ответы прислал позже."
+          : "Обычно так бывает, когда телефон был без связи в момент окончания."}{" "}
+        Когда именно ученик ответил, программа не знает. В балл входят только ответы, которые вы засчитаете.
       </p>
-      {report.late.map((l) => (
-        <div key={l.question.id} className="panel-q">
-          <div className="panel-q-head">
-            <span className="kicker">Вопрос {l.question.number}</span>
-            <span className="num muted" style={{ marginLeft: "auto" }}>
-              получен в {new Date(l.receivedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}
-              {l.question.type !== "essay" && ` · дал бы ${formatScore(l.question.earned)} / ${formatScore(l.question.points)}`}
-            </span>
+      {report.late.map((l) => {
+        const id = l.question.id;
+        const old = l.accepted === true ? undefined : report.questions.find((q) => q.id === id && q.answered);
+        return (
+          <div key={id} className="panel-q">
+            <div className="panel-q-head">
+              <span className="kicker">Вопрос {l.question.number}</span>
+              <span className="num muted" style={{ marginLeft: "auto" }} title={new Date(l.receivedAt).toLocaleString("ru")}>
+                {delayText(l.delayMs)}
+                {l.question.type !== "essay" && ` · дал бы ${formatScore(l.question.earned)} / ${formatScore(l.question.points)}`}
+              </span>
+            </div>
+            {l.afterReport ? (
+              <p className="small warn-text">До этого ученик уже открывал разбор с верными ответами.</p>
+            ) : (
+              l.afterClassReport && <p className="small warn-text">К этому времени разбор уже открывал кто-то из класса.</p>
+            )}
+            <AnswerLines q={l.question} workId={report.workId} />
+            {l.accepted === true ? (
+              <p className="small muted">Вы засчитали этот ответ.</p>
+            ) : confirming === id && old ? (
+              <div className="late-actions" role="alert">
+                <span className="small">
+                  Заменить ответ, данный вовремя ({formatScore(old.earned)} / {formatScore(old.points)})?
+                  {old.review && " Ваши балл и комментарий к нему пропадут."} Вернуть его будет нельзя.
+                </span>
+                <button className="btn btn-secondary danger" disabled={busy} onClick={() => decide(id, true)}>Заменить</button>
+                <button className="btn btn-ghost" onClick={() => setConfirming(null)}>Отмена</button>
+              </div>
+            ) : (
+              <div className="late-actions">
+                <button className="btn btn-primary" disabled={busy} onClick={() => (old ? setConfirming(id) : decide(id, true))}>
+                  Засчитать
+                </button>
+                {l.accepted === null ? (
+                  <button className="btn btn-secondary" disabled={busy} onClick={() => decide(id, false)}>Не засчитывать</button>
+                ) : (
+                  <span className="small muted">Вы решили не засчитывать</span>
+                )}
+              </div>
+            )}
           </div>
-          {l.afterReport && <p className="small warn-text">До этого ученик уже открывал разбор с верными ответами.</p>}
-          <AnswerLines q={l.question} workId={report.workId} />
-        </div>
-      ))}
-      {open && (
-        <div className="late-actions">
-          <button className="btn btn-primary" disabled={busy} onClick={() => decide(true)}>Засчитать</button>
-          {undecided ? (
-            <button className="btn btn-secondary" disabled={busy} onClick={() => decide(false)}>Не засчитывать</button>
-          ) : (
-            <span className="small muted">Вы решили не засчитывать</span>
-          )}
-        </div>
-      )}
+        );
+      })}
     </section>
   );
 }

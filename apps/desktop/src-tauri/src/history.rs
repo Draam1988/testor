@@ -22,6 +22,8 @@ pub struct WorkSummary {
     pub finished: u32,
     /// Сколько работ ждут проверки развёрнутых ответов.
     pub pending: u32,
+    /// У скольких учеников есть ответы после конца работы, по которым учитель не решил.
+    pub late: u32,
     pub avg_percent: Option<f64>,
 }
 
@@ -50,6 +52,7 @@ pub fn overview(journal: &Journal) -> AppResult<Vec<LessonSummary>> {
                         participants: progress.len() as u32,
                         finished: progress.iter().filter(|p| p.status != AttemptStatus::InProgress).count() as u32,
                         pending: progress.iter().filter(|p| p.pending_review).count() as u32,
+                        late: progress.iter().filter(|p| p.late_answers > 0).count() as u32,
                         avg_percent: avg,
                         subject,
                         work,
@@ -191,6 +194,8 @@ pub struct JournalCell {
     pub percent: Option<f64>,
     pub status: AttemptStatus,
     pub pending_review: bool,
+    /// Ответы после конца работы, по которым учитель не решил: оценка может измениться.
+    pub late_answers: u32,
     pub variant: Option<String>,
 }
 
@@ -276,6 +281,7 @@ pub fn class_journal(journal: &Journal, class_id: Option<&str>) -> AppResult<Cla
                 percent: row.percent,
                 status: row.status,
                 pending_review: row.pending_review,
+                late_answers: row.late_answers,
                 variant: row.variant.clone(),
             });
         }
@@ -505,7 +511,7 @@ pub fn export_class_xlsx(
     let sheet = workbook.add_worksheet().set_name("Журнал")?;
     let class = matrix.class_name.as_deref().unwrap_or("Без класса");
     sheet.write_string_with_format(0, 0, format!("Журнал · {class}"), &title)?;
-    sheet.write_string_with_format(0, 1, "— не писал    … в процессе    Курсив — оценка до проверки", &hint)?;
+    sheet.write_string_with_format(0, 1, "— не писал    … в процессе    Курсив — оценка может измениться: есть непроверенные или пришедшие после конца ответы", &hint)?;
     sheet.set_row_height(0, 24)?;
     sheet.set_screen_gridlines(false);
     sheet.set_column_width(0, 35)?;
@@ -533,7 +539,7 @@ pub fn export_class_xlsx(
                     None => sheet.write_string_with_format(row, col, "—", &missing)?,
                     Some(cell) if cell.status == AttemptStatus::InProgress => sheet.write_string_with_format(row, col, "…", &missing)?,
                     Some(cell) => {
-                        let format = if cell.pending_review { &provisional } else { &grade };
+                        let format = if cell.pending_review || cell.late_answers > 0 { &provisional } else { &grade };
                         if let Some(value) = cell.grade {
                             sheet.write_number_with_format(row, col, value, format)?
                         } else {
@@ -611,15 +617,17 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
         ws.write_number_with_format(row, 0, (i + 1) as f64, &int)?;
         ws.write_string(row, 1, &x.name)?;
         let st = if x.pending_review { "не проверено" } else { status_text(x.status) };
+        let late = if x.late_answers > 0 { format!("{st} · после конца: {}", x.late_answers) } else { st.to_string() };
+        let st = late.as_str();
         match x.status {
-            _ if x.pending_review => ws.write_string_with_format(row, 2, st, &warn)?,
+            _ if x.pending_review || x.late_answers > 0 => ws.write_string_with_format(row, 2, st, &warn)?,
             AttemptStatus::Closed => ws.write_string_with_format(row, 2, st, &warn)?,
             AttemptStatus::InProgress => ws.write_string_with_format(row, 2, st, &muted)?,
             AttemptStatus::Submitted => ws.write_string(row, 2, st)?,
         };
         if let Some(score) = x.score {
             // Пока не проверено — балл предварительный: курсивом.
-            ws.write_number_with_format(row, 3, score, if x.pending_review { &dec_italic } else { &dec })?;
+            ws.write_number_with_format(row, 3, score, if x.pending_review || x.late_answers > 0 { &dec_italic } else { &dec })?;
         }
         if let Some(p) = x.percent {
             ws.write_number_with_format(row, 4, p.round(), &int)?;
@@ -645,7 +653,7 @@ pub fn export_xlsx(journal: &Journal, work_id: &str, started: &str, path: &Path)
 
     ws.set_column_width(0, 5)?;
     ws.set_column_width(1, 30)?;
-    ws.set_column_width(2, 14)?;
+    ws.set_column_width(2, if r.rows.iter().any(|x| x.late_answers > 0) { 30 } else { 14 })?;
     ws.set_column_width(3, 8)?;
     ws.set_column_width(4, 7)?;
     ws.set_column_width(5, 8)?;

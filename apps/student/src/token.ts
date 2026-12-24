@@ -55,9 +55,10 @@ export function safeStorage(): Storage | undefined {
   }
 }
 
-/** Есть ли на телефоне неотправленные ответы (очередь WorkScreen в localStorage). */
+/** Есть ли неотправленные ответы у нынешней подписи (чужие и старые очереди не считаются). */
 export function hasPendingAnswers(): boolean {
-  return storedPending(safeStorage()).length > 0;
+  const token = loadToken();
+  return storedPending(safeStorage()).some((q) => q.token === token);
 }
 
 // Код урока из адреса: http://ip:port/K7QX2 (или ?k=K7QX2). Запоминается — после перезагрузки

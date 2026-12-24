@@ -734,10 +734,13 @@ pub(crate) fn check_answer(q: &Question, answer: &Answer) -> AppResult<()> {
             let rights: HashSet<String> = d.rights().into_iter().map(|i| i.id).collect();
             let mut used = HashSet::new();
             for (left, right) in m {
+                if !d.pairs.iter().any(|p| &p.id == left) {
+                    return Err(AppError::new("Нет такого варианта ответа"));
+                }
                 if right.is_empty() {
                     continue; // пара ещё не выбрана
                 }
-                if !d.pairs.iter().any(|p| &p.id == left) || !rights.contains(right) {
+                if !rights.contains(right) {
                     return Err(AppError::new("Нет такого варианта ответа"));
                 }
                 if !used.insert(right) {

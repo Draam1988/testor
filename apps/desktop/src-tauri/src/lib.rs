@@ -537,16 +537,17 @@ fn attempt_detail(
     Ok(report)
 }
 
-/// Засчитать (или нет) ответы, пришедшие после конца работы.
+/// Засчитать (или нет) ответ, пришедший после конца работы.
 #[tauri::command]
-fn late_answers_decide(
+fn late_answer_decide(
     j: State<Arc<journal::Journal>>,
     room: State<Arc<room::Room>>,
     work_id: String,
     participant_id: String,
+    question_id: String,
     accept: bool,
 ) -> AppResult<()> {
-    j.decide_late_answers(&work_id, &participant_id, accept)?;
+    j.decide_late_answer(&work_id, &participant_id, &question_id, accept)?;
     room.broadcast(room::RoomEvent::ResultsReleased);
     room.notify_teacher();
     Ok(())
@@ -704,7 +705,7 @@ pub fn run() {
             print_window,
             review_answer,
             attempt_detail,
-            late_answers_decide,
+            late_answer_decide,
             history_overview,
             history_class,
             history_work,
