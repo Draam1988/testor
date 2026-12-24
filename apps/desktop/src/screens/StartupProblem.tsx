@@ -5,7 +5,7 @@ import { openDataFolder, startupNewJournal, startupProblem, startupRetry, type S
 const TEXT: Record<StartupProblem["kind"], { title: string; lead: string }> = {
   damaged: {
     title: "Журнал повреждён",
-    lead: "Файл с классами, уроками и оценками не читается. Тесты хранятся отдельно и не пострадали. Если у вас есть копия журнала, закройте программу и положите её в эту папку под именем journal.db.",
+    lead: "Файл с классами, уроками и оценками не читается. Тесты хранятся отдельно и не пострадали. Копии журнала программа складывает в папку backups. Чтобы вернуться к копии: закройте программу, уберите из папки файлы journal.db, journal.db-wal и journal.db-shm, затем положите копию под именем journal.db.",
   },
   newer: {
     title: "Нужна более новая программа",
@@ -28,7 +28,9 @@ export function StartupGate({ children }: { children: ReactNode }) {
     setBusy(true);
     setError(null);
     try {
-      setProblem(await action());
+      const next = await action();
+      setProblem(next);
+      if (next) setError("Не получилось: причина та же или новая — она указана выше.");
     } catch (e) {
       setError(String(e));
     } finally {

@@ -761,6 +761,8 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .jm-avg .jm-name { font-weight: 400; }
 .jmatrix-hint { margin-top: 10px; }
 
+.error-text { color: var(--bad); }
+
 /* Экран «журнал не открылся» */
 .startup-problem { max-width: 640px; margin: 12vh auto 0; }
 .startup-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }

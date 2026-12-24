@@ -65,6 +65,9 @@ fn start_services(app: &AppHandle) -> AppResult<()> {
     let port = listener.local_addr()?.port();
     // Забытый старый урок — не повод не пустить учителя к журналу: его можно завершить вручную.
     if let Err(e) = journal.end_stale_lessons(now_ms(), STALE_LESSON_MS) {
+        if e.1 == error::ErrorKind::Damaged {
+            return Err(e);
+        }
         eprintln!("не удалось закрыть старый урок: {e}");
     }
     let room = room::Room::new(Some(app.clone()));
@@ -626,12 +629,13 @@ pub fn run() {
         .manage(OpenedFiles(Mutex::new(test_paths(std::env::args().skip(1)))))
         .setup(|app| {
             // Ошибка здесь не должна закрывать программу: окно объяснит, что случилось.
-            app.manage(Startup(Mutex::new(None)));
             if let Some(p) = try_start(app.handle()) {
                 eprintln!("программа не начала работу: {}", p.message);
             }
             Ok(())
         })
+        // До создания окна: экран запуска спрашивает о сбое сразу.
+        .manage(Startup(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             startup_problem,
             startup_retry,

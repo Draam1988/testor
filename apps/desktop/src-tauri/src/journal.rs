@@ -174,13 +174,38 @@ impl Journal {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        // Пустой файл на месте журнала — потерянный журнал, а не новый: молча начинать с нуля нельзя.
+        if std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+            return Err(damaged("файл пуст"));
+        }
         let conn = Connection::open(path)?;
         let version = schema_version(&conn)?;
-        // Новый журнал копировать незачем; копия делается, только когда схема изменится.
-        if (1..MIGRATIONS.len()).contains(&version) {
-            backup(&conn, path, &format!("до-обновления-v{version}"))?;
+        // Повреждение в середине файла открытию не мешает и всплыло бы посреди урока.
+        let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(damaged(&check));
         }
-        Self::init(conn)
+        // Новый журнал копировать незачем; копия делается, только когда схема изменится.
+        if !(1..MIGRATIONS.len()).contains(&version) {
+            return Self::init(conn);
+        }
+        let copy = backup(&conn, path, &format!("до-обновления-v{version}"))?;
+        // Второе соединение — чтобы после неудачи узнать, успело ли что-то измениться.
+        let probe = Connection::open(path)?;
+        match Self::init(conn) {
+            Ok(journal) => {
+                prune_backups(&backups_dir(path), "до-обновления", &copy);
+                Ok(journal)
+            }
+            Err(e) => {
+                // Журнал остался прежним — лишняя копия не нужна: иначе каждая попытка плодит новую.
+                if e.1 != ErrorKind::Damaged && schema_version(&probe).is_ok_and(|v| v == version) {
+                    let _ = std::fs::remove_file(&copy);
+                }
+                eprintln!("обновление журнала не удалось: {e}");
+                Err(AppError("Не удалось обновить журнал для этой версии программы. Данные не потеряны.".into(), e.1))
+            }
+        }
     }
 
     #[cfg(any(test, feature = "devserver"))]
@@ -362,6 +387,10 @@ impl Journal {
     }
 }
 
+fn damaged(why: &str) -> AppError {
+    AppError(format!("Файл журнала повреждён: {why}"), ErrorKind::Damaged)
+}
+
 /// Сколько копий одного вида хранить.
 const KEEP_BACKUPS: usize = 5;
 
@@ -378,8 +407,13 @@ fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult<PathBuf> {
     std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
     let stamp: String = conn.query_row("SELECT strftime('%Y-%m-%d_%H-%M-%S', 'now', 'localtime')", [], |r| r.get(0))?;
     let path = dir.join(format!("journal-{stamp}-{kind}.db"));
+    // Недописанные копии остаются, если программу закрыли посреди копирования.
+    for entry in std::fs::read_dir(&dir).map_err(|e| failed(e.to_string()))?.flatten() {
+        if entry.path().extension().is_some_and(|x| x == "tmp") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
     let tmp = path.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
     let copied = conn
         .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
         .map_err(AppError::from)
@@ -389,24 +423,22 @@ fn backup(conn: &Connection, journal: &Path, kind: &str) -> AppResult<PathBuf> {
         let _ = std::fs::remove_file(&tmp);
         return Err(AppError(format!("Не удалось сделать копию журнала: {}", e.0), e.1));
     }
-    prune_backups(&dir, kind);
     Ok(path)
 }
 
-/// Оставляет последние копии этого вида. Имена начинаются со времени — порядок по имени верен.
-fn prune_backups(dir: &Path, kind: &str) {
-    // Вид «до-обновления-v7» — это «до-обновления»: номер версии не делит копии на группы.
-    let group = kind.split("-v").next().unwrap_or(kind);
+/// Оставляет последние копии этого вида. Имена начинаются со времени — порядок по имени верен,
+/// но часы могли перевести назад, поэтому только что сделанная копия `fresh` не удаляется никогда.
+fn prune_backups(dir: &Path, group: &str, fresh: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files: Vec<PathBuf> = entries
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|p| {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            name.starts_with("journal-") && name.ends_with(".db") && name.contains(group)
+            p != fresh && name.starts_with("journal-") && name.ends_with(".db") && name.contains(group)
         })
         .collect();
     files.sort();
-    for old in files.iter().rev().skip(KEEP_BACKUPS) {
+    for old in files.iter().rev().skip(KEEP_BACKUPS - 1) {
         let _ = std::fs::remove_file(old);
     }
 }
@@ -610,11 +642,68 @@ mod tests {
             std::fs::write(dir.path().join(format!("journal-2026-01-0{i}_10-00-00-до-обновления-v{i}.db")), "").unwrap();
         }
         std::fs::write(dir.path().join("journal-2025-01-01_10-00-00-день.db"), "").unwrap();
-        prune_backups(dir.path(), "до-обновления-v9");
+        // Самая старая по имени — только что сделанная (часы перевели назад): её не трогаем.
+        let fresh = dir.path().join("journal-2026-01-00_10-00-00-до-обновления-v0.db");
+        prune_backups(dir.path(), "до-обновления", &fresh);
+        assert!(fresh.exists());
         let left = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(left, KEEP_BACKUPS + 1);
-        assert!(!dir.path().join("journal-2026-01-02_10-00-00-до-обновления-v2.db").exists());
-        assert!(dir.path().join("journal-2026-01-03_10-00-00-до-обновления-v3.db").exists());
+        assert!(!dir.path().join("journal-2026-01-03_10-00-00-до-обновления-v3.db").exists());
+        assert!(dir.path().join("journal-2026-01-04_10-00-00-до-обновления-v4.db").exists());
+    }
+
+    #[test]
+    fn failed_migration_does_not_pile_up_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        old_journal(&path);
+        // Таблица из будущей миграции уже есть — обновление упрётся в неё.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE lessons (id TEXT)").unwrap();
+        drop(conn);
+        std::fs::create_dir_all(backups_dir(&path)).unwrap();
+        std::fs::write(backups_dir(&path).join("journal-2025-01-01_10-00-00-до-обновления-v1.db"), "").unwrap();
+        std::fs::write(backups_dir(&path).join("journal-брошенная.tmp"), "").unwrap();
+        for _ in 0..7 {
+            let e = Journal::open(&path).err().unwrap();
+            assert!(!e.0.contains("CREATE"), "{}", e.0);
+        }
+        assert_eq!(backup_names(&path), ["journal-2025-01-01_10-00-00-до-обновления-v1.db"]);
+        assert_eq!(schema_version(&Connection::open(&path).unwrap()).unwrap(), 1);
+    }
+
+    #[test]
+    fn damage_in_the_middle_and_empty_file_are_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let j = Journal::open(&path).unwrap();
+        let class = j.create_class("5А", 1).unwrap();
+        let names: Vec<String> = (0..3000).map(|i| format!("Ученик Номер{i}")).collect();
+        j.add_students(&class.id, &names, 1).unwrap();
+        drop(j);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let from = bytes.len() * 2 / 3;
+        bytes[from..].fill(0x5a);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(Journal::open(&path).err().unwrap().1, ErrorKind::Damaged);
+        assert!(set_aside_damaged(&path).unwrap().exists());
+
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(Journal::open(&path).err().unwrap().1, ErrorKind::Damaged);
+    }
+
+    #[test]
+    fn damaged_journal_is_set_aside_with_its_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        std::fs::write(&path, "это не база данных ".repeat(200)).unwrap();
+        let wal = dir.path().join("journal.db-wal");
+        std::fs::write(&wal, "хвост").unwrap();
+        let moved = set_aside_damaged(&path).unwrap();
+        assert!(moved.exists());
+        // Старый WAL не должен достаться новому журналу или положенной сюда копии.
+        assert!(!wal.exists());
+        drop(Journal::open(&path).unwrap());
     }
 
     #[test]
