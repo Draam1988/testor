@@ -63,6 +63,9 @@ opt-level = "s"
 panic = "abort"
 strip = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
+
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 tempfile = "3.27.0"

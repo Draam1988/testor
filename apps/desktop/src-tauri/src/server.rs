@@ -116,7 +116,7 @@ pub fn spawn(listener: TcpListener, ctx: ServerCtx) {
         let router = router(ctx);
         let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
         if let Err(e) = axum::serve(
-            listener,
+            crate::sockets::phones(listener),
             router.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await
@@ -151,7 +151,9 @@ async fn ping(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
-        .to_string();
+        .chars()
+        .take(300)
+        .collect();
     let _ = app.as_ref().map(|app| app.emit(
         "device-connected",
         DeviceConnected {
@@ -497,6 +499,9 @@ async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(re
         .participant_for_late_answers(token)?
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
     ctx.room.heard(&participant.id);
+    // Пакеты одного ученика — по очереди: иначе его скрипт занял бы все потоки сервера.
+    let turn = ctx.room.turn(&participant.id);
+    let _turn = turn.lock().await;
     ctx.journal
         .accept_activity_from(token, &req.work_id, &req.events, &req.page, now_ms())?
         .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Вы не участвовали в этой работе".into()))?;
@@ -593,7 +598,8 @@ struct WsQuery {
 /// Постоянное соединение с телефоном: по нему приходят события урока,
 /// а сам факт соединения означает «ученик на связи».
 async fn ws(ws: WebSocketUpgrade, Query(q): Query<WsQuery>, State(ctx): State<ServerCtx>) -> Response {
-    ws.on_upgrade(move |socket| handle_socket(socket, ctx, q.token))
+    // Телефон по WebSocket ничего не сообщает; без предела сообщение копилось бы в памяти до 64 МБ.
+    ws.max_message_size(1024).max_frame_size(1024).on_upgrade(move |socket| handle_socket(socket, ctx, q.token))
 }
 
 async fn handle_socket(socket: WebSocket, ctx: ServerCtx, token: Option<String>) {
@@ -1006,6 +1012,15 @@ mod tests {
             let code = res.status().as_u16();
             (code, res.json().await.unwrap_or(serde_json::Value::Null))
         }
+    }
+
+    #[tokio::test]
+    async fn long_message_breaks_the_socket() {
+        let s = start().await;
+        let mut ws = s.ws(None).await;
+        let _ = ws.send(tungstenite::Message::Text("я".repeat(2000).into())).await;
+        let end = async { while let Some(Ok(_)) = ws.next().await {} };
+        tokio::time::timeout(Duration::from_secs(2), end).await.unwrap();
     }
 
     /// В журнале уже может лежать картинка из чужого теста, записанная как страница.

@@ -250,7 +250,7 @@ pub fn run() {
         let app = dev.merge(router(ServerCtx { app: None, journal, room }));
         let listener = tokio::net::TcpListener::bind("0.0.0.0:8765").await.expect("порт 8765 занят");
         println!("Отладочный сервер: http://localhost:8765  (команды: /dev/start, /dev/end, /dev/kick?name=, /dev/view)");
-        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        axum::serve(crate::sockets::phones(listener), app.into_make_service_with_connect_info::<SocketAddr>())
             .await
             .expect("serve");
     });

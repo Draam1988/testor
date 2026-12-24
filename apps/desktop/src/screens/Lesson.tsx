@@ -46,22 +46,20 @@ export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => vo
   // (перевыбор ответа не меняет число отвеченных, но меняет статистику вариантов).
   const [rev, setRev] = useState(0);
 
-  // Ответы могут прийти не по порядку: показанное не заменяется более старым.
-  const asked = useRef(0);
-  const shown = useRef(0);
-  const load = () => {
-    const mine = ++asked.current;
-    const fresh = () => mine > shown.current && !!(shown.current = mine);
-    return lessonView()
+  // Чтения идут по одному: под нагрузкой они копились бы и отнимали сервер у телефонов.
+  // Просьба во время чтения — ещё одно чтение после него, сколько бы их ни пришло.
+  const running = useRef<Promise<void> | null>(null);
+  const next = useRef<Promise<void> | null>(null);
+  const load = (): Promise<void> => {
+    if (running.current) return (next.current ??= running.current.then(() => ((next.current = null), load())));
+    return (running.current = lessonView()
       .then((v) => {
-        if (!fresh()) return;
         setView(v);
         setLoadError(null);
         setRev((r) => r + 1);
       })
-      .catch((e) => {
-        if (fresh()) setLoadError(String(e));
-      });
+      .catch((e) => setLoadError(String(e)))
+      .finally(() => (running.current = null)));
   };
 
   useEffect(() => {

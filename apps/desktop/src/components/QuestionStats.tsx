@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatScore, type QuestionStat } from "@testor/shared";
 import { workStats } from "../api";
 import { LoadError } from "./LoadError";
@@ -15,18 +15,24 @@ export function QuestionStats({ workId, version, stacked }: { workId: string; ve
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
+  // Ответ показывается, если он новее показанного. Ждать только последнего нельзя: при частых
+  // событиях и медленном диске сводка не обновилась бы ни разу.
+  const asked = useRef(0);
+  const shown = useRef(0);
   useEffect(() => {
-    let alive = true;
+    // Ответы о прежней работе — уже не сюда.
+    shown.current = asked.current;
+  }, [workId]);
+  useEffect(() => {
+    const mine = ++asked.current;
+    const fresh = () => mine > shown.current && !!(shown.current = mine);
     workStats(workId)
       .then((list) => {
-        if (!alive) return;
+        if (!fresh()) return;
         setStats(list);
         setError(null);
       })
-      .catch((e) => alive && setError(String(e)));
-    return () => {
-      alive = false;
-    };
+      .catch((e) => fresh() && setError(String(e)));
   }, [workId, version, attempt]);
 
   const problem = <LoadError error={error} onRetry={() => setAttempt((n) => n + 1)} stale={stats !== null} />;

@@ -36,6 +36,7 @@ impl Dice {
 struct Phone {
     http: reqwest::Client,
     base: String,
+    code: String,
     token: Option<String>,
     ws: Socket,
     timings: Timings,
@@ -57,6 +58,8 @@ impl Phone {
         };
         if let Some(token) = &self.token {
             request = request.header("x-testor-token", token);
+        } else {
+            request = request.header("x-testor-code", &self.code);
         }
         let started = Instant::now();
         let response = request.send().await.unwrap();
@@ -92,12 +95,12 @@ impl Phone {
         }
     }
 
-    async fn lesson(mut self, student: String, lesson: String, code: String) {
+    async fn lesson(mut self, student: String, lesson: String) {
         self.refresh().await;
         self.refresh().await; // страница читает состояние при загрузке и при открытии соединения
         let before = self.dice.between((500, JOIN_MS));
         self.wait(before, |_| false).await;
-        let joined = self.call("/api/join", Some(json!({ "lessonId": lesson, "studentId": student, "code": code }))).await;
+        let joined = self.call("/api/join", Some(json!({ "lessonId": lesson, "studentId": student, "code": self.code }))).await;
         self.token = joined["token"].as_str().map(String::from);
         self.ws = Self::socket(&self.base, self.token.as_deref()).await;
         self.refresh().await;
@@ -105,6 +108,7 @@ impl Phone {
         self.call("/api/ready", Some(json!({}))).await;
 
         self.wait(Duration::from_secs(60), |s| s["work"]["active"] == true).await;
+        assert!(self.state["work"]["active"] == true, "телефон не узнал о начале работы");
         let work = self.call("/api/work/open", Some(json!({}))).await;
         for (i, question) in work["questions"].as_array().unwrap().iter().enumerate() {
             let pause = self.dice.between(ANSWER_MS);
@@ -119,6 +123,7 @@ impl Phone {
         self.call("/api/work/submit", Some(json!({ "workId": work["workId"] }))).await;
         self.refresh().await;
         self.wait(Duration::from_secs(60), |s| s["work"]["active"] == false).await;
+        assert!(self.state["work"]["active"] == false, "телефон не узнал о конце работы");
         self.call("/api/work/result", None).await;
     }
 }
@@ -163,7 +168,7 @@ async fn class_of_35_phones() {
     let ctx = ServerCtx { app: None, journal: journal.clone(), room: room.clone() };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let server = tokio::spawn(async move { axum::serve(listener, router(ctx).into_make_service_with_connect_info::<SocketAddr>()).await });
+    let server = tokio::spawn(async move { axum::serve(crate::sockets::phones(listener), router(ctx).into_make_service_with_connect_info::<SocketAddr>()).await });
     let watchers = [tokio::spawn(deadline_watcher(journal.clone(), room.clone())), tokio::spawn(crate::connection::watcher(journal.clone(), room.clone()))];
 
     let lesson = journal.start_lesson(LessonMode::Named, Some(&class.id), None, now_ms()).unwrap();
@@ -173,15 +178,15 @@ async fn class_of_35_phones() {
         let phone = Phone {
             http: reqwest::Client::new(),
             base: base.clone(),
+            code: lesson.join_code.clone(),
             token: None,
             ws: Phone::socket(&base, None).await,
             timings: timings.clone(),
             dice: Dice(i as u64 + 1),
             state: Value::Null,
         };
-        phones.push(tokio::spawn(phone.lesson(student.id.clone(), lesson.id.clone(), lesson.join_code.clone())));
+        phones.push(tokio::spawn(phone.lesson(student.id.clone(), lesson.id.clone())));
     }
-    // Страница перечитывает состояние с кодом из адреса — здесь важны число и цена запросов, а не список.
     tokio::time::sleep(Duration::from_millis(JOIN_MS + 2_000)).await;
 
     let mut doc = sample_doc();

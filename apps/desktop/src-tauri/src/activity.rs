@@ -113,6 +113,7 @@ impl Journal {
             // Сброшенному телефону — половина: он не должен исчерпать запас нынешнего.
             let limit = if until.is_some() { MAX_EVENTS / 2 } else { MAX_EVENTS };
             let mut added = 0;
+            let mut settled = false;
             for sent in events {
                 let event = &sent.event;
                 // Решается по каждому событию: одно негодное не должно задерживать остальные.
@@ -132,7 +133,13 @@ impl Journal {
                 let clock_is_wrong = event.at > now.saturating_add(5_000) || event.at.saturating_add(5_000) < attempt.started_at;
                 let by_phone = (!clock_is_wrong).then(|| event.at.min(now).max(attempt.started_at));
                 let by_counter = match (load, mono) {
-                    (Some(load), Some(mono)) => self.place_by_counter(&attempt.id, load, mono, page, now)?,
+                    (Some(load), Some(mono)) => {
+                        if !settled && short(&page.load) == Some(load) {
+                            self.settle_by_counter(&attempt.id, load, events, page, now)?;
+                            settled = true;
+                        }
+                        self.place_by_counter(&attempt.id, load, mono, page, now)?
+                    }
                     _ => None,
                 };
                 let at = match by_counter {
@@ -140,6 +147,8 @@ impl Journal {
                     // нему. После конца попытки такое событие пропало бы — верим часам.
                     // Но не раньше, чем насчитал счётчик от прежнего события: убежать вперёд он не может.
                     Some(at) if end.is_some_and(|end| at > end) => {
+                        // Позже конца и по часам телефона — искать нечего.
+                        if by_phone.is_some_and(|t| end.is_some_and(|end| t > end)) { continue; }
                         let floor: Option<i64> = tx.query_row(
                             "SELECT MAX(at + ?3 - mono) FROM activity_events WHERE attempt_id = ?1 AND load_id = ?2 AND mono <= ?3",
                             params![attempt.id, load, mono],
@@ -194,20 +203,28 @@ impl Journal {
         })
     }
 
+    /// Прежние события открытой страницы стоят позже, чем выходит по нынешнему пакету: их запрос дольше
+    /// шёл по сети. Сдвиг у всего пакета один, поэтому хватает самого позднего события.
+    fn settle_by_counter(&self, attempt_id: &str, load: &str, events: &[PhoneEvent], page: &PageClock, now: u64) -> AppResult<()> {
+        let Some(sent) = page.mono else { return Ok(()) };
+        let Some(mono) = events.iter().filter(|e| short(&e.load) == Some(load)).filter_map(|e| e.mono).filter(|m| *m <= sent).max() else {
+            return Ok(());
+        };
+        let Ok(mono) = i64::try_from(mono) else { return Ok(()) };
+        let at = now.saturating_sub(sent - mono as u64) as i64;
+        self.conn().execute(
+            "UPDATE activity_events SET reported_at = COALESCE(reported_at, at),
+                 at = MAX(?4 - (?3 - mono), (SELECT started_at FROM attempts WHERE id = ?1))
+             WHERE attempt_id = ?1 AND load_id = ?2 AND mono < ?3
+               AND at > ?4 - (?3 - mono) AND at <= ?4 - (?3 - mono) + ?5",
+            params![attempt_id, load, mono, at, MAX_DELAY_MS as i64],
+        )?;
+        Ok(())
+    }
+
     /// Время события по счётчику страницы — в часах программы. None — опереться не на что.
     fn place_by_counter(&self, attempt_id: &str, load: &str, mono: i64, page: &PageClock, now: u64) -> AppResult<Option<u64>> {
         let own = short(&page.load) == Some(load);
-        if let (true, Some(sent)) = (own, page.mono) {
-            // Прежнее событие стоит позже, чем выходит по нынешнему: его запрос дольше шёл по сети.
-            let at = now.saturating_sub(sent.saturating_sub(mono as u64)) as i64;
-            self.conn().execute(
-                "UPDATE activity_events SET reported_at = COALESCE(reported_at, at),
-                     at = MAX(?4 - (?3 - mono), (SELECT started_at FROM attempts WHERE id = ?1))
-                 WHERE attempt_id = ?1 AND load_id = ?2 AND mono < ?3
-                   AND at > ?4 - (?3 - mono) AND at <= ?4 - (?3 - mono) + ?5",
-                params![attempt_id, load, mono, at, MAX_DELAY_MS as i64],
-            )?;
-        }
         let near = |sql: &str| -> AppResult<Option<(i64, i64)>> {
             Ok(self.conn().query_row(sql, params![attempt_id, load, mono], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
         };

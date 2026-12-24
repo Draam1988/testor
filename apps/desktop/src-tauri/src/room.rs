@@ -63,6 +63,8 @@ pub struct Room {
     contacts: Mutex<HashMap<String, u64>>,
     /// Подтвердили, что телефон подготовлен. Живёт в памяти: после перезапуска телефон повторит.
     ready: Mutex<HashSet<String>>,
+    /// Очередь пакетов с уходами одного участника.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Очередь на одно место к потоку, который сообщает окну учителя об изменениях.
     changed: Option<mpsc::SyncSender<()>>,
 }
@@ -76,6 +78,10 @@ impl Room {
                 let _ = app.emit(TEACHER_EVENT, ());
             })
         }))
+    }
+
+    pub fn turn(&self, participant_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.turns.lock().unwrap().entry(participant_id.into()).or_default().clone()
     }
 
     pub(crate) fn with_teacher(tell_teacher: Option<TellTeacher>) -> Arc<Self> {
@@ -97,6 +103,7 @@ impl Room {
             polled: Mutex::new(HashMap::new()),
             contacts: Mutex::new(HashMap::new()),
             ready: Mutex::new(HashSet::new()),
+            turns: Mutex::new(HashMap::new()),
             changed,
         })
     }
