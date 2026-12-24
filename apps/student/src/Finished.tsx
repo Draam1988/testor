@@ -40,7 +40,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
     let alive = true;
     let retry: ReturnType<typeof setTimeout>;
     const load = () => workResult(token).then((result) => {
-      if (alive && result.workId === work.id) { setReport(result); setError(null); }
+      if (alive && result.workId === work.id) { setReport(result); setError(null); if (!result.questions.length) setShowDetails(false); }
     }).catch((e) => {
       if (!alive) return;
       setError(e instanceof Error ? e.message : String(e));
@@ -106,7 +106,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
         </div>
       </div>
       {lateNote}
-      {report.reviewLater && <p class="note small center-text">Разбор с верными ответами появится здесь, когда работа закончится у всех.</p>}
+      {report.reviewLater && <p class="note small center-text">Разбор с верными ответами появится здесь сам, когда учитель завершит работу или выйдет время. Не закрывайте страницу.</p>}
       {report.nextGrade && <p class="note small center-text">{formatNextGrade(report.nextGrade)}</p>}
 
       {hasReview && !showDetails ? (

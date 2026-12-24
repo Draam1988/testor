@@ -18,6 +18,7 @@ import {
   type QuestionType,
   type TestDoc,
   type Variant,
+  type Work,
 } from "@testor/shared";
 
 export const uid = () => crypto.randomUUID();
@@ -433,6 +434,9 @@ function blobToBase64(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
+
+/** Ученики этой работы увидят на телефоне разбор с верными ответами. */
+export const givesReview = (w: Work) => w.settings.showCorrect && w.settings.results !== "never";
 
 /** Картинка из буфера обмена (вставка Cmd/Ctrl+V), если она там есть. */
 export function imageFromClipboard(e: React.ClipboardEvent): File | null {

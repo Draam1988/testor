@@ -5,11 +5,12 @@ use crate::answer_check::normalize_text;
 use crate::error::AppResult;
 use crate::journal::{sort_key, Journal};
 use crate::scores::{check, Checked};
-use crate::test_file::Question;
+use crate::test_file::{Question, TestDoc};
 use crate::works::{matching_outcome, attempt_max, percent, public_data, Attempt, AttemptStatus, ClozeData, MatchingData, OrderingData, ResultsPolicy,
     Review, ShortData, Work,
 };
 use serde::Serialize;
+use std::collections::HashSet;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -354,22 +355,61 @@ pub fn results_available(work: &Work, attempt: &Attempt) -> bool {
 /// Можно ли уже отдать телефону разбор с верными ответами. Пока идёт эта работа (или другая
 /// с теми же вопросами), ключ не уходит: иначе его получит любой, кто сдаст пустую работу под чужим именем.
 pub fn review_open(journal: &Journal, work: &Work) -> AppResult<bool> {
-    if !work.settings.show_correct || !work.settings.review_after_end {
-        return Ok(work.settings.show_correct);
-    }
-    if work.ended_at.is_none() {
+    if !work.settings.show_correct || (work.settings.review_after_end && work.ended_at.is_none()) {
         return Ok(false);
     }
-    let doc = journal.work_doc(&work.id)?;
-    // Своего номера у теста нет, а копию могли назвать иначе — смотрим на сами вопросы.
-    let same = |a: &Question, b: &Question| a.text == b.text && (!a.text.trim().is_empty() || a.id == b.id);
+    let mut own: Option<HashSet<String>> = None;
     for other in journal.running_works(&work.lesson_id)? {
-        let other = journal.work_doc(&other.id)?;
-        if doc.questions.iter().any(|a| other.questions.iter().any(|b| same(a, b))) {
+        // Ждём, если этого просит любая из двух работ: разбор «сразу» выдал бы ключ и той, что ещё идёт.
+        if other.id == work.id || !(work.settings.review_after_end || other.settings.review_after_end) {
+            continue;
+        }
+        let own = match &mut own {
+            Some(own) => own,
+            empty => empty.insert(question_marks(&*journal.work_doc(&work.id)?)),
+        };
+        if !question_marks(&*journal.work_doc(&other.id)?).is_disjoint(own) {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Приметы вопросов теста: id и содержимое. Своего номера у теста нет, а у копии (через Excel, дублированием)
+/// id другие, поэтому вопрос узнаётся и по виду, тексту и вариантам. Картинки не сравниваются:
+/// вопросы, где кроме них ничего нет, считаются одинаковыми — разбор лучше задержать, чем выдать ключ.
+fn question_marks(doc: &TestDoc) -> HashSet<String> {
+    fn texts(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, x) in map {
+                    match x.as_str() {
+                        Some(s) if matches!(k.as_str(), "text" | "left" | "right" | "passage") => out.push(plain(s)),
+                        _ => texts(x, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|x| texts(x, out)),
+            _ => {}
+        }
+    }
+    /// Без регистра, пробелов и меток пропусков.
+    fn plain(s: &str) -> String {
+        let mut s = crate::answer_check::visible_text(s).to_lowercase();
+        for id in crate::answer_check::passage_gap_ids(&s) {
+            s = s.replace(&format!("{{{{{id}}}}}"), "_");
+        }
+        s.split_whitespace().collect()
+    }
+    doc.questions
+        .iter()
+        .flat_map(|q| {
+            let mut parts: Vec<String> = q.options.iter().map(|o| plain(&o.text)).collect();
+            texts(&q.data, &mut parts);
+            parts.sort();
+            [format!("id {}", q.id), format!("{}\n{}\n{}", q.kind, plain(&q.text), parts.join("\n"))]
+        })
+        .collect()
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]

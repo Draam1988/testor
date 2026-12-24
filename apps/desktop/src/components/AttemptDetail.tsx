@@ -265,7 +265,7 @@ function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (q
             {l.afterReport ? (
               <p className="small warn-text">До этого ученик уже открывал разбор с верными ответами.</p>
             ) : (
-              l.afterClassReport && <p className="small warn-text">К этому времени разбор уже открывал кто-то из класса.</p>
+              l.afterClassReport && <p className="small warn-text">К этому времени разбор с верными ответами уже был на телефонах класса.</p>
             )}
             <AnswerLines q={l.question} workId={report.workId} />
             {l.accepted === true ? (

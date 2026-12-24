@@ -15,7 +15,7 @@ import {
   type WorkSettings,
 } from "@testor/shared";
 import { classesList, lessonEnd, lessonView, roomCodesList, testOpen, testsDir, workStart } from "../api";
-import { hasVariants, questionIssues, variantQuestions } from "../model";
+import { givesReview, hasVariants, questionIssues, variantQuestions } from "../model";
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
 import { Icon } from "./Icon";
@@ -236,6 +236,13 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                         <Radio checked={!useCurrent} onChange={() => setUseCurrent(false)}>
                           Завершить текущий урок и начать новый
                         </Radio>
+                        {lesson?.works.some(givesReview) && (
+                          <div className="hint indent warn-text">
+                            {useCurrent
+                              ? "У тех, кто получит новую работу, закроется разбор прежней."
+                              : "Разбор прежней работы на телефонах закроется."}
+                          </div>
+                        )}
                       </>
                     )}
                     {newLessonNeeded && (
@@ -456,7 +463,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                             </Check>
                             <div className={settings.reviewAfterEnd ? "hint indent" : "hint indent warn-text"}>
                               {settings.reviewAfterEnd
-                                ? "Балл виден как обычно, разбор откроется, когда выйдет время или вы завершите работу. Урок пока не завершайте: с ним закроется и разбор."
+                                ? `Разбор откроется, когда выйдет время или вы завершите работу${settings.results === "manual" ? " и откроете результаты" : ""}, если не идёт другая работа с теми же вопросами. Новая работа или конец урока его закроют.${settings.results === "immediate" ? " Балл виден сразу: входя под разными именами, по нему можно подбирать ответы." : ""}`
                                 : "Сдавшие увидят ответы, пока другие пишут. Можно войти второй раз под чужим именем, сдать пустую работу и прочитать ключ."}
                             </div>
                           </>

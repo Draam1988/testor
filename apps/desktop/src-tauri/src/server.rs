@@ -1195,6 +1195,46 @@ mod tests {
         s.journal.end_work(&twin.id, now_ms()).unwrap();
         let r = result().await;
         assert!(!r["questions"].as_array().unwrap().is_empty() && r["reviewLater"] == false && seen());
+
+        // Копия теста с другими id — тот же тест; чужой тест с той же формулировкой — нет.
+        let mut copy = doc.clone();
+        for q in &mut copy.questions {
+            q.id = format!("копия-{}", q.id);
+            q.text = format!(" {} ", q.text.to_uppercase());
+        }
+        let copied = s.journal.start_work(&lesson.id, &copy, None, &settings, Some(&[]), now_ms()).unwrap();
+        assert!(hidden(&result().await));
+        s.journal.end_work(&copied.id, now_ms()).unwrap();
+        for q in &mut copy.questions {
+            q.options[0].text = "другое".into();
+        }
+        s.journal.start_work(&lesson.id, &copy, None, &settings, Some(&[]), now_ms()).unwrap();
+        assert_eq!(result().await["reviewLater"], false);
+    }
+
+    /// Разбор «сразу» не выдаёт ключ работы, которая просит подождать конца.
+    #[tokio::test]
+    async fn immediate_review_waits_for_a_twin_that_asked_to_wait() {
+        use crate::works::{tests::sample_doc, WorkSettings};
+        let j = Journal::in_memory().unwrap();
+        let lesson = j.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let now = WorkSettings { show_correct: true, ..Default::default() };
+        let later = WorkSettings { review_after_end: true, ..now.clone() };
+        let mut gaps = sample_doc();
+        gaps.questions.truncate(1);
+        gaps.questions[0].text.clear();
+        gaps.questions[0].kind = "cloze".into();
+        gaps.questions[0].options.clear();
+        let passage = |id: &str| serde_json::json!({ "passage": format!("Столица — {{{{{id}}}}}"), "gaps": [{ "id": id, "mode": "text", "answers": ["Париж"], "options": [] }] });
+        gaps.questions[0].data = passage("g1");
+        let a = j.start_work(&lesson.id, &gaps, None, &now, None, 1).unwrap();
+        assert!(crate::reports::review_open(&j, &a).unwrap());
+        gaps.questions[0].id = "новый".into();
+        gaps.questions[0].data = passage("g2");
+        let b = j.start_work(&lesson.id, &gaps, None, &later, Some(&[]), 1).unwrap();
+        assert!(!crate::reports::review_open(&j, &a).unwrap());
+        j.end_work(&b.id, 2).unwrap();
+        assert!(crate::reports::review_open(&j, &a).unwrap());
     }
 
     /// Страница решает по коду, а не по русской фразе: у «приём закончился» он есть, у обычного отказа — нет.

@@ -657,3 +657,28 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS work opens by itself after failures, draft survives reload, signed pupil enters by work QR")
+
+# ── Разбор «после конца работы»: сначала только балл, потом открывается сам ──────────────
+api("/dev/end")
+api("/dev/start?mode=open")
+api("/dev/work?show&later")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+    token = join("Разбор Позже")
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ")")
+    page.goto(BASE)
+    expect(page.locator(".work")).to_be_visible()
+    page.get_by_role("button", name="Сдать работу", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    expect(page.locator(".grade")).to_be_visible()
+    expect(page.get_by_text("появится здесь сам")).to_be_visible()
+    report = api("/api/work/result", token=token)
+    assert report["questions"] == [] and report["reviewLater"] is True
+    assert page.get_by_role("button", name="Разбор по вопросам").count() == 0
+    api("/dev/work_end")
+    page.get_by_role("button", name="Разбор по вопросам").click(timeout=10000)
+    expect(page.get_by_text("верный").first).to_be_visible()
+    browser.close()
+api("/dev/end")
+print("PASS review with the key opens by itself only after the work ends")
