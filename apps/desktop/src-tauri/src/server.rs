@@ -156,23 +156,43 @@ async fn ping(
 
 // ── Урок: подпись ученика и состояние ──────────────────────────────────────
 
-/// Ошибка API: текст показывается ученику.
-struct ApiError(StatusCode, String);
+/// Ошибка API: текст показывается ученику, код (если есть) — для решений страницы.
+struct ApiError(StatusCode, String, Option<&'static str>);
+
+/// Приём закончился: телефон перечитывает состояние. По тексту ошибки страница ничего не решает.
+const CODE_CLOSED: &str = "closed";
+
+impl ApiError {
+    fn new(status: StatusCode, text: String) -> Self {
+        Self(status, text, None)
+    }
+
+    fn closed(text: &str) -> Self {
+        Self(StatusCode::CONFLICT, text.into(), Some(CODE_CLOSED))
+    }
+}
 
 impl From<AppError> for ApiError {
     fn from(e: AppError) -> Self {
-        if e.1 == ErrorKind::Refusal {
-            return Self(StatusCode::CONFLICT, e.0);
+        match e.1 {
+            ErrorKind::Refusal => Self::new(StatusCode::CONFLICT, e.0),
+            ErrorKind::Closed => Self::closed(&e.0),
+            // Сбой программы, а не отказ: 5xx велит телефону повторить, подробности ученику не нужны.
+            _ => {
+                eprintln!("сбой при обработке запроса: {e}");
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Сбой на компьютере учителя — попробуйте ещё раз".into())
+            }
         }
-        // Сбой программы, а не отказ: 5xx велит телефону повторить, подробности ученику не нужны.
-        eprintln!("сбой при обработке запроса: {e}");
-        Self(StatusCode::INTERNAL_SERVER_ERROR, "Сбой на компьютере учителя — попробуйте ещё раз".into())
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+        let mut body = serde_json::json!({ "error": self.1 });
+        if let Some(code) = self.2 {
+            body["code"] = code.into();
+        }
+        (self.0, Json(body)).into_response()
     }
 }
 
@@ -184,6 +204,12 @@ fn token(headers: &HeaderMap) -> Option<&str> {
 
 async fn state(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<room::StudentState> {
     let code = headers.get(CODE_HEADER).and_then(|v| v.to_str().ok());
+    // Подписанный ученик открыл страницу по QR работы — работа выдаётся и ему.
+    if let (Some(token), Some(code)) = (token(&headers), code) {
+        if ctx.journal.enter_work_by_code(token, code)? {
+            ctx.room.notify_teacher();
+        }
+    }
     let state = room::student_state(&ctx.journal, token(&headers), code, now_ms())?;
     if let Some(me) = &state.me {
         ctx.room.polled(&me.participant_id);
@@ -247,7 +273,7 @@ fn signed(ctx: &ServerCtx, headers: &HeaderMap) -> Result<Participant, ApiError>
         .map(|t| ctx.journal.participant_by_token(t))
         .transpose()?
         .flatten()
-        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
     ctx.room.heard(&participant.id);
     Ok(participant)
 }
@@ -257,7 +283,7 @@ fn current_work(ctx: &ServerCtx, headers: &HeaderMap) -> Result<(Participant, Wo
     let participant = signed(ctx, headers)?;
     let work = match ctx.journal.work_for(&participant)? {
         Some((w, true)) => w,
-        _ => return Err(ApiError(StatusCode::CONFLICT, "Работа уже завершена".into())),
+        _ => return Err(ApiError::closed("Работа уже завершена")),
     };
     Ok((participant, work))
 }
@@ -304,7 +330,7 @@ async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResul
     let (participant, work) = current_work(&ctx, &headers)?;
     let attempt = ctx.journal.open_attempt(&work, &participant.id, now_ms())?;
     if attempt.status != AttemptStatus::InProgress {
-        return Err(ApiError(StatusCode::CONFLICT, "Работа уже сдана".into()));
+        return Err(ApiError::closed("Работа уже сдана"));
     }
     ctx.room.notify_teacher();
 
@@ -372,12 +398,12 @@ async fn work_answer(
 ) -> ApiResult<()> {
     let (participant, work) = current_work(&ctx, &headers)?;
     if req.work_id.as_ref().is_some_and(|id| id != &work.id) {
-        return Err(ApiError(StatusCode::CONFLICT, "Работа уже завершена — обновите страницу".into()));
+        return Err(ApiError::closed("Работа уже завершена — обновите страницу"));
     }
     let attempt = ctx
         .journal
         .attempt(&work.id, &participant.id)?
-        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа не открыта".into()))?;
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Работа не открыта".into()))?;
     let doc = ctx.journal.work_doc(&work.id)?;
     let answer = if let Some(q) = doc.questions.iter().find(|q| q.id == req.question_id && q.kind == "matching") {
         let aliases = crate::matching_public::aliases(&ctx.journal, &attempt, q)?;
@@ -394,12 +420,12 @@ struct SubmitRequest { work_id: Option<String> }
 async fn work_submit(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<SubmitRequest>) -> ApiResult<()> {
     let (participant, work) = current_work(&ctx, &headers)?;
     if req.work_id.as_ref().is_some_and(|id| id != &work.id) {
-        return Err(ApiError(StatusCode::CONFLICT, "Работа уже завершена — обновите страницу".into()));
+        return Err(ApiError::closed("Работа уже завершена — обновите страницу"));
     }
     let attempt = ctx
         .journal
         .attempt(&work.id, &participant.id)?
-        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "Работа не открыта".into()))?;
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Работа не открыта".into()))?;
     ctx.journal.submit_attempt(&work, &attempt, now_ms())?;
     ctx.room.notify_teacher();
     Ok(Json(()))
@@ -425,7 +451,7 @@ struct LateResponse {
 /// Ответы, которые телефон не успел отправить до конца работы. Работает и после урока.
 async fn work_late(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): Json<LateRequest>) -> ApiResult<LateResponse> {
     use crate::late_answers::LateOutcome;
-    let unknown = || ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into());
+    let unknown = || ApiError::new(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into());
     let token = token(&headers).ok_or_else(unknown)?;
     // Испорченный ответ не должен потерять остальные.
     let answers = req.answers.into_iter().filter_map(|(id, v)| Some((id, serde_json::from_value(v).ok()?))).collect();
@@ -456,11 +482,11 @@ async fn work_activity(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(re
     let participant = ctx
         .journal
         .participant_for_late_answers(token)?
-        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
     ctx.room.heard(&participant.id);
     ctx.journal
         .accept_activity_from(token, &req.work_id, &req.events, &req.page, now_ms())?
-        .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Вы не участвовали в этой работе".into()))?;
+        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Вы не участвовали в этой работе".into()))?;
     if !req.signals.is_empty() {
         ctx.journal.accept_signals(token, &req.work_id, &req.signals, &req.page, now_ms())?;
     }
@@ -475,25 +501,25 @@ async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
         .map(|t| ctx.journal.participant_by_token(t))
         .transpose()?
         .flatten()
-        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
     let (work, _) = ctx
         .journal
         .work_for(&participant)?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Работы нет".into()))?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Работы нет".into()))?;
     let attempt = ctx
         .journal
         .attempt(&work.id, &participant.id)?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Вы не участвовали в этой работе".into()))?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Вы не участвовали в этой работе".into()))?;
     if !crate::reports::results_available(&work, &attempt) {
         let msg = match work.settings.results {
             ResultsPolicy::Never => "Результаты покажет учитель",
             _ => "Результаты появятся, когда учитель их откроет",
         };
-        return Err(ApiError(StatusCode::FORBIDDEN, msg.into()));
+        return Err(ApiError::new(StatusCode::FORBIDDEN, msg.into()));
     }
     // Оценка до проверки предварительная: телефон её не получает, и разбор открытым не считается.
     if ctx.journal.pending_review(&work, &attempt.id)? {
-        return Err(ApiError(StatusCode::FORBIDDEN, "Развёрнутые ответы проверяет учитель".into()));
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Развёрнутые ответы проверяет учитель".into()));
     }
     let mut report = crate::reports::attempt_report(
         &ctx.journal,
@@ -1148,6 +1174,58 @@ mod tests {
         let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
         let report: serde_json::Value = res.json().await.unwrap();
         assert_eq!(report["score"], 3.0);
+    }
+
+    /// Страница решает по коду, а не по русской фразе: у «приём закончился» он есть, у обычного отказа — нет.
+    #[tokio::test]
+    async fn closed_work_is_told_by_code() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        let doc = crate::works::tests::sample_doc();
+        let id = doc.questions[0].id.clone();
+        let w = s.journal.start_work(&lesson.id, &doc, None, &Default::default(), None, now_ms()).unwrap();
+        s.post("/api/work/open", &token, serde_json::json!({})).await;
+        let answer = |option: &'static str| serde_json::json!({ "questionId": id, "answer": [option] });
+        let (status, body) = s.post("/api/work/answer", &token, answer("нет-такого")).await;
+        assert_eq!((status, body.get("code")), (409, None));
+        s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        for path in ["/api/work/answer", "/api/work/open"] {
+            let (status, body) = s.post(path, &token, answer("a")).await;
+            assert_eq!((status, body["code"].as_str()), (409, Some("closed")), "{path}");
+        }
+        s.journal.end_work(&w.id, now_ms()).unwrap();
+        let (status, body) = s.post("/api/work/submit", &token, serde_json::json!({ "workId": w.id })).await;
+        assert_eq!((status, body["code"].as_str()), (409, Some("closed")));
+    }
+
+    /// Уже подписанный ученик сканирует QR работы — работа выдаётся ему, как и новому.
+    #[tokio::test]
+    async fn work_qr_lets_a_signed_pupil_in() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        let doc = crate::works::tests::sample_doc();
+        let w = s.journal.start_work(&lesson.id, &doc, None, &Default::default(), Some(&[]), now_ms()).unwrap();
+        let state = |code: String| {
+            let (s, token) = (&s, &token);
+            async move {
+                let req = s.http.get(format!("http://{}/api/state", s.base)).header(TOKEN_HEADER, token).header(CODE_HEADER, code);
+                req.send().await.unwrap().json::<serde_json::Value>().await.unwrap()
+            }
+        };
+        assert!(state(lesson.join_code.clone()).await["work"].is_null());
+        assert_eq!(state(w.join_code.clone()).await["work"]["id"], w.id.as_str());
+        assert_eq!(s.journal.work(&w.id).unwrap().unwrap().assignees.unwrap().len(), 1);
+        // Повтор ничего не добавляет, код прежней работы не уводит с начатой.
+        state(w.join_code.clone()).await;
+        assert_eq!(s.journal.work(&w.id).unwrap().unwrap().assignees.unwrap().len(), 1);
+        s.post("/api/work/open", &token, serde_json::json!({})).await;
+        let other = s.journal.start_work(&lesson.id, &doc, None, &Default::default(), Some(&[]), now_ms()).unwrap();
+        assert_eq!(state(other.join_code.clone()).await["work"]["id"], w.id.as_str());
+        assert_eq!(s.journal.work(&other.id).unwrap().unwrap().assignees.unwrap().len(), 0);
     }
 
     #[tokio::test]

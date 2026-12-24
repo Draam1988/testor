@@ -1012,6 +1012,30 @@ impl Journal {
         Ok(!elsewhere)
     }
 
+    /// Уже подписанный ученик пришёл по QR работы: она выдаётся ему по тем же правилам, что и новому.
+    /// Начатую работу код не прерывает. false — ничего не изменилось.
+    pub fn enter_work_by_code(&self, token: &str, code: &str) -> AppResult<bool> {
+        self.atomic(|| {
+            let Some(p) = self.participant_by_token(token)? else { return Ok(false) };
+            let Some(lesson) = self.active_lesson()?.filter(|l| l.id == p.lesson_id) else { return Ok(false) };
+            let Some(CodeTarget::Work(work)) = self.code_target(&lesson, Some(code))? else { return Ok(false) };
+            if work.assignees.is_none() || work.lists(&p) {
+                return Ok(false);
+            }
+            let writing: bool = self.conn().query_row(
+                "SELECT EXISTS (SELECT 1 FROM attempts WHERE participant_id = ?1 AND status = 'in_progress')",
+                [&p.id],
+                |r| r.get(0),
+            )?;
+            let key = p.student_id.as_deref().unwrap_or(&p.id);
+            if writing || !self.work_open_to(&work, key)? {
+                return Ok(false);
+            }
+            self.assign_to_work(&work, key)?;
+            Ok(true)
+        })
+    }
+
     /// Ученик подключился по QR работы — работа теперь выдана и ему.
     pub fn assign_to_work(&self, work: &Work, key: &str) -> AppResult<()> {
         self.atomic(|| {
@@ -1196,7 +1220,7 @@ impl Journal {
             .optional()?;
         self.participant(participant_id)?
             .filter(|_| active == Some(true))
-            .ok_or_else(|| AppError::new("Вы не подписаны в уроке"))
+            .ok_or_else(|| AppError::closed("Вы не подписаны в уроке"))
     }
 
     fn attempt_by_id(&self, id: &str) -> AppResult<Option<Attempt>> {
@@ -1214,11 +1238,11 @@ impl Journal {
                 return Ok(a);
             }
             if self.work(&work.id)?.is_none_or(|w| w.ended_at.is_some()) {
-                return Err(AppError::new("Работа уже завершена"));
+                return Err(AppError::closed("Работа уже завершена"));
             }
             // Пока запрос шёл, учитель мог выдать ученику другую работу: пишут одну за раз.
             if self.work_for(&participant)?.is_none_or(|(w, _)| w.id != work.id) {
-                return Err(AppError::new("Работа уже завершена — обновите страницу"));
+                return Err(AppError::closed("Работа уже завершена — обновите страницу"));
             }
             let doc = self.work_doc(&work.id)?;
             // Вариант теста: по кругу в порядке входа или случайно.
@@ -1301,10 +1325,10 @@ impl Journal {
             let attempt = &self.own_attempt(attempt)?;
             self.signed_in(&attempt.participant_id)?;
             if attempt.status != AttemptStatus::InProgress || work.ended_at.is_some() {
-                return Err(AppError::new("Работа уже сдана"));
+                return Err(AppError::closed("Работа уже сдана"));
             }
             if work.deadline_at.is_some_and(|d| now > d + DEADLINE_GRACE_MS) {
-                return Err(AppError::new("Время вышло"));
+                return Err(AppError::closed("Время вышло"));
             }
             let doc = self.work_doc(&work.id)?;
             let q = doc

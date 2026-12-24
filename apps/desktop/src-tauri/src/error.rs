@@ -7,6 +7,9 @@ use serde::Serialize;
 pub enum ErrorKind {
     /// Отказ по правилам программы: фраза для учителя или ученика.
     Refusal,
+    /// Приём закончился: работа сдана или закрыта, время вышло, подпись сброшена.
+    /// Телефону надо перечитать состояние, а не исправлять ответ.
+    Closed,
     /// Сбой программы, диска или базы: запрос можно повторить.
     Internal,
     /// Файл журнала повреждён или это не журнал.
@@ -23,6 +26,10 @@ pub type AppResult<T> = Result<T, AppError>;
 impl AppError {
     pub fn new(msg: impl Into<String>) -> Self {
         Self(msg.into(), ErrorKind::Refusal)
+    }
+
+    pub fn closed(msg: impl Into<String>) -> Self {
+        Self(msg.into(), ErrorKind::Closed)
     }
 
     pub fn internal(msg: impl Into<String>) -> Self {

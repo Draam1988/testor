@@ -9,6 +9,7 @@ import {
   type WorkPayload,
 } from "@testor/shared";
 import { ApiError, assetUrl, workAnswer, workOpen, workSubmit } from "./api";
+import { loadDrafts, saveDrafts } from "./drafts";
 import { loadPending, stillPending, updatePending, type Answers } from "./pending";
 import { safeStorage } from "./token";
 import { Icon } from "./Icon";
@@ -17,6 +18,9 @@ import { setActivityQuestion } from "./useActivity";
 import { QuestionInput } from "./QuestionInput";
 import { useQuestionGuard, watermark } from "./questionGuard";
 
+/** Работа не открылась: повторяем сами, всё реже. */
+const OPEN_MIN_MS = 1000;
+const OPEN_MAX_MS = 5000;
 /** Как часто повторять отправку неотправленных ответов. */
 const FLUSH_MS = 2000;
 
@@ -64,13 +68,16 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
   useEffect(() => {
     alive.current = true;
     controller.current = new AbortController();
-    workOpen(token, controller.current.signal)
+    let timer = 0;
+    let delay = OPEN_MIN_MS;
+    const open = () => workOpen(token, controller.current!.signal)
       .then((w) => {
         if (!alive.current) return;
         pending.current = loadPending(w.workId, token, safeStorage());
         setPendingCount(Object.keys(pending.current).length);
         // Неотправленные ответы новее сохранённых на сервере.
         setAnswers({ ...w.answers, ...pending.current });
+        if (w.lockAnswers) setDrafts(loadDrafts(w.workId, token, safeStorage()));
         workRef.current = w;
         setWork(w);
         onOpened(w.workId); // Учёт уходов начинается сразу: ответ о состоянии может и не дойти.
@@ -80,10 +87,13 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
       .catch((e) => {
         if (!alive.current) return;
         // Работа уже сдана или завершена — пусть экран урока покажет актуальное состояние.
-        if (e instanceof ApiError && /сдана|завершена/.test(e.message)) onFinished();
-        else setLoadError(e instanceof Error ? e.message : String(e));
+        if (e instanceof ApiError && e.closed) onFinished();
+        setLoadError(e instanceof Error ? e.message : String(e));
+        timer = window.setTimeout(open, delay);
+        delay = Math.min(delay * 2, OPEN_MAX_MS);
       });
-    return () => { alive.current = false; controller.current?.abort(); workRef.current = null; };
+    open();
+    return () => { alive.current = false; clearTimeout(timer); controller.current?.abort(); workRef.current = null; };
   }, [token]);
 
   // Учитель увидит, с какого вопроса ученик ушёл.
@@ -118,7 +128,7 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
             await workAnswer(token, qid, ans, w.workId, controller.current?.signal);
           } catch (e) {
             if (!alive.current) return;
-            if (e instanceof ApiError && !e.retryable && !/сдана|завершена|Время вышло/.test(e.message) && e.status !== 401) {
+            if (e instanceof ApiError && !e.retryable && !e.closed) {
               if (pending.current[qid] === ans) {
                 rejected.current.add(qid);
                 setAnswerErrors((prev) => ({ ...prev, [qid]: e.message }));
@@ -143,7 +153,7 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
       .catch((e) => {
         if (!alive.current) return;
         // Время вышло или работа закрыта — сервер больше не примет ответы.
-        if (e instanceof ApiError && (/сдана|завершена|Время вышло/.test(e.message) || e.status === 401)) onFinished();
+        if (e instanceof ApiError && e.closed) onFinished();
         else setSyncFailed(true);
       })
       .finally(() => {
@@ -162,19 +172,22 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
   const questionRef = useRef<HTMLDivElement>(null);
   useQuestionGuard(questionRef, !!work);
 
-  if (loadError) {
-    return (
-      <div class="state">
-        <div class="kicker bad">Ошибка</div>
-        <h1>Не удалось открыть работу</h1>
-        <p class="lead">{loadError}</p>
-        <button class="btn btn-primary btn-block" onClick={() => location.reload()}>
-          <Icon name="retry" size={18} /> Повторить
-        </button>
+  if (!work) {
+    return loadError ? (
+      <div class="state" role="status">
+        <div class="kicker bad">{loadError}</div>
+        <h1>Работа пока не открылась</h1>
+        <p class="lead">Не закрывайте страницу: телефон пробует снова сам, и вопросы появятся, как только получится.</p>
+        <div class="dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </div>
       </div>
+    ) : (
+      <div class="state" />
     );
   }
-  if (!work) return <div class="state" />;
 
   const q = work.questions[index];
   const total = work.questions.length;
@@ -199,8 +212,11 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
   const change = (qid: string, answer: Answer, now = true) => {
     // Пока работа сдаётся, ответы не меняются: новый ответ сервер уже не примет.
     if (submitting || isCommitted(qid)) return;
-    if (locked) setDrafts({ ...drafts, [qid]: answer });
-    else send(qid, answer, now);
+    if (locked) {
+      const next = { ...drafts, [qid]: answer };
+      setDrafts(next);
+      saveDrafts(work.workId, token, next, safeStorage());
+    } else send(qid, answer, now);
   };
 
   /** «Ответить» доступна, когда ответ полный: у соответствия выбраны все строки. */
@@ -245,6 +261,7 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
       await workSubmit(token, work.workId);
       onFinished();
     } catch (e) {
+      if (e instanceof ApiError && e.closed) onFinished();
       setSubmitError(e instanceof Error ? e.message : String(e));
       // После удачной сдачи ответы остаются закрытыми, пока экран не сменится.
       setSubmitting(false);
@@ -254,6 +271,9 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
   const image = (id: string | null) => (id ? <img class="q-img" src={assetUrl(work.workId, id)} alt="" loading="lazy" /> : null);
 
   const unanswered = work.questions.map((x, i) => (!answerIsEmpty(answers[x.id]) ? 0 : i + 1)).filter(Boolean);
+  /** Выбрано, но «Ответить» не нажато: учителю такой ответ не уходит. */
+  const isDraft = (qid: string) => locked && !isCommitted(qid) && !answerIsEmpty(drafts[qid]);
+  const undecided = work.questions.map((x, i) => (isDraft(x.id) ? i + 1 : 0)).filter(Boolean);
   const isLast = index === total - 1;
 
   return (
@@ -312,6 +332,10 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
         <div class="note small center-text locked-note">
           <Icon name="check" size={13} stroke={1.6} /> Ответ принят — изменить его нельзя
         </div>
+      )}
+
+      {isDraft(q.id) && !answerErrors[q.id] && (
+        <div class="note small center-text">Чтобы ответ засчитался, нажмите «Ответить». Потом изменить его нельзя.</div>
       )}
 
       <div class="work-foot">
@@ -373,6 +397,14 @@ export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, onl
                   <span>Без ответа</span>
                   <b>
                     {unanswered.length === 1 ? "вопрос" : "вопросы"} {unanswered.join(", ")}
+                  </b>
+                </div>
+              )}
+              {undecided.length > 0 && (
+                <div class="summary-row warn">
+                  <span>Не нажато «Ответить»</span>
+                  <b>
+                    {undecided.length === 1 ? "вопрос" : "вопросы"} {undecided.join(", ")}
                   </b>
                 </div>
               )}

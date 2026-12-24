@@ -11,7 +11,9 @@ import {
 } from "@testor/shared";
 
 export class ApiError extends Error {
-  constructor(message: string, public status = 0) { super(message); }
+  constructor(message: string, public status = 0, public code?: string) { super(message); }
+  /** Приём закончился или подпись сброшена: надо перечитать состояние. Решаем по коду, не по фразе. */
+  get closed() { return this.code === "closed" || this.status === 401; }
   get retryable() { return this.status === 0 || this.status >= 500 || this.status === 429; }
 }
 
@@ -20,6 +22,7 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string |
   if (token) headers[TOKEN_HEADER] = token;
   if (code) headers[CODE_HEADER] = code;
   let res: Response;
+  let body: any;
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (init.signal?.aborted) abort();
@@ -27,14 +30,21 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string |
   const timeout = setTimeout(abort, 15_000);
   try {
     res = await fetch(path, { ...init, signal: controller.signal, headers, cache: "no-store" });
+    // Тело читается под тем же сроком: сеть может оборваться и посреди ответа.
+    const text = await res.text();
+    try {
+      body = JSON.parse(text);
+    } catch (e) {
+      if (res.ok) throw e;
+      body = null;
+    }
   } catch {
     throw new ApiError("Нет связи с компьютером учителя");
   } finally {
     clearTimeout(timeout);
     init.signal?.removeEventListener("abort", abort);
   }
-  const body = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(body?.error ?? `Ошибка ${res.status}`, res.status);
+  if (!res.ok) throw new ApiError(body?.error ?? `Ошибка ${res.status}`, res.status, body?.code);
   return body as T;
 }
 

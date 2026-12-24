@@ -613,3 +613,47 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS question cannot be selected, is blank while hidden, input still works")
+
+# ── Работа открывается сама после сбоя; черновик переживает перезагрузку; подписанный входит по QR работы ──
+api("/dev/end")
+api("/dev/start?mode=open&code=1")
+api("/dev/work?lock=1&for=")
+view = api("/dev/view")
+code = view["works"][0]["joinCode"]
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+    lesson = view["lesson"]
+    token = api("/api/join", {"lessonId": lesson["id"], "name": "Подписан Заранее", "code": lesson["joinCode"]})["token"]
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ")")
+    page.goto(BASE)
+    expect(page.get_by_text("Подписан Заранее").or_(page.get_by_text("Заранее"))).to_be_visible()
+    assert api("/api/state", token=token)["work"] is None
+    tries = [0]
+
+    def fail_twice(route):
+        tries[0] += 1
+        if tries[0] == 1:
+            route.abort()
+        elif tries[0] == 2:
+            route.fulfill(status=500, json={"error": "Сбой"})
+        else:
+            route.continue_()
+
+    page.route("**/api/work/open", fail_twice)
+    page.goto(f"{BASE}/{code}")
+    expect(page.get_by_role("heading", name="Работа пока не открылась")).to_be_visible()
+    expect(page.get_by_role("radio").first).to_be_visible(timeout=10000)
+    page.get_by_role("radio").nth(1).click()
+    expect(page.get_by_text("нажмите «Ответить»")).to_be_visible()
+    page.reload()
+    expect(page.get_by_role("radio").nth(1)).to_have_attribute("aria-checked", "true")
+    assert api("/api/work/open", {}, token)["answers"] == {}, "черновик учителю не уходит"
+    page.get_by_role("button", name="Сдать работу", exact=True).click()
+    expect(page.get_by_role("dialog").get_by_text("Не нажато «Ответить»")).to_be_visible()
+    page.get_by_role("button", name="Вернуться к вопросам").click()
+    page.get_by_role("button", name="Ответить", exact=True).click()
+    eventually(page, lambda: len(api("/api/work/open", {}, token)["answers"]) == 1)
+    browser.close()
+api("/dev/end")
+print("PASS work opens by itself after failures, draft survives reload, signed pupil enters by work QR")
