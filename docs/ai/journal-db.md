@@ -2,7 +2,7 @@
 
 Источник истины: схема журнала, миграции, что можно удалять. Код: `journal.rs` (`MIGRATIONS`), SQL — в модулях темы.
 
-SQLite в папке данных программы (`app_data_dir`). WAL, `foreign_keys = ON`, одно соединение под блокировкой ([conventions.md](conventions.md#ловушки)). Версия — `PRAGMA user_version`, сейчас 15. Журнал новее программы не открывается.
+SQLite в папке данных программы (`app_data_dir`). WAL, `foreign_keys = ON`, одно соединение под блокировкой ([conventions.md](conventions.md#ловушки)). Версия — `PRAGMA user_version`, сейчас 17. Журнал новее программы не открывается.
 
 Если журнал не открылся, программа не закрывается: окно показывает экран с причиной (`screens/StartupProblem.tsx`), сервер для учеников не запускается. Повреждённый файл учитель может отложить (`journal-повреждён-<время>.db`) и начать новый журнал; исправный и более новый файл так убрать нельзя.
 
@@ -18,7 +18,7 @@ SQLite в папке данных программы (`app_data_dir`). WAL, `for
 | `works` | работы | `test_snapshot` — весь тест JSON с картинками; `settings`, `assignees`, `join_code`, `qr_open`, `deadline_at`, `results_released_at` |
 | `attempts` | попытки | уникальна по `(work_id, participant_id)`; `status`, `score`, `scored` — баллы по вопросам на момент закрытия ([grading.md](grading.md)), порядок вопросов и вариантов, `variant`; `report_seen_at` — когда ученик впервые открыл разбор; `discarded` — начата заново, в итоги не входит |
 | `answers` | ответы | `option_ids` — исторически так названный JSON ответа **любого** вида; `manual_score`, `comment`, `reviewed_at` |
-| `late_answers` | ответы после конца работы | `accepted`: NULL — учитель не решил, 1 — засчитано, 0 — нет; `after_report` — разбор уже был открыт |
+| `late_answers` | ответы после конца работы | `accepted`: NULL — учитель не решил, 1 — засчитано, 0 — нет; `after_report` — разбор уже был открыт; `old_phone` — прислал телефон, с которого ученика сбросили |
 | `matching_aliases` | подменные id | каскадно удаляется с попыткой |
 | `activity_events` | скрытия страницы | `at`, `hidden`; ключ `(attempt_id, event_id)`; каскадно |
 | `room_codes` | коды кабинетов | `code` уникален |

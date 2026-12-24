@@ -19,7 +19,7 @@
 | `type` | `data` |
 |---|---|
 | `single`, `multiple`, `truefalse` | пусто; ответы в `options` |
-| `short` | `answers[]`, `numeric`, `tolerance` |
+| `short` | `answers[]`, `numeric`, `tolerance`, `exact` (необязательное) |
 | `matching` | `pairs[] {id, left, leftImageId, right, rightImageId}`, `extras[]` |
 | `ordering` | `items[]` в верном порядке |
 | `cloze` | `passage` с метками `{{id}}`, `gaps[] {id, kind: input\|select, answers, options, correct}` |

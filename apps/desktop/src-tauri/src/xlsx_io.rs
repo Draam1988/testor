@@ -252,7 +252,7 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
         "",
         "Лист «Задания»: каждая строка — один вопрос. Тип выбирайте из списка: Один ответ, Несколько ответов, Верно / неверно, Краткий ответ, Соответствие, Порядок, Пропуски, Развёрнутый ответ.",
         "Один ответ / несколько ответов / верно-неверно: в «Ответ 1», «Ответ 2»… варианты; перед верным ставьте звёздочку, например «*Париж». Настоящую звёздочку в начале ответа пишите как «\\*».",
-        "Краткий ответ: в «Ответ 1», «Ответ 2»… допустимые записи верного ответа (0,5 и 1/2 — это разные записи). «Числовой ответ» — да/нет, «Допуск» — число.",
+        "Краткий ответ: в «Ответ 1», «Ответ 2»… допустимые записи верного ответа. Числа сравниваются по величине: 0,5 и 1/2 — один ответ. «Точная запись» = да — засчитывать только записанное (2/4 — не 1/2). «Числовой ответ» — да/нет, «Допуск» — число.",
         "Соответствие: «Франция = Париж»; лишний вариант справа — «= Лондон» (пробелы вокруг «=» обязательны).",
         "Порядок: элементы в ПРАВИЛЬНОМ порядке, ученик получит их перемешанными.",
         "Пропуски: в «Текст» — задание, в «Ответ 1» — текст с пропусками: «Столица — [[Париж|Paris]], 2+2=[[*4|5|22]]» (звёздочка — верный вариант у выбора).",
@@ -299,7 +299,7 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
     // Задания
     let ws = wb.add_worksheet();
     ws.set_name(SHEET_Q)?;
-    let fixed = ["Вариант", "№", "Тип", "Текст", "Баллы", "Картинка", "Числовой ответ", "Допуск", "Макс. длина"];
+    let fixed = ["Вариант", "№", "Тип", "Текст", "Баллы", "Картинка", "Числовой ответ", "Допуск", "Макс. длина", "Точная запись"];
     for (c, h) in fixed.iter().enumerate() {
         ws.write_string_with_format(0, c as u16, *h, &head)?;
     }
@@ -327,6 +327,9 @@ pub fn export(doc: &TestDoc, path: &Path) -> AppResult<()> {
             ws.write_string(row, 6, if numeric { "да" } else { "нет" })?;
             if let Some(t) = q.data.get("tolerance").and_then(Value::as_f64) {
                 ws.write_number(row, 7, t)?;
+            }
+            if q.data.get("exact").and_then(Value::as_bool) == Some(true) {
+                ws.write_string(row, 9, "да")?;
             }
         }
         if q.kind == "essay" {
@@ -469,7 +472,7 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
     let mut rows_iter = q_sheet.rows();
     let header: Vec<String> = rows_iter.next().map(|r| r.iter().map(|c| norm(&cell_text(c))).collect()).unwrap_or_default();
     let col = |name: &str| header.iter().position(|h| *h == norm(name));
-    let (c_var, c_type, c_text, c_points, c_img, c_num, c_tol, c_max) = (
+    let (c_var, c_type, c_text, c_points, c_img, c_num, c_tol, c_max, c_exact) = (
         col("Вариант"),
         col("Тип"),
         col("Текст"),
@@ -478,6 +481,7 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
         col("Числовой ответ"),
         col("Допуск"),
         col("Макс. длина"),
+        col("Точная запись"),
     );
     let (Some(c_type), Some(c_text)) = (c_type, c_text) else {
         return Err(AppError::new("На листе «Задания» нет столбцов «Тип» и «Текст»"));
@@ -545,9 +549,13 @@ pub fn import(path: &Path, now: u64) -> AppResult<Imported> {
             }
             "short" => {
                 let list: Vec<String> = answers.iter().map(|(_, a, _)| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
-                let numeric = matches!(norm(&cell(c_num)).as_str(), "да" | "yes" | "true" | "1");
+                let yes = |c| matches!(norm(&cell(c)).as_str(), "да" | "yes" | "true" | "1");
+                let numeric = yes(c_num);
                 let tolerance = parse_f64(&cell(c_tol));
                 q.data = json!({ "answers": list, "numeric": numeric, "tolerance": tolerance });
+                if yes(c_exact) {
+                    q.data["exact"] = json!(true);
+                }
             }
             "matching" => {
                 let (mut pairs, mut extras) = (Vec::new(), Vec::new());
@@ -838,5 +846,16 @@ mod tests {
         assert_eq!(split_pair("Франция = Париж"), Some(("Франция".into(), "Париж".into())));
         assert_eq!(split_pair("$x = 1$ равно = ответ"), Some(("$x = 1$ равно".into(), "ответ".into())));
         assert_eq!(split_pair("без равно"), None);
+    }
+
+    #[test]
+    fn exact_notation_survives_excel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.xlsx");
+        let mut doc = sample();
+        let i = doc.questions.iter().position(|q| q.kind == "short").unwrap();
+        doc.questions[i].data = json!({ "answers": ["1/2"], "numeric": false, "tolerance": null, "exact": true });
+        export(&doc, &path).unwrap();
+        assert_eq!(import(&path, 1).unwrap().doc.questions[i].data, doc.questions[i].data);
     }
 }

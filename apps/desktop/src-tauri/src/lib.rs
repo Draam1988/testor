@@ -4,6 +4,7 @@ mod answer;
 mod answer_check;
 mod drafts;
 mod error;
+mod grading_v1;
 mod history;
 mod journal;
 mod late_answers;
@@ -547,9 +548,10 @@ fn late_answer_decide(
     work_id: String,
     participant_id: String,
     question_id: String,
+    old_phone: bool,
     accept: bool,
 ) -> AppResult<()> {
-    j.decide_late_answer(&work_id, &participant_id, &question_id, accept)?;
+    j.decide_late(&work_id, &participant_id, &question_id, old_phone, accept)?;
     room.broadcast(room::RoomEvent::ResultsReleased);
     room.notify_teacher();
     Ok(())

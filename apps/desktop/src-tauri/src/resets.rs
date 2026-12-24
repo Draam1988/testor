@@ -15,6 +15,8 @@ use std::collections::HashMap;
 
 /// Чей токен прислал телефон.
 struct Sender {
+    /// Подпись, чьим токеном прислано; отличается от владельца, если работу продолжил другой телефон.
+    id: String,
     /// Кому сейчас принадлежит работа: сам участник или продолживший за него.
     owner: Participant,
     /// Момент сброса; None — подпись действует.
@@ -93,12 +95,13 @@ impl Journal {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
-        let Some((mut id, removed, removed_at)) = first else { return Ok(None) };
+        let Some((sender, removed, removed_at)) = first else { return Ok(None) };
+        let mut id = sender.clone();
         while let Some(next) = row(&id)? {
             id = next;
         }
         let removed_at = removed.then(|| removed_at.unwrap_or(0) as u64);
-        Ok(self.participant(&id)?.map(|owner| Sender { owner, removed_at }))
+        Ok(self.participant(&id)?.map(|owner| Sender { id: sender, owner, removed_at }))
     }
 
     pub fn participant_for_late_answers(&self, token: &str) -> AppResult<Option<Participant>> {
@@ -125,7 +128,10 @@ impl Journal {
             }
             // Пока работа идёт, ответы ждут на старом телефоне: в открытую работу сервер их сам не
             // дописывает — ученик их там не увидит. После конца решает учитель.
-            let old_phone = sender.removed_at.is_some() && self.signed_in(&sender.owner.id).is_ok();
+            let old_phone = sender.id != sender.owner.id;
+            if old_phone && sender.removed_at.is_some_and(|at| attempt.started_at > at) {
+                return Err(AppError::new("Работу начали уже после сброса этого телефона"));
+            }
             self.store_late_answers(&sender.owner, work_id, &answers, old_phone, now).map(Some)
         })
     }
@@ -271,12 +277,21 @@ mod tests {
         assert_eq!(send(&late), LateOutcome::Stored(2));
         assert_eq!(j.answers(&a.id).unwrap(), saved);
         assert!(j.late_answers(&a.id).unwrap().iter().all(|l| l.old_phone));
-        // Поздний ответ нынешнего телефона вытесняет присланный прежним, обратно — нет.
+        // Нынешний телефон прислал свой ответ на тот же вопрос: учитель видит оба и решает по каждому.
         let newer = HashMap::from([(empty.id.clone(), Answer::Choice(empty.options.iter().filter(|o| o.correct).map(|o| o.id.clone()).collect()))]);
         j.save_late_answers(&new, &w.id, &newer, now + 1).unwrap();
-        send(&late);
-        let kept = j.late_answers(&a.id).unwrap().into_iter().find(|l| l.question_id == empty.id).unwrap();
-        assert_eq!((&kept.answer, kept.old_phone), (&newer[&empty.id], false));
+        let of = |old: bool| j.late_answers(&a.id).unwrap().into_iter().find(|l| l.question_id == empty.id && l.old_phone == old).unwrap();
+        assert_eq!((&of(true).answer, &of(false).answer), (&late[&empty.id], &newer[&empty.id]));
+        j.decide_late(&w.id, &new.id, &empty.id, true, true).unwrap();
+        j.decide_late(&w.id, &new.id, &empty.id, false, true).unwrap();
+        assert_eq!(j.answers(&a.id).unwrap()[&empty.id], newer[&empty.id]);
+        assert_eq!((of(true).accepted, of(false).accepted), (Some(false), Some(true)));
+
+        // В работу, начатую после сброса, старый телефон не пишет.
+        let w2 = j.start_work(&w.lesson_id, &doc, None, &Default::default(), None, now).unwrap();
+        j.open_attempt(&w2, &new.id, now).unwrap();
+        j.end_work(&w2.id, now + 1).unwrap();
+        assert!(j.accept_late_answers(&old_token, &w2.id, late, now + 2).is_err());
     }
 
     #[test]

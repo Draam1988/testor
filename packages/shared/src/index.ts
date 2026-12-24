@@ -56,6 +56,8 @@ export interface ShortAnswerData {
   numeric: boolean;
   /** Допуск для числа; null — без допуска. */
   tolerance: number | null;
+  /** Только точная запись: 2/4 — не 1/2. Числовой режим и допуск не действуют. */
+  exact?: true;
 }
 
 export function shortData(q: { data: Record<string, unknown> }): ShortAnswerData {
@@ -64,6 +66,7 @@ export function shortData(q: { data: Record<string, unknown> }): ShortAnswerData
     answers: Array.isArray(d.answers) ? d.answers.map(String) : [],
     numeric: d.numeric === true,
     tolerance: typeof d.tolerance === "number" ? d.tolerance : null,
+    ...(d.exact === true && { exact: true as const }),
   };
 }
 

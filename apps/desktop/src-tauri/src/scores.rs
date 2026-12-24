@@ -47,6 +47,11 @@ pub fn check_all(doc: &TestDoc, answers: &HashMap<String, Answer>) -> Scores {
     doc.questions.iter().filter_map(|q| Some((q.id.clone(), check(q, answers.get(&q.id)?)))).collect()
 }
 
+/// То же по правилам, действовавшим, когда баллы по вопросам ещё не записывались.
+fn check_all_v1(doc: &TestDoc, answers: &HashMap<String, Answer>) -> Scores {
+    doc.questions.iter().filter_map(|q| Some((q.id.clone(), crate::grading_v1::check(q, answers.get(&q.id)?)))).collect()
+}
+
 impl Journal {
     /// Баллы попытки: у закрытой — записанные, у идущей — по ответам на сейчас.
     pub fn attempt_scores(&self, doc: &TestDoc, attempt_id: &str) -> AppResult<AttemptScores> {
@@ -59,12 +64,14 @@ impl Journal {
             })
             .optional()?
             .ok_or_else(|| AppError::new("Работа не открыта"))?;
+        let open = AttemptStatus::parse(&status) == AttemptStatus::InProgress;
         let checked = match stored {
             Some(json) => serde_json::from_str(&json)?,
-            None => check_all(doc, &self.answers(attempt_id)?),
+            None if open => check_all(doc, &self.answers(attempt_id)?),
+            None => check_all_v1(doc, &self.answers(attempt_id)?),
         };
         let total = match score {
-            Some(s) if AttemptStatus::parse(&status) != AttemptStatus::InProgress => s,
+            Some(s) if !open => s,
             _ => self.total(doc, attempt_id, &checked)?,
         };
         Ok(AttemptScores { checked, total })
@@ -101,16 +108,15 @@ impl Journal {
         Ok(total)
     }
 
-    /// Записанные баллы всех закрытых попыток работы: попытка → баллы.
-    pub(crate) fn stored_scores(&self, work_id: &str) -> AppResult<HashMap<String, Scores>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT id, scored FROM attempts WHERE work_id = ?1 AND scored IS NOT NULL")?;
-        let rows = stmt.query_map([work_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        rows.map(|row| {
-            let (id, json) = row?;
-            Ok((id, serde_json::from_str(&json)?))
-        })
-        .collect()
+    /// Баллы всех попыток работы: попытка → вопрос → итог.
+    pub(crate) fn work_scores(&self, doc: &TestDoc, work_id: &str) -> AppResult<HashMap<String, Scores>> {
+        let ids: Vec<String> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare("SELECT id FROM attempts WHERE work_id = ?1 AND discarded = 0")?;
+            let ids = stmt.query_map([work_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            ids
+        };
+        ids.into_iter().map(|id| Ok((id.clone(), self.attempt_scores(doc, &id)?.checked))).collect()
     }
 }
 
@@ -136,7 +142,7 @@ mod tests {
         (j, w, a, q.id.clone())
     }
 
-    /// Числа одной попытки со всех экранов: лента, разбор, матрица, сводка по вопросам.
+    /// Числа одной попытки со всех экранов: лента, разбор, результаты работы (из них же матрица и Excel), сводка по вопросам.
     fn everywhere(j: &Journal, w: &Work, a: &Attempt, qid: &str) -> (f64, f64, f64, f64, u32, u32) {
         let feed = j.work_progress(w).unwrap().remove(0);
         let a = j.attempt(&w.id, &a.participant_id).unwrap().unwrap();
@@ -185,5 +191,23 @@ mod tests {
         let a = j.attempt(&w.id, &a.participant_id).unwrap().unwrap();
         assert_eq!(crate::reports::attempt_report(&j, &w, &a, "Иванов", true).unwrap().score, 7.5);
         assert_eq!(j.work_progress(&w).unwrap()[0].score, Some(7.5));
+    }
+
+    #[test]
+    fn old_attempt_is_checked_by_old_rules() {
+        let (j, w, a, _) = closed();
+        let mut doc = (*j.work_doc(&w.id).unwrap()).clone();
+        doc.questions[0].kind = "short".into();
+        doc.questions[0].data = serde_json::json!({ "answers": ["don't"] });
+        let qid = doc.questions[0].id.clone();
+        let answers = HashMap::from([(qid.clone(), Answer::Text("don’t".into()))]);
+        assert_eq!(check_all_v1(&doc, &answers)[&qid].earned, 0.0);
+        assert_eq!(check_all(&doc, &answers)[&qid].earned, doc.questions[0].points);
+        j.conn().execute("DELETE FROM answers", []).unwrap();
+        j.conn()
+            .execute("INSERT INTO answers (attempt_id, question_id, option_ids, answered_at) VALUES (?1, ?2, '\"don’t\"', 1)", [&a.id, &qid])
+            .unwrap();
+        j.conn().execute("UPDATE attempts SET score = 0, scored = NULL WHERE id = ?1", [&a.id]).unwrap();
+        assert_eq!(j.attempt_scores(&doc, &a.id).unwrap().checked[&qid].earned, 0.0);
     }
 }

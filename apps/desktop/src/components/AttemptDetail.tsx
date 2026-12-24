@@ -75,9 +75,9 @@ export function AttemptDetail({
               )}
               <p className="small muted">Скрытие страницы не доказывает списывание. При потере связи события могут поступить с задержкой.</p>
             </div>
-            <LateAnswers report={report} onDecide={async (questionId, accept) => {
+            <LateAnswers report={report} onDecide={async (questionId, oldPhone, accept) => {
               try {
-                await lateAnswerDecide(workId, participantId, questionId, accept);
+                await lateAnswerDecide(workId, participantId, questionId, oldPhone, accept);
                 await load();
               } catch (e) {
                 setError(String(e));
@@ -166,14 +166,14 @@ function delayText(ms: number) {
 }
 
 /** Ответы, пришедшие после конца работы: на балл не влияют, пока учитель не решит. */
-function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (questionId: string, accept: boolean) => Promise<void> }) {
+function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (questionId: string, oldPhone: boolean, accept: boolean) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
   if (!report.late.length) return null;
-  const decide = (questionId: string, accept: boolean) => {
+  const decide = ({ question, oldPhone }: AttemptReport["late"][number], accept: boolean) => {
     setBusy(true);
     setConfirming(null);
-    onDecide(questionId, accept).finally(() => setBusy(false));
+    onDecide(question.id, oldPhone, accept).finally(() => setBusy(false));
   };
   return (
     <section className="late-answers">
@@ -185,8 +185,8 @@ function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (q
         Когда именно ученик ответил, программа не знает. В балл входят только ответы, которые вы засчитаете.
       </p>
       {report.late.map((l) => {
-        const id = l.question.id;
-        const old = l.accepted === true ? undefined : report.questions.find((q) => q.id === id && q.answered);
+        const id = `${l.question.id}:${l.oldPhone}`; // на один вопрос могут ответить оба телефона
+        const old = l.accepted === true ? undefined : report.questions.find((q) => q.id === l.question.id && q.answered);
         return (
           <div key={id} className="panel-q">
             <div className="panel-q-head">
@@ -196,7 +196,7 @@ function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (q
                 {l.question.type !== "essay" && ` · дал бы ${formatScore(l.question.earned)} / ${formatScore(l.question.points)}`}
               </span>
             </div>
-            {l.oldPhone && <p className="small warn-text">Прислан с прежнего телефона, до сброса. Сохранённый ответ мог быть дан позже.</p>}
+            {l.oldPhone && <p className="small warn-text">Прислан телефоном, с которого ученика сбросили.{old && " Ответ в балле мог быть дан позже."}</p>}
             {l.afterReport ? (
               <p className="small warn-text">До этого ученик уже открывал разбор с верными ответами.</p>
             ) : (
@@ -208,19 +208,19 @@ function LateAnswers({ report, onDecide }: { report: AttemptReport; onDecide: (q
             ) : confirming === id && old ? (
               <div className="late-actions" role="alert">
                 <span className="small">
-                  Заменить ответ, данный вовремя ({formatScore(old.earned)} / {formatScore(old.points)})?
+                  Заменить ответ, который сейчас в балле ({formatScore(old.earned)} / {formatScore(old.points)})?
                   {old.review && " Ваши балл и комментарий к нему пропадут."} Вернуть его будет нельзя.
                 </span>
-                <button className="btn btn-secondary danger" disabled={busy} onClick={() => decide(id, true)}>Заменить</button>
+                <button className="btn btn-secondary danger" disabled={busy} onClick={() => decide(l, true)}>Заменить</button>
                 <button className="btn btn-ghost" onClick={() => setConfirming(null)}>Отмена</button>
               </div>
             ) : (
               <div className="late-actions">
-                <button className="btn btn-primary" disabled={busy} onClick={() => (old ? setConfirming(id) : decide(id, true))}>
+                <button className="btn btn-primary" disabled={busy} onClick={() => (old ? setConfirming(id) : decide(l, true))}>
                   Засчитать
                 </button>
                 {l.accepted === null ? (
-                  <button className="btn btn-secondary" disabled={busy} onClick={() => decide(id, false)}>Не засчитывать</button>
+                  <button className="btn btn-secondary" disabled={busy} onClick={() => decide(l, false)}>Не засчитывать</button>
                 ) : (
                   <span className="small muted">Вы решили не засчитывать</span>
                 )}

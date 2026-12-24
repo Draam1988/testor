@@ -147,6 +147,22 @@ ALTER TABLE participants ADD COLUMN started_over INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE attempts ADD COLUMN scored TEXT;
 -- Ответ прислал телефон, с которого ученика сбросили.
 ALTER TABLE late_answers ADD COLUMN old_phone INTEGER NOT NULL DEFAULT 0;
+", "
+-- Ответы прежнего и нынешнего телефонов на один вопрос хранятся рядом: решает учитель.
+CREATE TABLE late_answers_new (
+    attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+    question_id TEXT NOT NULL,
+    option_ids TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    after_report INTEGER NOT NULL,
+    accepted INTEGER,
+    old_phone INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (attempt_id, question_id, old_phone)
+);
+INSERT INTO late_answers_new (attempt_id, question_id, option_ids, received_at, after_report, accepted, old_phone)
+    SELECT attempt_id, question_id, option_ids, received_at, after_report, accepted, old_phone FROM late_answers;
+DROP TABLE late_answers;
+ALTER TABLE late_answers_new RENAME TO late_answers;
 "];
 
 pub struct Journal {
@@ -186,12 +202,22 @@ pub(crate) fn new_id() -> String {
 
 /// Пробелы схлопываются, края обрезаются.
 pub(crate) fn clean_name(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::answer_check::visible_text(name).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Ключ сортировки по алфавиту: без учёта регистра, «ё» как «е».
+/// Ключ сравнения и сортировки имён: без регистра и ё/е; латинская буква, неотличимая на вид от
+/// русской, в русском имени считается русской — иначе «Иванoв» стал бы вторым учеником.
 pub(crate) fn sort_key(name: &str) -> String {
-    name.to_lowercase().replace('ё', "е")
+    let key = crate::answer_check::visible_text(name).to_lowercase().replace('ё', "е");
+    if !key.chars().any(|c| ('а'..='я').contains(&c)) {
+        return key;
+    }
+    key.chars()
+        .map(|c| match c {
+            'a' => 'а', 'c' => 'с', 'e' => 'е', 'o' => 'о', 'p' => 'р', 'x' => 'х', 'y' => 'у', 'k' => 'к', 'm' => 'м', 't' => 'т', 'h' => 'н', 'b' => 'в',
+            _ => c,
+        })
+        .collect()
 }
 
 impl Journal {
@@ -779,6 +805,45 @@ mod tests {
         let id = Journal::open(&path).unwrap().create_class("5А", 1).unwrap().id;
         let j = Journal::open(&path).unwrap();
         assert_eq!(j.classes().unwrap()[0].id, id);
+    }
+
+    #[test]
+    fn migrations_keep_scores_and_late_answers() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..15] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO lessons (id, mode, join_code, started_at) VALUES ('l', 'open', 'AAAAA', 1);
+             INSERT INTO works (id, lesson_id, title, test_snapshot, settings, question_count, max_score, started_at)
+                VALUES ('w', 'l', 'Т', '{}', '{}', 1, 1, 1);
+             INSERT INTO participants (id, lesson_id, name, token, joined_at) VALUES ('p', 'l', 'Иванов', 't', 1);
+             INSERT INTO attempts (id, work_id, participant_id, status, started_at, score, question_order, option_order)
+                VALUES ('a', 'w', 'p', 'closed', 1, 2.5, '[]', '{}');
+             INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report, accepted)
+                VALUES ('a', 'q', '[\"x\"]', 7, 1, 0);",
+        )
+        .unwrap();
+        for sql in &MIGRATIONS[15..] {
+            conn.execute_batch(sql).unwrap();
+        }
+        let attempt: (f64, Option<String>) =
+            conn.query_row("SELECT score, scored FROM attempts", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(attempt, (2.5, None));
+        let late: (String, i64, bool, Option<bool>, bool) = conn
+            .query_row("SELECT option_ids, received_at, after_report, accepted, old_phone FROM late_answers", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap();
+        assert_eq!(late, ("[\"x\"]".into(), 7, true, Some(false), false));
+    }
+
+    #[test]
+    fn names_that_look_the_same_are_the_same() {
+        assert_eq!(sort_key("Иванoв Петр"), sort_key("иванов Пётр"));
+        assert_eq!(clean_name(" Ива\u{200B}нов  Андреи\u{306} "), "Иванов Андрей");
+        assert_ne!(sort_key("Иванов"), sort_key("Иванова"));
+        assert_eq!(sort_key("Anna Cox"), "anna cox", "латинское имя не меняется");
     }
 
     #[test]

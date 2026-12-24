@@ -4,7 +4,7 @@
 //! проверка — на стороне программы.
 
 use crate::answer::Answer;
-use crate::answer_check::{parse_number, passage_gap_ids, text_answer_matches};
+use crate::answer_check::{exact_answer_matches, parse_number, passage_gap_ids, text_answer_matches};
 use crate::error::{AppError, AppResult};
 use crate::journal::{new_id, Journal};
 use crate::lessons::{Lesson, Participant};
@@ -47,6 +47,8 @@ impl Default for GradeScale {
 
 impl GradeScale {
     pub fn grade(&self, percent: f64) -> u8 {
+        // 14,5 из 25 — ровно 58 %, но в двоичных дробях чуть меньше.
+        let percent = percent + 1e-9;
         if percent >= self.five {
             5
         } else if percent >= self.four {
@@ -342,6 +344,8 @@ pub struct ShortData {
     pub numeric: bool,
     /// Допуск для числа: |ответ − верный| ≤ tolerance.
     pub tolerance: Option<f64>,
+    /// Только точная запись: 2/4 — не 1/2. Числовой режим и допуск не действуют.
+    pub exact: bool,
 }
 
 impl ShortData {
@@ -513,7 +517,10 @@ pub fn public_data(q: &Question, orders: &HashMap<String, Vec<String>>) -> serde
             serde_json::json!({ "passage": d.passage, "gaps": gaps })
         }
         "essay" => serde_json::json!({ "maxLength": EssayData::limit(q) }),
-        "short" => serde_json::json!({ "numeric": ShortData::of(q).numeric }),
+        "short" => {
+            let d = ShortData::of(q);
+            serde_json::json!({ "numeric": d.numeric && !d.exact })
+        }
         "matching" => {
             let d = MatchingData::of(q);
             serde_json::json!({ "left": d.lefts(), "right": arrange(d.rights(), order) })
@@ -635,7 +642,7 @@ fn short_problem(d: &ShortData) -> Option<&'static str> {
     let filled: Vec<&String> = d.answers.iter().filter(|a| !a.trim().is_empty()).collect();
     if filled.is_empty() {
         Some("не указан верный ответ")
-    } else if d.numeric && filled.iter().any(|a| parse_number(a).is_none()) {
+    } else if d.numeric && !d.exact && filled.iter().any(|a| parse_number(a).is_none()) {
         Some("числовой ответ записан не числом")
     } else {
         None
@@ -667,7 +674,11 @@ pub fn grade_question(q: &Question, answer: &Answer) -> f64 {
     let right = match q.kind.as_str() {
         "short" => {
             let d = ShortData::of(q);
-            text_answer_matches(answer.text(), &d.answers, d.numeric, d.tolerance)
+            if d.exact {
+                exact_answer_matches(answer.text(), &d.answers)
+            } else {
+                text_answer_matches(answer.text(), &d.answers, d.numeric, d.tolerance)
+            }
         }
         "matching" => {
             let d = MatchingData::of(q);
@@ -1340,7 +1351,7 @@ impl Journal {
     /// По каждой попытке работы — сколько данных ответов верны и сколько из них проверяются автоматически.
     /// Развёрнутые ответы проверяет учитель, поэтому в процент верных они не входят.
     fn auto_checked(&self, work_id: &str, doc: &TestDoc) -> AppResult<HashMap<String, (u32, u32)>> {
-        let stored = self.stored_scores(work_id)?;
+        let scores = self.work_scores(doc, work_id)?;
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT a.attempt_id, a.question_id, a.option_ids
@@ -1358,10 +1369,7 @@ impl Journal {
             if answer.is_empty() {
                 continue;
             }
-            let earned = match stored.get(&attempt_id) {
-                Some(s) => s.get(&question_id).map_or(0.0, |c| c.earned),
-                None => grade_question(q, &answer),
-            };
+            let earned = scores.get(&attempt_id).and_then(|s| s.get(&question_id)).map_or(0.0, |c| c.earned);
             let counts = out.entry(attempt_id).or_insert((0, 0));
             counts.1 += 1;
             counts.0 += u32::from(earned > 0.0);
@@ -1408,7 +1416,9 @@ impl Journal {
     /// Балл попытки: автопроверка + оценки учителя за развёрнутые ответы.
     #[cfg(test)]
     pub fn attempt_score(&self, doc: &TestDoc, attempt_id: &str) -> AppResult<f64> {
-        Ok(self.attempt_scores(doc, attempt_id)?.total)
+        // Считается по ответам заново, а не читается из журнала: этим тесты проверяют записанное.
+        let reviews: f64 = self.reviews(attempt_id)?.values().map(|r| r.score).sum();
+        Ok(grade(doc, &self.answers(attempt_id)?) + reviews)
     }
 
     /// Учитель ставит (или снимает — `score = None`) балл за развёрнутый ответ.

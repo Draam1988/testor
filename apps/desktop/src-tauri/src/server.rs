@@ -401,7 +401,9 @@ async fn work_late(State(ctx): State<ServerCtx>, headers: HeaderMap, Json(req): 
     // Испорченный ответ не должен потерять остальные.
     let answers = req.answers.into_iter().filter_map(|(id, v)| Some((id, serde_json::from_value(v).ok()?))).collect();
     let outcome = ctx.journal.accept_late_answers(token, &req.work_id, answers, now_ms())?.ok_or_else(unknown)?;
-    ctx.room.notify_teacher();
+    if outcome != LateOutcome::StillOpen {
+        ctx.room.notify_teacher();
+    }
     Ok(Json(match outcome {
         LateOutcome::StillOpen => LateResponse { open: true, not_counted: 0 },
         LateOutcome::Stored(n) => LateResponse { open: false, not_counted: n },

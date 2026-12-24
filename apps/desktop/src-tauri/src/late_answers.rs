@@ -87,11 +87,7 @@ impl Journal {
                 }
                 self.conn().execute(
                     "INSERT INTO late_answers (attempt_id, question_id, option_ids, received_at, after_report, old_phone)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     -- Ответ нынешнего телефона важнее присланного прежним, пока учитель не решил.
-                     ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = excluded.option_ids,
-                       received_at = excluded.received_at, after_report = excluded.after_report, old_phone = 0
-                     WHERE old_phone = 1 AND excluded.old_phone = 0 AND accepted IS NULL",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
                     params![attempt.id, qid, serde_json::to_string(&answer)?, now as i64, report_seen, old_phone],
                 )?;
             }
@@ -147,27 +143,39 @@ impl Journal {
     /// Решение учителя по одному позднему ответу. Только по тому, что он видел: пока открыта
     /// работа ученика, могли прийти новые. Засчитанный заменяет прежний ответ на вопрос, балл
     /// пересчитывается; отклонённый можно засчитать позже, обратно — нельзя.
-    pub fn decide_late_answer(&self, work_id: &str, participant_id: &str, question_id: &str, accept: bool) -> AppResult<()> {
+    /// `old_phone` — какой из двух ответов на вопрос: прежнего телефона или нынешнего.
+    pub fn decide_late(&self, work_id: &str, participant_id: &str, question_id: &str, old_phone: bool, accept: bool) -> AppResult<()> {
         self.atomic(|| {
             let attempt = self.attempt(work_id, participant_id)?.ok_or_else(|| AppError::new("У ученика нет работы"))?;
             let changed = self.conn().execute(
-                "UPDATE late_answers SET accepted = ?3 WHERE attempt_id = ?1 AND question_id = ?2 AND accepted IS NOT 1",
-                params![attempt.id, question_id, accept],
+                "UPDATE late_answers SET accepted = ?4
+                 WHERE attempt_id = ?1 AND question_id = ?2 AND old_phone = ?3 AND accepted IS NOT 1",
+                params![attempt.id, question_id, old_phone, accept],
             )?;
             if accept && changed > 0 {
                 // Прежняя оценка учителя относилась к прежнему тексту ответа.
                 self.conn().execute(
                     "INSERT INTO answers (attempt_id, question_id, option_ids, answered_at)
                      SELECT attempt_id, question_id, option_ids, received_at FROM late_answers
-                     WHERE attempt_id = ?1 AND question_id = ?2
+                     WHERE attempt_id = ?1 AND question_id = ?2 AND old_phone = ?3
                      ON CONFLICT (attempt_id, question_id) DO UPDATE SET option_ids = excluded.option_ids,
                        answered_at = excluded.answered_at, manual_score = NULL, comment = NULL, reviewed_at = NULL",
-                    [&attempt.id, question_id],
+                    params![attempt.id, question_id, old_phone],
+                )?;
+                // Засчитан один из двух: прежде засчитанный ответ другого телефона заменён.
+                self.conn().execute(
+                    "UPDATE late_answers SET accepted = 0 WHERE attempt_id = ?1 AND question_id = ?2 AND old_phone <> ?3 AND accepted = 1",
+                    params![attempt.id, question_id, old_phone],
                 )?;
                 self.store_scores(&*self.work_doc(work_id)?, &attempt.id, Some(question_id))?;
             }
             Ok(())
         })
+    }
+
+    #[cfg(test)]
+    pub fn decide_late_answer(&self, work_id: &str, participant_id: &str, question_id: &str, accept: bool) -> AppResult<()> {
+        self.decide_late(work_id, participant_id, question_id, false, accept)
     }
 
     #[cfg(test)]

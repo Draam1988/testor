@@ -62,13 +62,20 @@ export function ShortAnswerEditor({ question: q, onChange }: { question: Questio
         >
           <Icon name="plus" /> Ещё запись ответа
         </button>
-        <span className="small muted">Регистр, ё/е, лишние пробелы, запятая или точка — не важны</span>
+        <span className="small muted">
+          Регистр, ё/е, лишние пробелы, запятая или точка — не важны{!d.exact && ". Числа сравниваются по величине: 2/4 = 1/2"}
+        </span>
       </div>
       <div className="short-numeric">
-        <Check checked={d.numeric} onChange={(numeric) => set({ numeric })}>
-          Числовой ответ <span className="hint">— 0,5 = 0.5 = 1/2</span>
+        <Check checked={!!d.exact} onChange={(exact) => set(exact ? { exact, numeric: false, tolerance: null } : { exact: undefined })}>
+          Только точная запись <span className="hint">— 2/4 вместо 1/2 или 1.1 вместо 1.10 не засчитать</span>
         </Check>
-        {d.numeric && (
+        {!d.exact && (
+          <Check checked={d.numeric} onChange={(numeric) => set({ numeric })}>
+            Числовой ответ <span className="hint">— только число: 0,5 = 0.5 = 1/2</span>
+          </Check>
+        )}
+        {d.numeric && !d.exact && (
           <label className="meta-field">
             <span className="label">Допуск ±</span>
             <input

@@ -229,14 +229,18 @@ fn question_report(
 /// Ответы, пришедшие после конца работы, — только для учителя: здесь верные ответы.
 pub fn late_reports(journal: &Journal, work: &Work, attempt: &Attempt) -> AppResult<Vec<LateReport>> {
     let doc = journal.work_doc(&work.id)?;
+    let scores = journal.attempt_scores(&doc, &attempt.id)?;
     let mut list: Vec<LateReport> = journal
         .late_answers(&attempt.id)?
         .into_iter()
         .filter_map(|late| {
             let q = doc.questions.iter().find(|q| q.id == late.question_id)?;
             let number = attempt.question_order.iter().position(|id| id == &q.id)? as u32 + 1;
+            // Засчитанный уже в балле — показываем записанное.
+            let checked = scores.checked.get(&q.id).filter(|_| late.accepted == Some(true)).cloned();
+            let checked = checked.unwrap_or_else(|| check(q, &late.answer));
             Some(LateReport {
-                question: question_report(q, number, attempt, Some(late.answer.clone()), check(q, &late.answer), None, true),
+                question: question_report(q, number, attempt, Some(late.answer), checked, None, true),
                 received_at: late.received_at,
                 after_report: late.after_report,
                 after_class_report: late.after_class_report,

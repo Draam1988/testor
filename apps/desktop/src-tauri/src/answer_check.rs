@@ -1,23 +1,50 @@
 //! Сравнение текстовых ответов: «0,5» = «0.5» = «1/2», регистр и ё/е не важны.
 
+use icu_normalizer::ComposingNormalizerBorrowed;
+
 /// Запас на погрешность вычислений: 1/3 и 0,333… без допуска не равны.
 const EPS: f64 = 1e-9;
 
+/// Невидимые знаки, которые приносят клавиатуры и копирование.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Один и тот же видимый текст — одна и та же строка: «й» одним знаком, без невидимых знаков.
+pub fn visible_text(s: &str) -> String {
+    let s: String = s.chars().filter(|c| !invisible(*c)).collect();
+    ComposingNormalizerBorrowed::new_nfc().normalize(&s).into_owned()
+}
+
+/// Разные начертания апострофа, кавычек и тире — один знак.
+fn plain_punctuation(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '’' | '‘' | 'ʼ' | 'ʹ' | '′' | '`' | '´' => '\'',
+            '«' | '»' | '“' | '”' | '„' | '‟' | '″' => '"',
+            '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' => '-',
+            _ => c,
+        })
+        .collect()
+}
+
 /// Текст для сравнения: без лишних пробелов, нижний регистр, ё → е, без точки в конце.
 pub fn normalize_text(s: &str) -> String {
-    let lower = s.to_lowercase().replace('ё', "е");
+    let lower = plain_punctuation(&visible_text(s)).to_lowercase().replace('ё', "е");
     let collapsed = lower.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed.trim_end_matches('.').trim_end().to_string()
 }
 
-/// Число из записи ученика: «0,5», «0.5», «,5», «-3», «−3», «1/2», «1 1/2», «1 000».
+/// Число из записи ученика: «0,5», «0.5», «,5», «+5», «-3», «−3», «1/2», «1 1/2», «1 000,5», «0,5.».
 pub fn parse_number(s: &str) -> Option<f64> {
-    let s = s.trim().replace(['−', '–', '—'], "-").replace(',', ".");
+    let s = plain_punctuation(&visible_text(s)).trim().replace(',', ".");
+    // Точка в конце предложения: «0,5.» (одиночную «5.» понимает разбор ниже).
+    let s = if s.matches('.').count() > 1 { s.strip_suffix('.').unwrap_or(&s).trim_end() } else { &s };
     // «1 / 2» → «1/2»; смешанное «1 1/2» сохраняет пробел перед целой частью дроби.
     let s = s.split('/').map(str::trim).collect::<Vec<_>>().join("/");
     let (negative, body) = match s.strip_prefix('-') {
         Some(rest) => (true, rest.trim_start()),
-        None => (false, s.as_str()),
+        None => (false, s.strip_prefix('+').map_or(s.as_str(), str::trim_start)),
     };
     let value = parse_unsigned(body)?;
     Some(if negative { -value } else { value })
@@ -30,9 +57,10 @@ fn parse_unsigned(s: &str) -> Option<f64> {
         [one] => parse_simple(one),
         // Смешанное число «1 1/2».
         [whole, frac] if frac.contains('/') && digits(whole) => Some(parse_decimal(whole)? + parse_fraction(frac)?),
-        // Разряды «1 000 000».
-        [first, rest @ ..] if digits(first) && first.len() <= 3 && rest.iter().all(|p| p.len() == 3 && digits(p)) => {
-            parts.concat().parse().ok()
+        // Разряды «1 000 000», «1 000,5».
+        [first, middle @ .., last] if digits(first) && first.len() <= 3 && middle.iter().all(|p| p.len() == 3 && digits(p)) => {
+            let whole = last.split('.').next().unwrap_or_default();
+            if whole.len() == 3 && digits(whole) { parse_decimal(&parts.concat()) } else { None }
         }
         _ => None,
     }
@@ -65,7 +93,9 @@ fn parse_decimal(s: &str) -> Option<f64> {
 }
 
 pub fn numbers_equal(a: f64, b: f64, tolerance: Option<f64>) -> bool {
-    (a - b).abs() <= tolerance.unwrap_or(0.0).abs() + EPS
+    // У малых чисел запас относительный: иначе 0 «равен» 0,0000000001.
+    let eps = EPS * a.abs().max(b.abs()).min(1.0);
+    (a - b).abs() <= tolerance.unwrap_or(0.0).abs() + eps
 }
 
 /// Подходит ли ответ ученика к одной из верных записей учителя.
@@ -81,6 +111,13 @@ pub fn text_answer_matches(given: &str, accepted: &[String], numeric: bool, tole
         _ if numeric => false,
         _ => given_text == normalize_text(a),
     })
+}
+
+/// «Только точная запись»: 2/4 — не 1/2, 1.1 — не 1.10. Запятая и точка в числе равны.
+pub fn exact_answer_matches(given: &str, accepted: &[String]) -> bool {
+    let key = |s: &str| normalize_text(s).replace(',', ".");
+    let given = key(given);
+    !given.is_empty() && accepted.iter().any(|a| key(a) == given)
 }
 
 /// Метки пропусков `{{id}}` в тексте, в порядке появления. Метки внутри формул `$…$` не считаются;
@@ -176,6 +213,42 @@ mod tests {
         assert!(!text_answer_matches("0,33", &s(&["1/3"]), true, None));
         // пустые записи в списке верных игнорируются
         assert!(!text_answer_matches("", &s(&[""]), false, None));
+    }
+
+    #[test]
+    fn same_answer_in_other_characters() {
+        let cases = [
+            ("don’t", "don't"), ("don`t", "don't"), ("и\u{306}од", "йод"), ("е\u{308}лка", "ёлка"),
+            ("x=−3", "x=-3"), ("кто–то", "кто-то"), ("«Да»", "\"Да\""), ("Па\u{200B}риж", "Париж"),
+            ("Нью\u{A0}Йорк", "Нью Йорк"), ("+5", "5"), ("1 000,5", "1000,5"), ("1\u{202F}000", "1000"), ("0,5.", "0,5"),
+        ];
+        for (given, right) in cases {
+            assert!(text_answer_matches(given, &s(&[right]), false, None), "{given:?} = {right:?}");
+        }
+        for (given, right) in [("0,5.", "0,5"), ("+5", "5"), ("1 000 000,5", "1000000.5")] {
+            assert!(text_answer_matches(given, &s(&[right]), true, None), "{given:?} = {right:?}");
+        }
+        for (given, right) in [("и", "й"), ("+-5", "-5"), ("1 00,5", "100,5"), ("5", "-5"), ("кто то", "кто-то")] {
+            assert!(!text_answer_matches(given, &s(&[right]), false, None), "{given:?} ≠ {right:?}");
+        }
+    }
+
+    #[test]
+    fn exact_notation() {
+        for (given, right) in [("1/2", "1/2"), ("0.5", "0,5"), (" 1.10. ", "1.10"), ("Май", "май")] {
+            assert!(exact_answer_matches(given, &s(&[right])), "{given:?} = {right:?}");
+        }
+        for (given, right) in [("2/4", "1/2"), ("0,5", "1/2"), ("1.1", "1.10"), ("", "")] {
+            assert!(!exact_answer_matches(given, &s(&[right])), "{given:?} ≠ {right:?}");
+        }
+    }
+
+    #[test]
+    fn tiny_and_huge_numbers() {
+        assert!(!numbers_equal(0.0, 1e-10, None));
+        assert!(!numbers_equal(1e12, 1e12 + 1.0, None));
+        assert!(numbers_equal(0.1 + 0.2, 0.3, None));
+        assert!(numbers_equal(3.2, 3.1, Some(0.1)));
     }
 
     #[test]

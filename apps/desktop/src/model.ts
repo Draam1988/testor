@@ -28,8 +28,9 @@ export function newOption(): AnswerOption {
 
 export const TRUE_FALSE = ["Верно", "Неверно"];
 
-/** Похоже на число: «0,5», «-3», «1/2», «1 1/2» (для подсказки «числовой ответ»; проверяет Rust). */
-export const looksNumeric = (s: string) => /^\s*[-−–]?\s*(\d+\s+)?\d*[.,]?\d+(\s*\/\s*\d+)?\s*$/.test(s);
+/** Похоже на число: «0,5», «+5», «-3», «1/2», «1 1/2», «1 000,5» (для подсказки «числовой ответ»; проверяет Rust). */
+export const looksNumeric = (s: string) =>
+  /^\s*[-−–—+]?\s*(\d{1,3}(\s\d{3})+([.,]\d*)?|(\d+\s+)?\d*[.,]?\d+(\s*\/\s*\d+)?)\.?\s*$/.test(s);
 
 export const CLOZE_TASK = "Вставьте пропущенные слова";
 export const newGapId = () => "g" + uid().replace(/-/g, "").slice(0, 8);
@@ -305,7 +306,7 @@ export function questionIssues(q: Question): string[] {
     const d = shortData(q);
     const filled = d.answers.filter((a) => a.trim());
     if (!filled.length) issues.push("Не указан верный ответ");
-    else if (d.numeric && !filled.every(looksNumeric)) issues.push("Числовой ответ записан не числом");
+    else if (d.numeric && !d.exact && !filled.every(looksNumeric)) issues.push("Числовой ответ записан не числом");
   } else if (q.type === "matching") {
     const d = matchingData(q);
     const blank = (t: string, i: string | null) => !t.trim() && !i;

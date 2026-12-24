@@ -37,8 +37,8 @@ export const startupNewJournal = () => invoke<StartupProblem | null>("startup_ne
 export const openDataFolder = () => invoke<void>("open_data_folder");
 
 /** Засчитать (или нет) ответы, пришедшие после конца работы. */
-export const lateAnswerDecide = (workId: string, participantId: string, questionId: string, accept: boolean) =>
-  invoke<void>("late_answer_decide", { workId, participantId, questionId, accept });
+export const lateAnswerDecide = (workId: string, participantId: string, questionId: string, oldPhone: boolean, accept: boolean) =>
+  invoke<void>("late_answer_decide", { workId, participantId, questionId, oldPhone, accept });
 
 export const serverInfo = () => invoke<ServerInfo>("server_info");
 export const qrSvg = (text: string) => invoke<string>("qr_svg", { text });

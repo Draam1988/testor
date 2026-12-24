@@ -32,6 +32,7 @@ base64 = "0.23.1"
 fastrand = "2.5.0"
 flate2 = "1.1.10"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+icu_normalizer = "2.3"
 local-ip-address = "0.6.13"
 mime_guess = "2.0.5"
 parking_lot = "0.12.5"
