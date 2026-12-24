@@ -23,10 +23,10 @@ pub const DEADLINE_GRACE_MS: u64 = 3_000;
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ResultsPolicy {
-    /// Сразу после сдачи.
+    /// Как только работа закончится (имя осталось от прежних версий: тогда — сразу после сдачи).
     #[default]
     Immediate,
-    /// Когда учитель нажмёт «Открыть результаты».
+    /// После конца работы, когда учитель нажмёт «Открыть результаты».
     Manual,
     /// Не показывать.
     Never,

@@ -33,7 +33,7 @@ import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../componen
 import { LoadError } from "../components/LoadError";
 import { QuestionStats } from "../components/QuestionStats";
 import { ReviewDialog } from "../components/ReviewDialog";
-import { givesReview } from "../model";
+import { givesResult, givesReview } from "../model";
 import { internetText } from "../watchText";
 import { count, POINTS, STUDENTS, STUDENTS_GEN } from "../text";
 
@@ -273,15 +273,15 @@ function ActiveLesson({
   const qrKicker = `${lesson.className ? `Урок ${lesson.className}` : "Урок"} · подключайтесь`;
 
   const end = async () => {
-    // Разбор отдаётся только в уроке: не открывшийся до его конца ученики не увидят вовсе.
-    const unseen = running.some((w) => givesReview(w) && w.settings.reviewAfterEnd);
+    // Результат отдаётся только в уроке: не открывшийся до его конца ученики не увидят вовсе.
+    const unseen = running.some(givesResult);
     const ok = await ask({
       title: "Завершить урок?",
       text:
         (unseen
-          ? "Ученики ещё не видели разбор с верными ответами: он открывается, когда закончится работа. Чтобы они его посмотрели, сначала завершите работу, а урок — позже. "
-          : works.some(givesReview)
-            ? "Разбор с верными ответами на телефонах закроется. "
+          ? "Ученики ещё не видели свои результаты: они открываются, когда закончится работа. Чтобы ученики их посмотрели, сначала завершите работу, а урок — позже. "
+          : works.some(givesResult)
+            ? "Результаты на телефонах закроются. "
             : "") +
         "Телефоны учеников покажут «Урок завершён». Для следующего урока ученикам нужно будет снова отсканировать QR-код.",
       buttons: [
@@ -667,7 +667,6 @@ function WorkBar({
   const finished = entries.filter((e) => e.progress && e.progress.status !== "in_progress").length;
   const total = Math.max(startedN, entries.filter((e) => e.participantId).length);
   const canRelease = work.settings.results === "manual" && !work.resultsReleasedAt;
-  const reviewWaits = givesReview(work) && !!work.settings.reviewAfterEnd;
   // QR работы: скан подключает сразу к ней (и показывает только её учеников).
   const { address, url, qr } = useConnection(running ? work.joinCode : "");
   const [zoomed, setZoomed] = useState(false);
@@ -701,7 +700,7 @@ function WorkBar({
         (left > 0
           ? `«${work.title}»: ещё не сдали ${left}. Им засчитаются ответы, которые успели дойти до программы.`
           : `«${work.title}» закроется для всех, кому выдана.`) +
-        (reviewWaits && !canRelease ? " Ученикам откроется разбор с верными ответами." : ""),
+        (givesResult(work) && !canRelease ? ` Ученикам откроются результаты${givesReview(work) ? " и разбор с верными ответами" : ""}.` : ""),
       buttons: [
         { id: "cancel", label: "Отмена" },
         { id: "end", label: "Завершить", kind: "danger" },
@@ -717,18 +716,6 @@ function WorkBar({
   };
 
   const release = async () => {
-    const left = startedN - finished;
-    if (left > 0) {
-      const ok = await ask({
-        title: "Открыть результаты сейчас?",
-        text: `Ещё не сдали: ${left}. Сдавшие сразу увидят результат — остальные увидят свой, когда сдадут.${reviewWaits ? " Верные ответы — после конца работы." : ""}`,
-        buttons: [
-          { id: "cancel", label: "Отмена" },
-          { id: "open", label: "Открыть", kind: "primary" },
-        ],
-      });
-      if (ok !== "open") return;
-    }
     try {
       await workReleaseResults(work.id);
       onChanged();
@@ -815,7 +802,8 @@ function WorkBar({
             Проверить · {pendingReview}
           </button>
         )}
-        {work.settings.results === "manual" &&
+        {!running &&
+          work.settings.results === "manual" &&
           (canRelease ? (
             <button className="btn btn-primary" onClick={release} disabled={finished === 0} title="Сдавшие увидят свой результат">
               Открыть результаты
@@ -823,7 +811,7 @@ function WorkBar({
           ) : (
             <span className="hint">результаты открыты ученикам</span>
           ))}
-        {running && reviewWaits && <span className="hint">разбор ученикам — после конца работы</span>}
+        {running && givesResult(work) && <span className="hint">результаты ученикам — после конца работы</span>}
         {running && (
           <div className="workbar-row">
             {work.deadlineAt !== null && (

@@ -485,6 +485,8 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /** Ученики этой работы увидят на телефоне разбор с верными ответами. */
+/** Ученикам откроется хотя бы балл. */
+export const givesResult = (w: Work) => w.settings.results !== "never";
 export const givesReview = (w: Work) => w.settings.showCorrect && w.settings.results !== "never";
 
 /** Картинка из буфера обмена (вставка Cmd/Ctrl+V), если она там есть. */

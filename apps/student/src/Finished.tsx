@@ -71,6 +71,7 @@ export function Finished({ work, name, token, revision, waiting: unsent }: { wor
           {closed ? "Работа сдана автоматически: засчитаны ответы, которые успели дойти." : "Ответы приняты."}
           {waiting && " Развёрнутые ответы проверяет учитель — результат появится здесь."}
           {!waiting && work.results === "manual" && !work.resultsAvailable && " Результат появится здесь, когда учитель его откроет."}
+          {!waiting && work.results === "immediate" && !work.resultsAvailable && " Результат появится здесь сам, когда работа закончится: учитель завершит её или выйдет время."}
         </p>
         {lateNote}
         {error && <p class="error-text">{error}</p>}

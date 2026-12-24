@@ -14,7 +14,7 @@ import {
   type WorkSettings,
 } from "@testor/shared";
 import { classesList, lessonView, roomCodesList, testOpen, testsDir, workStart } from "../api";
-import { givesReview, hasVariants, questionIssues, variantQuestions } from "../model";
+import { givesResult, givesReview, hasVariants, questionIssues, variantQuestions } from "../model";
 import { loadProbeSite, probeUrlOf, saveProbeSite } from "../probeSite";
 import { count, POINTS, QUESTIONS, STUDENTS } from "../text";
 import { Check, Radio } from "./Controls";
@@ -36,8 +36,8 @@ function loadSettings(): WorkSettings {
 }
 
 const RESULTS: [ResultsPolicy, string, string][] = [
-  ["immediate", "Сразу после сдачи", "балл, оценка и счёт верных ответов"],
-  ["manual", "Когда я открою", "кнопкой на пульте — например, когда сдадут все"],
+  ["immediate", "Когда работа закончится", "сами: балл, оценка и счёт верных ответов"],
+  ["manual", "Когда я открою", "кнопкой на пульте после конца работы"],
   ["never", "Не показывать", "ученик увидит только «работа сдана»"],
 ];
 
@@ -155,7 +155,7 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
         text:
           `${running.length > 1 ? "Закроются работы" : "Закроется работа"} ${running.map((w) => `«${w.title}»`).join(", ")}. ` +
           (writing ? `Ещё пишут: ${writing}. Им засчитаются ответы, которые успели дойти до программы. ` : "") +
-          (running.some((w) => givesReview(w) && w.settings.reviewAfterEnd) ? "Разбор с верными ответами ученики уже не увидят. " : "") +
+          (running.some(givesResult) ? "Свои результаты ученики уже не увидят. " : "") +
           "Для нового урока нужно будет снова отсканировать QR-код.",
         buttons: [
           { id: "cancel", label: "Отмена" },
@@ -501,15 +501,13 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                     ))}
                     {settings.results !== "never" && (
                       <>
-                        {settings.results === "immediate" && (
-                          <div className="hint indent">Балл виден, пока другие ещё пишут: входя под разными именами, по нему можно подбирать ответы. Надёжнее «Когда я открою».</div>
-                        )}
+                        <div className="hint indent">Работа закончится, когда выйдет время или вы её завершите. До этого балла не видит никто, даже сдавшие: по нему можно подобрать верные ответы. Новая работа или конец урока результаты закроют.</div>
                         <Check checked={settings.showCorrect} onChange={(v) => setSettings({ ...settings, showCorrect: v })}>
                           Разбор по вопросам — со своими ответами и правильными
                         </Check>
                         {settings.showCorrect && (
                           <div className="hint indent">
-                            {`Разбор откроется, когда выйдет время или вы завершите работу${settings.results === "manual" ? " и откроете результаты" : ""}, если не идёт другая работа с теми же вопросами. До этого верных ответов не увидит никто, даже сдавшие. Новая работа или конец урока разбор закроют.`}
+                            Откроется вместе с баллом. Если идёт другая работа с теми же вопросами — когда закончится и она.
                           </div>
                         )}
                         {settings.showCorrect && (

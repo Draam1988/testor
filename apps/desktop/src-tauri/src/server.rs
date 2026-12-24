@@ -534,7 +534,8 @@ async fn work_result(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiRes
     if !crate::reports::results_available(&work, &attempt) {
         let msg = match work.settings.results {
             ResultsPolicy::Never => "Результаты покажет учитель",
-            _ => "Результаты появятся, когда учитель их откроет",
+            ResultsPolicy::Manual => "Результаты появятся, когда учитель их откроет",
+            ResultsPolicy::Immediate => "Результаты появятся, когда работа закончится",
         };
         return Err(ApiError::new(StatusCode::FORBIDDEN, msg.into()));
     }
@@ -1182,7 +1183,11 @@ mod tests {
         assert_eq!(code, 403);
         assert!(body["error"].as_str().unwrap().contains("когда учитель"));
 
+        // Открыты, но работа ещё идёт — балла всё равно нет.
         s.journal.release_results(&work.id, now_ms()).unwrap();
+        assert_eq!(s.state(Some(&token)).await["work"]["resultsAvailable"], false);
+        assert_eq!(get_result().await.0, 403);
+        s.journal.end_work(&work.id, now_ms()).unwrap();
         assert_eq!(s.state(Some(&token)).await["work"]["resultsAvailable"], true);
         let (code, report) = get_result().await;
         assert_eq!(code, 200);
@@ -1191,9 +1196,7 @@ mod tests {
         // Разбор не включён: никаких деталей вопросов — только балл и счёт верных.
         assert!(report["questions"].as_array().unwrap().is_empty());
         assert_eq!(report["right"], 1);
-        // Разбор включён: полный разбор с правильными вариантами. Первую работу
-        // завершаем — ученик пишет одну работу за раз.
-        s.journal.end_work(&work.id, now_ms()).unwrap();
+        // Разбор включён: полный разбор с правильными вариантами.
         let pid = body_participant(&s, &token);
         let work_with_review = {
             let settings = WorkSettings { results: ResultsPolicy::Manual, show_correct: true, ..Default::default() };
@@ -1203,6 +1206,7 @@ mod tests {
         s.post("/api/work/answer", &token, serde_json::json!({ "questionId": "q1", "optionIds": ["a"] })).await;
         s.post("/api/work/submit", &token, serde_json::json!({})).await;
         s.journal.release_results(&work_with_review.id, now_ms()).unwrap();
+        s.journal.end_work(&work_with_review.id, now_ms()).unwrap();
         let (code, report) = get_result().await;
         assert_eq!(code, 200);
         assert_eq!(report["workId"], work_with_review.id);
@@ -1219,7 +1223,8 @@ mod tests {
         let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
         let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
         let token = body["token"].as_str().unwrap().to_string();
-        s.journal
+        let w = s
+            .journal
             .start_work(&lesson.id, &sample_doc_all_types(), None, &WorkSettings::default(), None, now_ms())
             .unwrap();
 
@@ -1243,6 +1248,7 @@ mod tests {
 
         let (code, _) = s.post("/api/work/submit", &token, serde_json::json!({})).await;
         assert_eq!(code, 200);
+        s.journal.end_work(&w.id, now_ms()).unwrap();
         let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
         let report: serde_json::Value = res.json().await.unwrap();
         assert_eq!(report["score"], 3.0);
@@ -1266,7 +1272,9 @@ mod tests {
         };
         let seen = || s.journal.conn().query_row("SELECT report_seen_at IS NOT NULL FROM attempts", [], |r| r.get::<_, bool>(0)).unwrap();
         let hidden = |r: &serde_json::Value| r["questions"] == serde_json::json!([]) && r["reviewLater"] == true && r["grade"].is_u64();
-        assert!(hidden(&result().await) && !seen());
+        let r = result().await;
+        assert_eq!(r.as_object().unwrap().keys().collect::<Vec<_>>(), ["error"], "работа идёт — нет и балла");
+        assert!(!seen());
         // Другая группа пишет тот же тест — ключ ждёт и её.
         let twin = s.journal.start_work(&lesson.id, &doc, None, &settings, Some(&[]), now_ms()).unwrap();
         s.journal.end_work(&w.id, now_ms()).unwrap();
@@ -1389,6 +1397,7 @@ mod tests {
         let (code, _) = s.post("/api/work/answer", &token, serde_json::json!({ "questionId": id, "answer": "Потому что" })).await;
         assert_eq!(code, 200);
         s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        s.journal.end_work(&w.id, now_ms()).unwrap();
         let result = || async {
             let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
             (res.status().as_u16(), res.json::<serde_json::Value>().await.unwrap())
@@ -1415,7 +1424,7 @@ mod tests {
         let token = body["token"].as_str().unwrap().to_string();
         let mut doc = sample_doc();
         doc.questions = vec![matching_question(), ordering_question()];
-        s.journal.start_work(&lesson.id, &doc, None, &WorkSettings::default(), None, now_ms()).unwrap();
+        let w = s.journal.start_work(&lesson.id, &doc, None, &WorkSettings::default(), None, now_ms()).unwrap();
 
         let (code, payload) = s.post("/api/work/open", &token, serde_json::json!({})).await;
         assert_eq!(code, 200);
@@ -1449,6 +1458,7 @@ mod tests {
             .await;
         assert_eq!(code, 200);
         s.post("/api/work/submit", &token, serde_json::json!({})).await;
+        s.journal.end_work(&w.id, now_ms()).unwrap();
         let res = s.http.get(format!("http://{}/api/work/result", s.base)).header(TOKEN_HEADER, &token).send().await.unwrap();
         let report: serde_json::Value = res.json().await.unwrap();
         assert_eq!(report["score"], 3.0);

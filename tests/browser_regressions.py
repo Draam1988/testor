@@ -148,6 +148,8 @@ with sync_playwright() as playwright:
     expect(page.locator(".sync")).not_to_contain_text("Нет связи")
     page.get_by_role("button", name="Сдать работу", exact=True).click()
     page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    expect(page.get_by_text("Результат появится здесь сам")).to_be_visible()
+    api("/dev/work_end")
     expect(page.locator(".grade")).to_be_visible()
     print("PASS lost acknowledgement of locked answer and submit")
 
@@ -242,6 +244,11 @@ with sync_playwright() as playwright:
     expect(page.locator(".work")).to_be_visible()
     page.get_by_role("button", name="Сдать работу", exact=True).click()
     page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    # Пока работа идёт, балла нет: по нему можно было бы подобрать ответы.
+    expect(page.get_by_text("Результат появится здесь сам")).to_be_visible()
+    assert "error" in api("/api/work/result", token=token)
+    assert page.locator(".grade").count() == 0
+    api("/dev/work_end")
     expect(page.locator(".grade")).to_be_visible()
     # Разбор по умолчанию выключен: деталей нет, только балл, счёт и подсказка до оценки.
     report = api("/api/work/result", token=token)
@@ -249,11 +256,11 @@ with sync_playwright() as playwright:
     assert page.locator("button", has_text="Разбор по вопросам").count() == 0
     expect(page.get_by_text("не хватило")).to_be_visible()
     # С включённым разбором: кнопка появляется, в разборе подписаны правильные варианты.
-    api("/dev/work_end")
     api("/dev/work?show")
     eventually(page, lambda: page.locator(".grade").count() == 0)
     page.get_by_role("button", name="Сдать работу", exact=True).click()
     page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
+    api("/dev/work_end")
     page.get_by_role("button", name="Разбор по вопросам").click()
     expect(page.locator(".review")).to_be_visible()
     expect(page.get_by_text("верный").first).to_be_visible()
@@ -671,10 +678,8 @@ with sync_playwright() as playwright:
     expect(page.locator(".work")).to_be_visible()
     page.get_by_role("button", name="Сдать работу", exact=True).click()
     page.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
-    expect(page.locator(".grade")).to_be_visible()
     expect(page.get_by_text("появится здесь сам")).to_be_visible()
-    report = api("/api/work/result", token=token)
-    assert report["questions"] == [] and report["reviewLater"] is True
+    assert "questions" not in api("/api/work/result", token=token)
     assert page.get_by_role("button", name="Разбор по вопросам").count() == 0
     api("/dev/work_end")
     page.get_by_role("button", name="Разбор по вопросам").click(timeout=10000)
@@ -706,7 +711,7 @@ with sync_playwright() as playwright:
     assert api("/api/work/open", {}, token)["answers"] == accepted
     second.get_by_role("button", name="Сдать работу", exact=True).click()
     second.get_by_role("dialog").get_by_role("button", name="Сдать работу", exact=True).click()
-    expect(second.locator(".grade")).to_be_visible()
+    expect(second.get_by_role("heading", name="Работа сдана")).to_be_visible()
     browser.close()
 api("/dev/end")
 print("PASS stale tab with locked answers shows the accepted one and can submit")

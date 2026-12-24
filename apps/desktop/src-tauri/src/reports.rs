@@ -342,9 +342,11 @@ fn answer_key(q: &Question) -> Option<serde_json::Value> {
     }
 }
 
-/// Может ли ученик уже видеть свой результат.
+/// Может ли ученик уже видеть свой результат. Пока работа идёт — никогда: входя под разными именами,
+/// по баллу можно подобрать верные ответы.
 pub fn results_available(work: &Work, attempt: &Attempt) -> bool {
     attempt.status != AttemptStatus::InProgress
+        && work.ended_at.is_some()
         && match work.settings.results {
             ResultsPolicy::Immediate => true,
             ResultsPolicy::Manual => work.results_released_at.is_some(),
@@ -726,6 +728,9 @@ mod tests {
             }
             let w = j.work(&w.id).unwrap().unwrap();
             let a = j.attempt(&w.id, &pid).unwrap().unwrap();
+            assert!(!results_available(&w, &a), "пока работа идёт — никогда: {policy:?} released={released}");
+            j.end_work(&w.id, 14_000).unwrap();
+            let w = j.work(&w.id).unwrap().unwrap();
             assert_eq!(results_available(&w, &a), expected, "{policy:?} released={released}");
         }
     }
