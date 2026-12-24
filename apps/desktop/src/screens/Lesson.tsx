@@ -33,7 +33,7 @@ import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../componen
 import { QuestionStats } from "../components/QuestionStats";
 import { ReviewDialog } from "../components/ReviewDialog";
 import { internetText } from "../watchText";
-import { count, POINTS, STUDENTS, STUDENTS_GEN, WARNINGS } from "../text";
+import { count, POINTS, STUDENTS, STUDENTS_GEN } from "../text";
 
 /** Раздел «Урок»: начать урок, показать QR, видеть, кто подключился, вести работу. */
 export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => void; onGoToCodes: () => void }) {
@@ -412,7 +412,7 @@ function ActiveLesson({
                       className={`btn btn-icon roster-reset${e.warnings > 0 ? " warned" : ""}`}
                       title={
                         e.warnings
-                          ? `Проснись! — напоминаний за урок: ${count(e.warnings, WARNINGS)} · на телефоне ученика «ВНИМАНИЕ» на пару секунд`
+                          ? `Проснись! — отправлено: ${e.warnings}, телефон показал: ${e.warningsShown} · на телефоне ученика «ВНИМАНИЕ» на пару секунд`
                           : "Проснись! — на телефоне ученика «ВНИМАНИЕ» на пару секунд"
                       }
                       onClick={(ev) => {
@@ -422,7 +422,12 @@ function ActiveLesson({
                     >
                       <Icon name="bell" size={14} />
                       {/* Счётчик предупреждений: виден всегда, а не только при наведении на строку. */}
-                      {e.warnings > 0 && <span className="num">{e.warnings}</span>}
+                      {e.warnings > 0 && (
+                        <span className="num">
+                          {e.warnings}
+                          {e.warningsShown < e.warnings && ` · показано ${e.warningsShown}`}
+                        </span>
+                      )}
                     </button>
                   )}
                   {e.participantId && (

@@ -1,13 +1,25 @@
 import { useEffect, useState } from "preact/hooks";
+import { wakeShown } from "./api";
 
-/** Показ «ВНИМАНИЕ» после звонка учителя: красный треугольник и вибрация; оверлей висит 2,5 секунды и исчезает сам. */
-export function WakeUp() {
+/** Показ «ВНИМАНИЕ» после звонка учителя: красный треугольник и вибрация; оверлей висит 2,5 секунды и исчезает сам. Страница скрыта — ждёт возвращения. */
+export function WakeUp({ token }: { token: string | null }) {
   const [visible, setVisible] = useState(true);
 
   useEffect(() => {
     navigator.vibrate?.([200, 100, 200]);
-    const timer = setTimeout(() => setVisible(false), 2500);
-    return () => clearTimeout(timer);
+    let timer = 0;
+    const show = () => {
+      if (timer || document.visibilityState !== "visible") return;
+      timer = window.setTimeout(() => setVisible(false), 2500);
+      // Не дошло — учитель увидит «показано» меньше, чем было: занизить честнее, чем завысить.
+      if (token) wakeShown(token).catch(() => {});
+    };
+    show();
+    document.addEventListener("visibilitychange", show);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", show);
+    };
   }, []);
 
   if (!visible) return null;

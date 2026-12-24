@@ -42,6 +42,11 @@ export function feed(w: Watch): Line[] {
       text: `Возможно, окно поверх страницы · ${duration(s.ms)}${s.question === null ? "" : ` · вопрос ${s.question}`}`,
       tone: "muted",
     })),
+    ...w.resets.map((r): Line => ({
+      at: r.at,
+      text: `Подпись сброшена · ${r.back === null ? "нового входа не было" : `новый вход через ${duration(r.back - r.at)}`}`,
+      tone: "plain",
+    })),
   ].sort((a, b) => a.at - b.at);
 }
 

@@ -25,6 +25,7 @@ const mockWatch = (offline: boolean) => {
     leaves: 3, hiddenMs: 50_000, longestMs: 22_000, approximate: true, short: 1, gaps: 1, offlineMs: 40_000, networkMs: 60_000, full: false,
     hiddenSince: null, offlineSince: offline ? Date.now() - 45_000 : null,
     internet: offline ? [] : [{ startedAt: t + 200_000, ms: 24_000, question: 3 }],
+    resets: [{ at: t + 400_000, back: t + 430_000 }],
     blurs: [{ startedAt: t + 90_000, ms: 6000, question: 2 }],
     episodes: [
       { ...base, startedAt: t, endedAt: t + 14_000, hiddenMs: 14_000 },
@@ -141,10 +142,10 @@ const handlers: Record<string, (args: any) => unknown> = {
         .sort((a, b) => key(a.name).localeCompare(key(b.name)))
         .map((s) => {
           const p = participants.find((p) => p.studentId === s.id);
-          return { studentId: s.id, participantId: p?.id ?? null, name: s.name, presence: p?.presence ?? "absent", warnings: p?.warnings ?? 0, ready: p?.presence === "online" };
+          return { studentId: s.id, participantId: p?.id ?? null, name: s.name, presence: p?.presence ?? "absent", warnings: p?.warnings ?? 0, warningsShown: 0, ready: p?.presence === "online" };
         });
     } else {
-      entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence, warnings: p.warnings, ready: true }));
+      entries = participants.map((p) => ({ studentId: null, participantId: p.id, name: p.name, presence: p.presence, warnings: p.warnings, warningsShown: 0, ready: true }));
     }
     // имитация прогресса: первый сдал, второй отвечает
     const workOf = (e: any) =>

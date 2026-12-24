@@ -92,6 +92,7 @@ export function AttemptDetail({
               {report.warnings > 0 && (
                 <span className="activity-indicator warn-text" title="Сколько раз учитель напоминал ученику («Проснись!») за этот урок">
                   Напоминаний учителя: {report.warnings}
+                  {report.warningsShown != null && ` · показано на телефоне: ${report.warningsShown}`}
                 </span>
               )}
               <p className="small muted">Скрытие страницы не доказывает списывание. При потере связи события могут поступить с задержкой.</p>

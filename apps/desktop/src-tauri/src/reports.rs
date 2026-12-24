@@ -93,6 +93,8 @@ pub struct AttemptReport {
     pub late: Vec<LateReport>,
     /// Уходы и обрывы связи эпизодами; заполняется только для учителя.
     pub watch: Option<crate::episodes::Watch>,
+    /// Сколько напоминаний телефон показал — только учителю.
+    pub warnings_shown: Option<u32>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -167,6 +169,7 @@ pub fn attempt_report(
         questions: if reveal_correct { questions } else { Vec::new() },
         late: Vec::new(),
         watch: None,
+        warnings_shown: None,
     })
 }
 

@@ -71,6 +71,7 @@ pub fn router(ctx: ServerCtx) -> Router {
         .route("/api/join", post(join))
         .route("/api/leave", post(leave))
         .route("/api/ready", post(ready))
+        .route("/api/wake-shown", post(wake_shown))
         .route("/api/work/open", post(work_open))
         .route("/api/work/answer", post(work_answer))
         .route("/api/work/submit", post(work_submit))
@@ -214,20 +215,23 @@ async fn join(State(ctx): State<ServerCtx>, Json(req): Json<JoinRequest>) -> Api
 
 /// Ученик подготовил телефон и ждёт работы.
 async fn ready(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
-    let participant = token(&headers)
-        .map(|t| ctx.journal.participant_by_token(t))
-        .transpose()?
-        .flatten()
-        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
-    ctx.room.heard(&participant.id);
+    let participant = signed(&ctx, &headers)?;
     ctx.room.set_ready(&participant.id);
+    Ok(Json(()))
+}
+
+/// «Проснись!» показано на экране, а не просто отправлено.
+async fn wake_shown(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
+    let participant = signed(&ctx, &headers)?;
+    ctx.journal.warning_shown(&participant.id)?;
+    ctx.room.notify_teacher();
     Ok(Json(()))
 }
 
 /// «Это не я»: ученик сам отказывается от выбранного имени.
 async fn leave(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()> {
     if let Some(p) = token(&headers).and_then(|t| ctx.journal.participant_by_token(t).ok().flatten()) {
-        ctx.journal.remove_participant(&p.id)?;
+        ctx.journal.leave_lesson(&p.id)?;
         ctx.room.broadcast(RoomEvent::Refresh);
     }
     Ok(Json(()))
@@ -235,14 +239,20 @@ async fn leave(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResult<()
 
 // ── Работа: вопросы, ответы, сдача ────────────────────────────────────────
 
-/// Участник по токену и его идущая работа — для запросов во время работы.
-fn current_work(ctx: &ServerCtx, headers: &HeaderMap) -> Result<(Participant, Work), ApiError> {
+/// Участник по токену; телефон на связи.
+fn signed(ctx: &ServerCtx, headers: &HeaderMap) -> Result<Participant, ApiError> {
     let participant = token(headers)
         .map(|t| ctx.journal.participant_by_token(t))
         .transpose()?
         .flatten()
         .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Вы не подписаны в уроке".into()))?;
     ctx.room.heard(&participant.id);
+    Ok(participant)
+}
+
+/// Участник по токену и его идущая работа — для запросов во время работы.
+fn current_work(ctx: &ServerCtx, headers: &HeaderMap) -> Result<(Participant, Work), ApiError> {
+    let participant = signed(ctx, headers)?;
     let work = match ctx.journal.work_for(&participant)? {
         Some((w, true)) => w,
         _ => return Err(ApiError(StatusCode::CONFLICT, "Работа уже завершена".into())),
@@ -865,6 +875,41 @@ mod tests {
         s.journal.warn_participant(&participant_id).unwrap();
         let view = serde_json::to_value(lesson_view(&s.journal, &s.room).unwrap()).unwrap();
         assert_eq!(view["entries"][0]["warnings"], 2);
+    }
+
+    #[tokio::test]
+    async fn pupil_cannot_leave_after_opening_the_work() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap();
+        s.journal.start_work(&lesson.id, &crate::works::tests::sample_doc(), None, &Default::default(), None, 2).unwrap();
+        assert_eq!(s.post("/api/work/open", token, serde_json::json!({})).await.0, 200);
+        assert_eq!(s.post("/api/leave", token, serde_json::json!({})).await.0, 409);
+        s.journal.end_lesson(&lesson.id, 3).unwrap();
+        assert_eq!(s.post("/api/leave", token, serde_json::json!({})).await.0, 200, "урока уже нет — отказывать не в чем");
+        assert!(s.journal.participant_for_late_answers(token).unwrap().is_some());
+        let removed: bool = s.journal.conn().query_row("SELECT removed FROM participants", [], |r| r.get(0)).unwrap();
+        assert!(!removed);
+    }
+
+    #[tokio::test]
+    async fn shown_warnings_are_counted_apart_from_sent() {
+        let s = start().await;
+        let lesson = s.journal.start_lesson(LessonMode::Open, None, None, 1).unwrap();
+        let (_, body) = s.join(serde_json::json!({ "lessonId": lesson.id, "code": lesson.join_code, "name": "Сидоров Олег" })).await;
+        let token = body["token"].as_str().unwrap();
+        let id = body_participant(&s, token);
+        let counts = || {
+            let p = s.journal.participant(&id).unwrap().unwrap();
+            (p.warnings, p.warnings_shown)
+        };
+        s.post("/api/wake-shown", token, serde_json::json!({})).await;
+        assert_eq!(counts(), (0, 0), "показать неотправленное нельзя");
+        s.journal.warn_participant(&id).unwrap();
+        s.journal.warn_participant(&id).unwrap();
+        assert_eq!(s.post("/api/wake-shown", token, serde_json::json!({})).await.0, 200);
+        assert_eq!(counts(), (2, 1));
     }
 
     #[tokio::test]

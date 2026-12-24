@@ -215,6 +215,9 @@ CREATE TABLE phone_signals (
     question_id TEXT,
     PRIMARY KEY (attempt_id, signal_id)
 );
+", "
+-- «Проснись!»: сколько напоминаний телефон показал (warnings — сколько отправлено).
+ALTER TABLE participants ADD COLUMN warnings_shown INTEGER NOT NULL DEFAULT 0;
 "];
 
 pub struct Journal {

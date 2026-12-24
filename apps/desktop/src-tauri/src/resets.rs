@@ -11,7 +11,9 @@ use crate::error::{AppError, AppResult};
 use crate::journal::{sort_key, Journal};
 use crate::late_answers::LateOutcome;
 use crate::lessons::{participant_from_row, Participant, PARTICIPANT_COLUMNS};
+use crate::works::Attempt;
 use rusqlite::{params, OptionalExtension};
+use serde::Serialize;
 use std::collections::HashMap;
 
 /// Чей токен прислал телефон.
@@ -22,6 +24,14 @@ struct Sender {
     owner: Participant,
     /// Момент сброса; None — подпись действует.
     removed_at: Option<u64>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetBreak {
+    pub at: u64,
+    /// Когда вошёл продолживший; None — до конца работы никто не вошёл.
+    pub back: Option<u64>,
 }
 
 impl Journal {
@@ -78,11 +88,28 @@ impl Journal {
             self.conn().execute("UPDATE OR IGNORE attempts SET participant_id = ?2 WHERE participant_id = ?1", [&old.id, &new.id])?;
             self.conn().execute("UPDATE participants SET continued_by = ?2 WHERE id = ?1", [&old.id, &new.id])?;
             self.conn().execute(
-                "UPDATE participants SET warnings = MAX(warnings, ?2) WHERE id = ?1",
-                params![new.id, old.warnings],
+                "UPDATE participants SET warnings = MAX(warnings, ?2), warnings_shown = MAX(warnings_shown, ?3) WHERE id = ?1",
+                params![new.id, old.warnings, old.warnings_shown],
             )?;
         }
         Ok(())
+    }
+
+    /// Перерывы из-за сброса подписи во время попытки: всё это время программа ученика не видела.
+    pub(crate) fn reset_breaks(&self, attempt: &Attempt, end: u64) -> AppResult<Vec<ResetBreak>> {
+        let list = self
+            .conn()
+            .prepare(
+                "WITH RECURSIVE chain(id) AS (SELECT ?1 UNION SELECT p.id FROM participants p JOIN chain c ON p.continued_by = c.id)
+                 SELECT old.removed_at, new.joined_at FROM participants old LEFT JOIN participants new ON new.id = old.continued_by
+                 WHERE old.id IN chain AND old.removed = 1 AND old.removed_at >= ?2 AND old.removed_at < ?3 ORDER BY old.removed_at",
+            )?
+            .query_map(params![attempt.participant_id, attempt.started_at as i64, end as i64], |r| {
+                let back = r.get::<_, Option<i64>>(1)?.map(|t| t as u64).filter(|t| *t < end);
+                Ok(ResetBreak { at: r.get::<_, i64>(0)? as u64, back })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(list)
     }
 
     /// Запоздавшие запросы принимаются и после урока, и под погашенной подписью, если работа продолжена.
@@ -239,6 +266,30 @@ mod tests {
         let owner = j.participant_for_late_answers(&token).unwrap().unwrap();
         assert_eq!(owner.id, new.id);
         assert!(j.save_late_answers(&owner, &w.id, &Default::default(), 3100).is_ok());
+    }
+
+    #[test]
+    fn time_between_reset_and_return_is_visible() {
+        let (j, l, req, old, w) = started(LessonMode::Named);
+        let reset_at = |id: &str, at: i64| {
+            j.remove_participant(id).unwrap();
+            j.conn().execute("UPDATE participants SET removed_at = ?2 WHERE id = ?1", params![id, at]).unwrap();
+        };
+        let breaks = |id: &str| {
+            let a = j.attempt(&w.id, id).unwrap().unwrap();
+            let resets = j.watch(&a, &j.work(&w.id).unwrap().unwrap(), 9000).unwrap().resets;
+            resets.iter().map(|b| (b.at, b.back)).collect::<Vec<_>>()
+        };
+        reset_at(&old.id, 2000);
+        assert_eq!(breaks(&old.id), [(2000, None)]);
+        let middle = j.join_lesson(&req, 3000).unwrap().participant;
+        reset_at(&middle.id, 4000);
+        let new = j.join_lesson(&req, 5000).unwrap().participant;
+        assert_eq!(breaks(&new.id), [(2000, Some(3000)), (4000, Some(5000))]);
+        // Сброс после конца работы к ней не относится.
+        j.end_lesson(&l.id, 6000).unwrap();
+        reset_at(&new.id, 7000);
+        assert_eq!(breaks(&new.id).len(), 2);
     }
 
     #[test]

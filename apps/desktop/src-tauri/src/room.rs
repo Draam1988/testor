@@ -180,6 +180,7 @@ pub struct RosterEntry {
     pub progress: Option<AttemptProgress>,
     /// Сколько раз учитель напоминал ученику («Проснись!») за урок.
     pub warnings: u32,
+    pub warnings_shown: u32,
     /// Ученик подтвердил, что телефон подготовлен к работе.
     pub ready: bool,
 }
@@ -243,6 +244,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
         work_id: work_of.get(&p.id).cloned(),
         progress: progress_of(&p.id),
         warnings: p.warnings,
+        warnings_shown: p.warnings_shown,
         ready: room.is_ready(&p.id),
     };
 
@@ -266,6 +268,7 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
                         presence: Presence::Absent,
                         progress: None,
                         warnings: 0,
+                        warnings_shown: 0,
                         ready: false,
                     },
                 })

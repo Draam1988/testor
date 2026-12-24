@@ -539,3 +539,33 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS phone readiness is confirmed by the pupil and seen by the teacher")
+
+# ── «Проснись!»: показано считается отдельно, скрытой странице — после возвращения; отписаться от начатой работы нельзя ──
+api("/dev/end")
+api("/dev/start?mode=open")
+api("/dev/work")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+    token = join("Спящий Ученик")
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(token) + ")")
+    page.goto(BASE)
+    expect(page.locator(".work")).to_be_visible()
+    counts = lambda: [api("/dev/view")["entries"][0][k] for k in ("warnings", "warningsShown")]
+    wake = lambda: api("/dev/wake?name=" + urllib.parse.quote("Спящий"))
+    wake()
+    eventually(page, lambda: counts() == [1, 1])
+    expect(page.get_by_text("ВНИМАНИЕ", exact=True)).to_have_count(0)
+    visibility(page, True)
+    wake()
+    page.wait_for_timeout(3000)
+    assert counts() == [2, 1], counts()
+    visibility(page, False)
+    expect(page.get_by_text("ВНИМАНИЕ", exact=True)).to_be_visible()
+    eventually(page, lambda: counts() == [2, 2])
+    status = page.evaluate("""t => fetch("/api/leave", { method: "POST", headers: { "x-testor-token": t } }).then(r => r.status)""", token)
+    assert status == 409, status
+    assert [e["name"] for e in api("/dev/view")["entries"]] == ["Спящий Ученик"]
+    browser.close()
+api("/dev/end")
+print("PASS shown wake-ups are counted apart, started work cannot be left")

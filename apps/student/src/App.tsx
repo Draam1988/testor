@@ -133,7 +133,7 @@ export function App() {
           name={state.me.name}
           className={state.lesson.className}
           onNotMe={async () => {
-            await leave(token).catch(() => {});
+            await leave(token);
             setToken(null);
           }}
         />
@@ -158,7 +158,7 @@ export function App() {
       </header>
       {body()}
       {state?.lesson && !openWork && !(state.me && state.work?.myStatus) && <LateNote title="Прошлая работа. " late={earlier} waiting={late.waiting} />}
-      {wakeAt > 0 && <WakeUp key={wakeAt} />}
+      {wakeAt > 0 && <WakeUp key={wakeAt} token={token} />}
     </main>
   );
 }
@@ -355,8 +355,9 @@ function EnterName({ lessonId, onJoined }: { lessonId: string; onJoined: (token:
 }
 
 /** S05: комната ожидания. */
-function Waiting({ token, online, name, className, onNotMe }: { token: string; online: boolean; name: string; className: string | null; onNotMe: () => void }) {
+function Waiting({ token, online, name, className, onNotMe }: { token: string; online: boolean; name: string; className: string | null; onNotMe: () => Promise<void> }) {
   const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return (
     <div class="state center">
       <div class="circle-check">
@@ -376,7 +377,11 @@ function Waiting({ token, online, name, className, onNotMe }: { token: string; o
       {confirm ? (
         <div class="buttons">
           <p class="note">Вернуться к выбору имени?</p>
-          <button class="btn btn-secondary btn-block" onClick={onNotMe}>
+          {error && <p class="error-text">{error}</p>}
+          <button
+            class="btn btn-secondary btn-block"
+            onClick={() => onNotMe().catch((e) => setError(e instanceof Error ? e.message : String(e)))}
+          >
             Да, выбрать другое имя
           </button>
           <button class="link muted" onClick={() => setConfirm(false)}>

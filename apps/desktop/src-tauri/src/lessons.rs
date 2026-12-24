@@ -57,6 +57,8 @@ pub struct Participant {
     pub joined_at: u64,
     /// Сколько раз учитель напоминал ученику («Проснись!») за урок.
     pub warnings: u32,
+    /// Сколько из них телефон показал.
+    pub warnings_shown: u32,
 }
 
 /// Как ученик подписывается: выбирает себя из списка или вводит имя.
@@ -156,10 +158,11 @@ pub(crate) fn participant_from_row(r: &Row) -> rusqlite::Result<Participant> {
         name: r.get(3)?,
         joined_at: r.get::<_, i64>(4)? as u64,
         warnings: r.get::<_, i64>(5)? as u32,
+        warnings_shown: r.get::<_, i64>(6)? as u32,
     })
 }
 
-pub(crate) const PARTICIPANT_COLUMNS: &str = "id, lesson_id, student_id, name, joined_at, warnings";
+pub(crate) const PARTICIPANT_COLUMNS: &str = "id, lesson_id, student_id, name, joined_at, warnings, warnings_shown";
 
 impl Journal {
     /// Начать урок. `room_code_id` — постоянный код кабинета (см. «Коды кабинетов»):
@@ -413,6 +416,7 @@ impl Journal {
                 name,
                 joined_at: now,
                 warnings: 0,
+                warnings_shown: 0,
             };
             let token = new_id();
             self.conn().execute(
@@ -441,7 +445,7 @@ impl Journal {
         Ok(self
             .conn()
             .query_row(
-                "SELECT p.id, p.lesson_id, p.student_id, p.name, p.joined_at, p.warnings
+                "SELECT p.id, p.lesson_id, p.student_id, p.name, p.joined_at, p.warnings, p.warnings_shown
                  FROM participants p JOIN lessons l ON l.id = p.lesson_id
                  WHERE p.token = ?1 AND p.removed = 0 AND l.ended_at IS NULL",
                 params![token],
@@ -468,6 +472,25 @@ impl Journal {
             "UPDATE participants SET removed = 1, removed_at = ?2 WHERE id = ?1 AND removed = 0",
             params![id, crate::now_ms() as i64],
         )?;
+        Ok(())
+    }
+
+    /// «Это не я»: ученик отказывается от имени сам. С начатой работой — только через учителя,
+    /// иначе уходы и ответы можно бросить и начать под другим именем.
+    pub fn leave_lesson(&self, id: &str) -> AppResult<()> {
+        self.atomic(|| {
+            let started: bool =
+                self.conn().query_row("SELECT EXISTS (SELECT 1 FROM attempts WHERE participant_id = ?1)", [id], |r| r.get(0))?;
+            if started {
+                return Err(AppError::new("Работа уже начата. Если выбрано чужое имя, попросите учителя сбросить его."));
+            }
+            self.remove_participant(id)
+        })
+    }
+
+    /// Телефон показал «Проснись!». Больше, чем отправлено, показать нельзя.
+    pub fn warning_shown(&self, id: &str) -> AppResult<()> {
+        self.conn().execute("UPDATE participants SET warnings_shown = MIN(warnings, warnings_shown + 1) WHERE id = ?1", [id])?;
         Ok(())
     }
 

@@ -9,7 +9,8 @@
 | `GET /api/ping` | — | связь, версия, время; окну учителя — событие `device-connected` |
 | `GET /api/state` | необязателен | всё состояние экрана: урок, «я», список имён, работа (в идущей — `probeUrl`, адрес проверки интернета или null), `needCode`, `serverNow` |
 | `POST /api/join` | — | `{lessonId, studentId \| name, code}` → `{token, participantId}` |
-| `POST /api/leave` | да | «Это не я» |
+| `POST /api/leave` | да | «Это не я»; работа уже открыта — 409 |
+| `POST /api/wake-shown` | да | «Проснись!» показано на экране |
 | `POST /api/ready` | да | телефон подготовлен; хранится в памяти программы, телефон повторяет после обрыва |
 | `POST /api/work/open` | да | создаёт или продолжает попытку, отдаёт вопросы и сохранённые ответы |
 | `POST /api/work/answer` | да | `{workId, questionId, answer}` |

@@ -4,6 +4,7 @@ use crate::activity::{attempt_end, MAX_EVENTS};
 use crate::connection::GAP_AFTER_MS;
 use crate::error::AppResult;
 use crate::journal::Journal;
+use crate::resets::ResetBreak;
 use crate::signals::Signal;
 use crate::works::{Attempt, AttemptStatus, Work};
 use rusqlite::params;
@@ -85,6 +86,8 @@ pub struct Watch {
     pub episodes: Vec<Episode>,
     /// Возможно, окно поверх страницы: слабый признак, никуда не засчитан.
     pub blurs: Vec<Signal>,
+    /// Учитель сбрасывал подпись, пока работа шла.
+    pub resets: Vec<ResetBreak>,
 }
 
 impl Watch {
@@ -205,6 +208,7 @@ impl Journal {
         let events: u32 =
             self.conn().query_row("SELECT COUNT(*) FROM activity_events WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
         watch.full = events >= MAX_EVENTS;
+        watch.resets = self.reset_breaks(attempt, end)?;
         Ok(watch)
     }
 }

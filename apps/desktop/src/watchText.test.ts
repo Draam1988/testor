@@ -4,7 +4,7 @@ import { duration, feed, internetText, notes, summary } from "./watchText";
 
 const empty: Watch = {
   leaves: 0, hiddenMs: 0, longestMs: 0, approximate: false, short: 0, gaps: 0, offlineMs: 0, networkMs: 0, full: false,
-  hiddenSince: null, offlineSince: null, internet: [], episodes: [], blurs: [],
+  hiddenSince: null, offlineSince: null, internet: [], episodes: [], blurs: [], resets: [],
 };
 const leave: Episode = { startedAt: 1000, endedAt: 15_000, hiddenMs: 14_000, hiddenMaxMs: null, offlineMs: null, internet: false, clockWrong: false, question: 5 };
 const texts = (w: Partial<Watch>) => feed({ ...empty, ...w }).map((l) => [l.text, l.tone]);
@@ -16,6 +16,10 @@ it("таблица замысла — словами", () => {
   expect(texts({ internet: [{ startedAt: 1, ms: 0, question: null }] })).toEqual([["На телефоне есть интернет", "bad"]]);
   expect(texts({ episodes: [{ ...leave, hiddenMs: null, offlineMs: 40_000, question: null }] })).toEqual([["Не было связи · 40 с", "muted"]]);
   expect(texts({ blurs: [{ startedAt: 1, ms: 3000, question: 2 }] })).toEqual([["Возможно, окно поверх страницы · 3 с · вопрос 2", "muted"]]);
+  expect(texts({ resets: [{ at: 1000, back: 121_000 }, { at: 200_000, back: null }] }).map(([t]) => t)).toEqual([
+    "Подпись сброшена · новый вход через 2 мин",
+    "Подпись сброшена · нового входа не было",
+  ]);
   expect(texts({ episodes: [{ ...leave, hiddenMs: 22_000, hiddenMaxMs: 317_000, offlineMs: 300_000, clockWrong: true }] })[0][0]).toBe(
     "Уход со страницы · от 22 с до 5 мин 17 с · вопрос 5 · не было связи 5 мин · время телефона недостоверно",
   );

@@ -345,6 +345,8 @@ export interface RosterEntry {
   progress: AttemptProgress | null;
   /** Сколько раз учитель напоминал («Проснись!») за урок. */
   warnings: number;
+  /** Сколько из них телефон показал. */
+  warningsShown: number;
   /** Ученик подтвердил, что телефон подготовлен. */
   ready: boolean;
 }
@@ -549,6 +551,8 @@ export interface Watch {
   /** В разборе — все; в пульте и журнале — последние. */
   episodes: Episode[];
   /** Возможно, окно поверх страницы: слабый признак, никуда не засчитан. */
+  /** Учитель сбрасывал подпись, пока работа шла; back — вход продолжившего. */
+  resets: { at: number; back: number | null }[];
   blurs: { startedAt: number; ms: number; question: number | null }[];
 }
 
@@ -628,6 +632,8 @@ export interface AttemptReport {
   activity?: ActivitySummary;
   /** Только для учителя. */
   watch?: Watch | null;
+  /** Сколько напоминаний телефон показал; телефону не сообщается. */
+  warningsShown?: number | null;
   /** Сколько раз учитель напоминал ученику («Проснись!») за урок. */
   warnings: number;
   workId: string;
