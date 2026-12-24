@@ -3,7 +3,7 @@ import type { TestDoc } from "@testor/shared";
 import { TopNav, type LiveLesson, type Section } from "./components/TopNav";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { lessonView, takeOpenedFiles, testOpen } from "./api";
+import { lessonLive, takeOpenedFiles, testOpen } from "./api";
 import { useDialog } from "./components/Dialog";
 import { newTest } from "./model";
 import { hasUnsaved, useHasUnsaved } from "./unsaved";
@@ -36,8 +36,8 @@ export function App() {
   // посреди урока) — сразу открываем его.
   const [live, setLive] = useState<LiveLesson | null>(null);
   const loadLive = () =>
-    lessonView()
-      .then((v) => setLive(v ? { className: v.lesson.className, startedAt: v.lesson.startedAt } : null))
+    lessonLive()
+      .then((lesson) => setLive(lesson && { className: lesson.className, startedAt: lesson.startedAt }))
       .catch(() => {});
   // Урок могли начать или завершить на текущей вкладке — перечитываем при переходе.
   useEffect(() => {
@@ -45,8 +45,8 @@ export function App() {
   }, [section, editor]);
   useEffect(() => {
     const load = loadLive;
-    lessonView()
-      .then((v) => v && setSection("lesson"))
+    lessonLive()
+      .then((lesson) => lesson && setSection("lesson"))
       .catch(() => {});
     load();
     const unlisten = listen("lesson-changed", load);

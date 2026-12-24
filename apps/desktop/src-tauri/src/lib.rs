@@ -191,7 +191,7 @@ fn qr_svg(text: String) -> Result<String, String> {
         .build())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn test_open(app: AppHandle, path: String) -> AppResult<test_file::TestDoc> {
     let doc = test_file::load(&PathBuf::from(&path))?;
     remember(&app, &path, &doc.title);
@@ -281,7 +281,7 @@ fn tests_dir(app: AppHandle) -> AppResult<String> {
 }
 
 /// Библиотека тестов: папка «Документы/Тестор» + недавно открытые из других мест.
-#[tauri::command]
+#[tauri::command(async)]
 fn library_list(app: AppHandle, j: State<Arc<journal::Journal>>) -> AppResult<Vec<library::LibraryItem>> {
     let extra: Vec<String> = recent::list(&app)?.into_iter().filter(|r| r.exists).map(|r| r.path).collect();
     library::list(&j, &tests_dir_path(&app)?, &extra)
@@ -401,12 +401,18 @@ fn work_extend(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn lesson_view(
     j: State<Arc<journal::Journal>>,
     room: State<Arc<room::Room>>,
 ) -> AppResult<Option<room::LessonView>> {
     room::lesson_view(&j, &room)
+}
+
+/// Идёт ли урок — для шапки окна, без чтения пульта.
+#[tauri::command(async)]
+fn lesson_live(j: State<Arc<journal::Journal>>) -> AppResult<Option<lessons::Lesson>> {
+    j.active_lesson()
 }
 
 /// «Новый QR»: новый код урока. Подключённые остаются, старый QR больше не пускает.
@@ -496,7 +502,7 @@ fn xlsx_export(doc: test_file::TestDoc, path: String) -> AppResult<()> {
 }
 
 /// Читает таблицу Excel в новый тест (в файл не сохраняется) и сообщает, что пришлось угадать.
-#[tauri::command]
+#[tauri::command(async)]
 fn xlsx_import(path: String) -> AppResult<xlsx_io::Imported> {
     xlsx_io::import(&PathBuf::from(path), now_ms())
 }
@@ -540,7 +546,7 @@ fn review_answer(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn work_stats(j: State<Arc<journal::Journal>>, work_id: String) -> AppResult<Vec<reports::QuestionStat>> {
     let work = j.work(&work_id)?.ok_or_else(|| AppError::new("Работа не найдена"))?;
     reports::question_stats(&j, &work)
@@ -594,7 +600,7 @@ fn late_answer_decide(
 
 // ── Журнал работ ───────────────────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 fn history_overview(j: State<Arc<journal::Journal>>) -> AppResult<Vec<history::LessonSummary>> {
     history::overview(&j)
 }
@@ -727,6 +733,7 @@ pub fn run() {
             lesson_start,
             lesson_end,
             lesson_view,
+            lesson_live,
             participant_remove,
             participant_wake_up,
             lesson_new_code,

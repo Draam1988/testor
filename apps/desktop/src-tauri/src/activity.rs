@@ -79,6 +79,14 @@ fn short(id: &Option<String>) -> Option<&str> {
 #[serde(rename_all = "camelCase")]
 pub struct ActivitySummary { pub count: u32, pub hidden_ms: u64, pub hidden: bool }
 
+pub(crate) fn summary(leaves: &[Leave], attempt: &Attempt, work: &Work) -> ActivitySummary {
+    ActivitySummary {
+        count: leaves.len() as u32,
+        hidden_ms: leaves.iter().map(|l| l.ms).sum(),
+        hidden: leaves.iter().any(|l| l.to.is_none()) && attempt.status == AttemptStatus::InProgress && work.ended_at.is_none(),
+    }
+}
+
 impl Journal {
     #[cfg(test)]
     pub fn record_activity(&self, attempt: &Attempt, _work: &Work, events: &[ActivityEvent], now: u64) -> AppResult<()> {
@@ -219,12 +227,7 @@ impl Journal {
     }
 
     pub fn activity_summary(&self, attempt: &Attempt, work: &Work, now: u64) -> AppResult<ActivitySummary> {
-        let leaves = self.leaves(attempt, work, now)?;
-        Ok(ActivitySummary {
-            count: leaves.len() as u32,
-            hidden_ms: leaves.iter().map(|l| l.ms).sum(),
-            hidden: leaves.iter().any(|l| l.to.is_none()) && attempt.status == AttemptStatus::InProgress && work.ended_at.is_none(),
-        })
+        Ok(summary(&self.leaves(attempt, work, now)?, attempt, work))
     }
 
     /// Уходы со страницы по порядку. Незаконченный тянется до «сейчас» или до конца попытки.

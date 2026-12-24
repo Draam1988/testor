@@ -1,5 +1,5 @@
 import { ActivityIndicator } from "../components/ActivityIndicator";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   formatScore,
@@ -46,14 +46,23 @@ export function Lesson({ onGoToClasses, onGoToCodes }: { onGoToClasses: () => vo
   // (перевыбор ответа не меняет число отвеченных, но меняет статистику вариантов).
   const [rev, setRev] = useState(0);
 
-  const load = () =>
-    lessonView()
+  // Ответы могут прийти не по порядку: показанное не заменяется более старым.
+  const asked = useRef(0);
+  const shown = useRef(0);
+  const load = () => {
+    const mine = ++asked.current;
+    const fresh = () => mine > shown.current && !!(shown.current = mine);
+    return lessonView()
       .then((v) => {
+        if (!fresh()) return;
         setView(v);
         setLoadError(null);
         setRev((r) => r + 1);
       })
-      .catch((e) => setLoadError(String(e)));
+      .catch((e) => {
+        if (fresh()) setLoadError(String(e));
+      });
+  };
 
   useEffect(() => {
     load();

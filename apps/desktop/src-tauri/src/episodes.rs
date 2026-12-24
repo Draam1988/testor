@@ -1,6 +1,6 @@
 //! Эпизоды: что учитель видит об отсутствии ученика. Складываются из рассказа телефона
 //! (уходы со страницы) и наблюдения программы (обрывы связи).
-use crate::activity::{attempt_end, MAX_EVENTS};
+use crate::activity::{attempt_end, summary, ActivitySummary, MAX_EVENTS};
 use crate::connection::GAP_AFTER_MS;
 use crate::error::AppResult;
 use crate::journal::Journal;
@@ -114,16 +114,24 @@ impl Watch {
 
 impl Journal {
     pub fn watch(&self, attempt: &Attempt, work: &Work, now: u64) -> AppResult<Watch> {
+        Ok(self.activity_and_watch(attempt, work, now)?.1)
+    }
+
+    /// Сводка уходов и наблюдение вместе: для пульта уходы разбираются один раз.
+    pub fn activity_and_watch(&self, attempt: &Attempt, work: &Work, now: u64) -> AppResult<(ActivitySummary, Watch)> {
         // Соединение не отпускаем: события и обрывы — из одного состояния журнала.
         let _held = self.conn();
         // За сброшенным телефоном программа больше не следит.
         let removed: Option<i64> =
             self.conn().query_row("SELECT removed_at FROM participants WHERE id = ?1 AND removed = 1", [&attempt.participant_id], |r| r.get(0)).optional()?.flatten();
         let work_end = attempt_end(attempt, work, now);
+        let asked_at = now;
         let now = removed.map_or(now, |t| now.min(t as u64).max(attempt.started_at));
         let end = attempt_end(attempt, work, now);
         let running = removed.is_none() && attempt.status == AttemptStatus::InProgress && work.ended_at.is_none();
         let found = self.leaves(attempt, work, now)?;
+        // Сводка уходов считается по тот же миг, что и раньше, — без учёта сброса.
+        let activity = if now == asked_at { summary(&found, attempt, work) } else { self.activity_summary(attempt, work, asked_at)? };
         let still_hidden = found.last().filter(|l| l.to.is_none()).map(|l| l.from);
         // Короткий уход обрыва не объясняет и сам эпизодом не считается.
         let short = found.iter().filter(|l| l.brief).count() as u32;
@@ -246,7 +254,7 @@ impl Journal {
             self.conn().query_row("SELECT COUNT(*) FROM activity_events WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
         watch.full = events >= MAX_EVENTS - 1;
         watch.resets = self.reset_breaks(attempt, work_end)?;
-        Ok(watch)
+        Ok((activity, watch))
     }
 }
 

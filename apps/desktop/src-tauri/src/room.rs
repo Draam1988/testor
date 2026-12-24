@@ -7,7 +7,7 @@ use crate::lessons::{Lesson, LessonMode, Participant};
 use crate::works::{AttemptProgress, AttemptStatus, CodeTarget, Work};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast;
@@ -18,6 +18,9 @@ use tokio::sync::broadcast;
 pub enum RoomEvent {
     /// Просто перечитать состояние (например, телефон пропустил часть событий).
     Refresh,
+    /// Кто-то занял имя: перечитать состояние тем, кто ещё выбирает. Подписанным не отправляется.
+    #[serde(rename = "refresh")]
+    NameTaken,
     LessonStarted,
     LessonEnded,
     WorkStarted,
@@ -46,6 +49,10 @@ pub const TEACHER_EVENT: &str = "lesson-changed";
 /// Если запросов не было дольше — считаем, что связь пропала.
 const POLL_ONLINE_WINDOW: Duration = Duration::from_secs(8);
 
+/// Окно учителя узнаёт об изменениях не чаще: класс отвечает десятки раз в секунду,
+/// а на каждое событие пульт перечитывается целиком.
+const TELL_EVERY: Duration = Duration::from_millis(500);
+
 pub struct Room {
     tx: broadcast::Sender<RoomEvent>,
     /// Число открытых соединений по участнику (у ученика может быть открыто несколько вкладок).
@@ -56,8 +63,8 @@ pub struct Room {
     contacts: Mutex<HashMap<String, u64>>,
     /// Подтвердили, что телефон подготовлен. Живёт в памяти: после перезапуска телефон повторит.
     ready: Mutex<HashSet<String>>,
-    /// Сообщить окну учителя, что в комнате что-то изменилось.
-    tell_teacher: Option<TellTeacher>,
+    /// Очередь на одно место к потоку, который сообщает окну учителя об изменениях.
+    changed: Option<mpsc::SyncSender<()>>,
 }
 
 type TellTeacher = Box<dyn Fn() + Send + Sync>;
@@ -72,6 +79,17 @@ impl Room {
     }
 
     pub(crate) fn with_teacher(tell_teacher: Option<TellTeacher>) -> Arc<Self> {
+        let changed = tell_teacher.map(|tell| {
+            let (changed, wait) = mpsc::sync_channel(1);
+            // Первое изменение — сразу; пришедшие за паузу дадут одно событие после неё.
+            std::thread::spawn(move || {
+                while wait.recv().is_ok() {
+                    tell();
+                    std::thread::sleep(TELL_EVERY);
+                }
+            });
+            changed
+        });
         let (tx, _) = broadcast::channel(64);
         Arc::new(Self {
             tx,
@@ -79,7 +97,7 @@ impl Room {
             polled: Mutex::new(HashMap::new()),
             contacts: Mutex::new(HashMap::new()),
             ready: Mutex::new(HashSet::new()),
-            tell_teacher,
+            changed,
         })
     }
 
@@ -99,8 +117,9 @@ impl Room {
     }
 
     pub fn notify_teacher(&self) {
-        if let Some(tell) = &self.tell_teacher {
-            tell();
+        if let Some(changed) = &self.changed {
+            // Место занято — о нём уже скажут, и окно прочитает состояние позже этого изменения.
+            let _ = changed.try_send(());
         }
     }
 
@@ -232,12 +251,14 @@ pub fn lesson_view(journal: &Journal, room: &Room) -> AppResult<Option<LessonVie
     for w in &works {
         progress.extend(journal.work_progress(w)?.into_iter().map(|p| (w.id.clone(), p)));
     }
+    let lesson_works = journal.lesson_works(&lesson.id)?;
+    let mut started = journal.started_works(&lesson.id)?;
     // Работа каждого подписавшегося — та же, что видит его телефон, если она на пульте.
     let mut work_of: HashMap<String, String> = HashMap::new();
     for p in &participants {
-        if let Some((w, _)) = journal.work_for(p)? {
+        if let Some(w) = crate::works::pick_work(&lesson_works, &started.remove(&p.id).unwrap_or_default(), p) {
             if works.iter().any(|x| x.id == w.id) {
-                work_of.insert(p.id.clone(), w.id);
+                work_of.insert(p.id.clone(), w.id.clone());
             }
         }
     }
@@ -515,6 +536,22 @@ mod tests {
                 ("Сидоров Олег", Presence::Absent)
             ]
         );
+    }
+
+    #[test]
+    fn many_changes_reach_the_teacher_as_few_events() {
+        let (tell, told) = mpsc::channel();
+        let tell = Mutex::new(tell);
+        let room = Room::with_teacher(Some(Box::new(move || tell.lock().unwrap().send(()).unwrap())));
+        for _ in 0..1_000 {
+            room.notify_teacher();
+        }
+        // Первое — сразу, остальные — одним после паузы.
+        told.recv_timeout(Duration::from_millis(400)).unwrap();
+        told.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(told.recv_timeout(TELL_EVERY * 2).is_err());
+        room.notify_teacher();
+        told.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]

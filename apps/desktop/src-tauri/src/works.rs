@@ -882,6 +882,16 @@ pub struct Launched {
     pub lesson_started: bool,
 }
 
+/// Какая из работ урока — работа ученика; `attempts` — состояния начатых им.
+pub(crate) fn pick_work<'a>(works: &'a [Work], attempts: &HashMap<String, AttemptStatus>, p: &Participant) -> Option<&'a Work> {
+    let running = || works.iter().filter(|w| w.ended_at.is_none());
+    running()
+        .find(|w| attempts.get(&w.id) == Some(&AttemptStatus::InProgress))
+        .or_else(|| running().find(|w| w.lists(p)))
+        .or_else(|| running().find(|w| w.covers(p, works)))
+        .or_else(|| works.iter().rev().find(|w| attempts.contains_key(&w.id)))
+}
+
 impl Journal {
     /// Запуск работы: в идущем уроке, в новом или в новом вместо идущего. Всё одной операцией:
     /// не запустилась работа — прежний урок идёт как шёл, а пустого нового не остаётся.
@@ -1151,13 +1161,22 @@ impl Journal {
             .prepare("SELECT work_id, status FROM attempts WHERE participant_id = ?1")?
             .query_map(params![p.id], |r| Ok((r.get::<_, String>(0)?, AttemptStatus::parse(&r.get::<_, String>(1)?))))?
             .collect::<Result<_, _>>()?;
-        let running = || works.iter().filter(|w| w.ended_at.is_none());
-        let pick = running()
-            .find(|w| attempts.get(&w.id) == Some(&AttemptStatus::InProgress))
-            .or_else(|| running().find(|w| w.lists(p)))
-            .or_else(|| running().find(|w| w.covers(p, &works)))
-            .or_else(|| works.iter().rev().find(|w| attempts.contains_key(&w.id)));
-        Ok(pick.map(|w| (w.clone(), w.ended_at.is_none())))
+        Ok(pick_work(&works, &attempts, p).map(|w| (w.clone(), w.ended_at.is_none())))
+    }
+
+    /// Начатые работы всех участников урока: участник → работа → состояние попытки.
+    pub fn started_works(&self, lesson_id: &str) -> AppResult<HashMap<String, HashMap<String, AttemptStatus>>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT a.participant_id, a.work_id, a.status FROM attempts a JOIN works w ON w.id = a.work_id WHERE w.lesson_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![lesson_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+        let mut out: HashMap<String, HashMap<String, AttemptStatus>> = HashMap::new();
+        for row in rows {
+            let (participant, work, status) = row?;
+            out.entry(participant).or_default().insert(work, AttemptStatus::parse(&status));
+        }
+        Ok(out)
     }
 
     /// Работы, которые сейчас на пульте: последняя «пачка» шедших одновременно
@@ -1522,10 +1541,12 @@ impl Journal {
             rows
         };
         let checked = self.auto_checked(&work.id, &doc)?;
+        let attempts: HashMap<String, Attempt> = self.attempts(&work.id)?.into_iter().map(|a| (a.id.clone(), a)).collect();
         for (p, attempt_id, variant) in &mut list {
-            if let Some(attempt) = self.attempt(&work.id, &p.participant_id)? {
-                p.activity = self.activity_summary(&attempt, work, crate::now_ms())?;
-                p.watch = self.watch(&attempt, work, crate::now_ms())?.brief();
+            if let Some(attempt) = attempts.get(attempt_id) {
+                let (activity, watch) = self.activity_and_watch(attempt, work, crate::now_ms())?;
+                p.activity = activity;
+                p.watch = watch.brief();
             }
             if let Some((correct, checkable)) = checked.get(attempt_id) {
                 p.correct = *correct;

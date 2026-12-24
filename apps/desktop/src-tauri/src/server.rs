@@ -93,7 +93,7 @@ async fn protect(mut response: Response) -> Response {
     };
     set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     set(header::REFERRER_POLICY, "no-referrer");
-    set(header::CONTENT_SECURITY_POLICY, "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    set(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src * ws:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     response
 }
 
@@ -244,7 +244,7 @@ async fn join(State(ctx): State<ServerCtx>, Json(req): Json<JoinRequest>) -> Api
     // перечитываний на всю комнату). Окно учителя обновляется в обоих режимах.
     if let Ok(Some(lesson)) = ctx.journal.active_lesson() {
         if lesson.mode == LessonMode::Named {
-            ctx.room.broadcast(RoomEvent::Refresh);
+            ctx.room.broadcast(RoomEvent::NameTaken);
         } else {
             ctx.room.notify_teacher();
         }
@@ -612,6 +612,7 @@ async fn handle_socket(socket: WebSocket, ctx: ServerCtx, token: Option<String>)
     loop {
         tokio::select! {
             event = events.recv() => match event {
+                Ok(RoomEvent::NameTaken) if participant.is_some() => {}
                 Ok(event) => {
                     let text = serde_json::to_string(&event).unwrap_or_default();
                     if sink.send(Message::Text(text.into())).await.is_err() {

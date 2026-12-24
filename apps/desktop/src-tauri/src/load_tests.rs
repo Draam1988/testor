@@ -150,11 +150,10 @@ async fn class_of_35_phones() {
             let (mut views, mut late) = (Vec::new(), Vec::new());
             while let Ok(at) = events.recv() {
                 let Some(room) = room.upgrade() else { break };
-                for _ in 0..2 {
-                    let started = Instant::now();
-                    lesson_view(&journal, &room).unwrap();
-                    views.push(started.elapsed().as_secs_f64() * 1000.0);
-                }
+                let started = Instant::now();
+                lesson_view(&journal, &room).unwrap();
+                views.push(started.elapsed().as_secs_f64() * 1000.0);
+                journal.active_lesson().unwrap(); // шапка окна
                 late.push(at.elapsed().as_secs_f64() * 1000.0);
             }
             (views, late)

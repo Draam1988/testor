@@ -96,6 +96,8 @@ export const lessonStart = (mode: LessonMode, classId: string | null, roomCodeId
   invoke<Lesson>("lesson_start", { mode, classId, roomCodeId });
 export const lessonEnd = () => invoke<void>("lesson_end");
 export const lessonNewCode = () => invoke<string>("lesson_new_code");
+/** Идёт ли урок — без чтения всего пульта. */
+export const lessonLive = () => invoke<LessonView["lesson"] | null>("lesson_live");
 export const lessonView = () => invoke<LessonView | null>("lesson_view");
 /** startOverWork — под этим именем писал другой ученик: эта работа в итоги не войдёт. */
 export const participantRemove = (participantId: string, startOverWork: string | null) =>
