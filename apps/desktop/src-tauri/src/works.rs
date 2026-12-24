@@ -1403,7 +1403,7 @@ impl Journal {
         for (p, attempt_id, variant) in &mut list {
             if let Some(attempt) = self.attempt(&work.id, &p.participant_id)? {
                 p.activity = self.activity_summary(&attempt, work, crate::now_ms())?;
-                p.watch = self.watch(&attempt, work, crate::now_ms())?;
+                p.watch = self.watch(&attempt, work, crate::now_ms())?.brief();
             }
             if let Some((correct, checkable)) = checked.get(attempt_id) {
                 p.correct = *correct;

@@ -450,7 +450,7 @@ function WorkResultsView({ workId, onBack }: { workId: string; onBack: () => voi
                   <span className="res-name">
                     {row.name}
                     {row.variant && <span className="variant-chip">{row.variant.replace("Вариант ", "В")}</span>}
-                    <ActivityIndicator activity={row.activity} />
+                    <ActivityIndicator watch={row.watch} />
                   </span>
                   <span className={`italic small ${row.pendingReview || row.status === "closed" ? "warn-text" : row.status === "in_progress" ? "muted" : ""}`}>
                     {row.pendingReview ? "не проверено" : STATUS[row.status]}

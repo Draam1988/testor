@@ -528,6 +528,10 @@ export interface Watch {
   /** Без коротких. */
   leaves: number;
   hiddenMs: number;
+  /** Самый долгий уход. */
+  longestMs: number;
+  /** Предел событий исчерпан: новые уходы не записываются. */
+  full: boolean;
   approximate: boolean;
   /** Перезагрузка страницы, переход между вкладками. */
   short: number;
@@ -540,6 +544,7 @@ export interface Watch {
   offlineSince: number | null;
   /** Когда у телефона был интернет. */
   internet: { startedAt: number; ms: number; question: number | null }[];
+  /** В разборе — все; в пульте и журнале — последние. */
   episodes: Episode[];
   /** Возможно, окно поверх страницы: слабый признак, никуда не засчитан. */
   blurs: { startedAt: number; ms: number; question: number | null }[];

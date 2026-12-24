@@ -11,6 +11,8 @@ pub struct ActivityEvent { pub id: String, pub at: u64, pub hidden: bool }
 const CLOCK_DRIFT_MS: u64 = 5_000;
 /// Короче — перезагрузка страницы или переход между вкладками.
 const BRIEF_MS: u64 = 1_000;
+/// Событий на попытку.
+pub const MAX_EVENTS: u32 = 10_000;
 /// Столько запрос мог идти до программы. Больше — скорее перевели часы компьютера.
 const MAX_DELAY_MS: u64 = 30_000;
 /// Столько страница ждёт ответа на запрос; потом шлёт заново.
@@ -101,7 +103,7 @@ impl Journal {
             let end = [ended, until].into_iter().flatten().min();
             let count: u32 = tx.query_row("SELECT COUNT(*) FROM activity_events WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
             // Сброшенному телефону — половина: он не должен исчерпать запас нынешнего.
-            let limit = if until.is_some() { 5_000 } else { 10_000 };
+            let limit = if until.is_some() { MAX_EVENTS / 2 } else { MAX_EVENTS };
             let mut added = 0;
             for sent in events {
                 let event = &sent.event;

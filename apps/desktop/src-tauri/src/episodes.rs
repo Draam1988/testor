@@ -1,6 +1,6 @@
 //! Эпизоды: что учитель видит об отсутствии ученика. Складываются из рассказа телефона
 //! (уходы со страницы) и наблюдения программы (обрывы связи).
-use crate::activity::attempt_end;
+use crate::activity::{attempt_end, MAX_EVENTS};
 use crate::connection::GAP_AFTER_MS;
 use crate::error::AppResult;
 use crate::journal::Journal;
@@ -12,6 +12,7 @@ use serde::Serialize;
 /// Признак в стольких мс от ухода относится к нему.
 const NEAR_MS: u64 = 2_000;
 const MIN_BLUR_MS: u64 = 1_000;
+const BRIEF_LIST: usize = 20;
 /// Проверка интернета идёт сразу после возврата; ответ, доклад и первые секунды связи — вот столько.
 const INTERNET_MS: u64 = 15_000;
 
@@ -62,6 +63,10 @@ pub struct Watch {
     /// Уходы со страницы, без коротких.
     pub leaves: u32,
     pub hidden_ms: u64,
+    /// Самый долгий уход.
+    pub longest_ms: u64,
+    /// Предел событий исчерпан: новые уходы не записываются.
+    pub full: bool,
     /// Длительность каких-то уходов известна неточно.
     pub approximate: bool,
     /// Короткие уходы: перезагрузка, переход между вкладками.
@@ -80,6 +85,19 @@ pub struct Watch {
     pub episodes: Vec<Episode>,
     /// Возможно, окно поверх страницы: слабый признак, никуда не засчитан.
     pub blurs: Vec<Signal>,
+}
+
+impl Watch {
+    /// Для пульта и журнала: итоги полные, списки — только последние.
+    pub fn brief(mut self) -> Self {
+        fn last<T>(list: &mut Vec<T>) {
+            list.drain(..list.len().saturating_sub(BRIEF_LIST));
+        }
+        last(&mut self.episodes);
+        last(&mut self.internet);
+        last(&mut self.blurs);
+        self
+    }
 }
 
 impl Journal {
@@ -118,6 +136,7 @@ impl Journal {
         for e in &episodes {
             watch.leaves += 1;
             watch.hidden_ms += e.hidden_ms.unwrap_or(0);
+            watch.longest_ms = watch.longest_ms.max(e.hidden_ms.unwrap_or(0));
             watch.approximate |= e.hidden_max_ms.is_some();
         }
         let leaves = episodes.len();
@@ -183,6 +202,9 @@ impl Journal {
                 _ => watch.episodes.push(e),
             }
         }
+        let events: u32 =
+            self.conn().query_row("SELECT COUNT(*) FROM activity_events WHERE attempt_id = ?1", [&attempt.id], |r| r.get(0))?;
+        watch.full = events >= MAX_EVENTS;
         Ok(watch)
     }
 }
@@ -370,6 +392,22 @@ mod tests {
         let w = p.watch(400);
         assert_eq!((w.leaves, w.hidden_ms, w.short, w.approximate), (1, 300_000, 1, false));
         assert_eq!((w.episodes[0].started_at, w.episodes[0].ended_at), (110_000, Some(410_000)));
+    }
+
+    #[test]
+    fn exhausted_limit_is_visible_and_the_dashboard_gets_a_short_list() {
+        let p = Phone::new();
+        p.j.conn()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+                 INSERT INTO activity_events (attempt_id, event_id, at, hidden) SELECT ?1, 'e' || i, 100000 + i * 2000, i % 2 FROM n",
+                [&p.attempt.id],
+            )
+            .unwrap();
+        let w = p.watch(30_000);
+        assert_eq!((w.full, w.leaves, w.episodes.len(), w.longest_ms > 2000), (true, 5000, 5000, true));
+        let b = w.brief();
+        assert_eq!((b.leaves, b.episodes.len(), b.episodes[19].ended_at), (5000, 20, None));
     }
 
     #[test]

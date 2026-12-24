@@ -1,0 +1,90 @@
+// Уходы, обрывы и косвенные признаки — словами. Род ученика неизвестен, поэтому без «ушёл» и «вернулась».
+import type { Episode, InternetCheck, Watch } from "@testor/shared";
+import { count } from "./text";
+
+export const LEAVES: [string, string, string] = ["уход", "ухода", "уходов"];
+export const GAPS: [string, string, string] = ["обрыв связи", "обрыва связи", "обрывов связи"];
+
+export function duration(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  if (s < 1) return "меньше 1 с";
+  if (s < 60) return `${s} с`;
+  const min = Math.floor(s / 60);
+  return s % 60 ? `${min} мин ${s % 60} с` : `${min} мин`;
+}
+
+/** bad — интернет на телефоне, warn — происходит сейчас, plain — факт, muted — слабый или нейтральный признак. */
+export type Tone = "bad" | "warn" | "plain" | "muted";
+export interface Line { at: number; text: string; tone: Tone }
+
+function episodeText(e: Episode): string {
+  const parts: string[] = [];
+  if (e.hiddenMs === null) {
+    parts.push("Не было связи", duration(e.offlineMs ?? 0));
+  } else {
+    parts.push("Уход со страницы", e.hiddenMaxMs === null ? duration(e.hiddenMs) : `от ${duration(e.hiddenMs)} до ${duration(e.hiddenMaxMs)}`);
+    if (e.question !== null) parts.push(`вопрос ${e.question}`);
+    if (e.offlineMs !== null) parts.push(`не было связи ${duration(e.offlineMs)}`);
+  }
+  if (e.endedAt === null) parts.push("ещё длится");
+  if (e.internet) parts.push("на телефоне есть интернет");
+  if (e.clockWrong) parts.push("время телефона недостоверно");
+  return parts.join(" · ");
+}
+
+/** Лента по времени. */
+export function feed(w: Watch): Line[] {
+  return [
+    ...w.episodes.map((e): Line => ({ at: e.startedAt, text: episodeText(e), tone: e.internet ? "bad" : e.hiddenMs === null ? "muted" : "plain" })),
+    ...w.internet.map((s): Line => ({ at: s.startedAt, text: `На телефоне есть интернет${s.ms >= 1000 ? ` · ${duration(s.ms)}` : ""}`, tone: "bad" })),
+    ...w.blurs.map((s): Line => ({
+      at: s.startedAt,
+      text: `Возможно, окно поверх страницы · ${duration(s.ms)}${s.question === null ? "" : ` · вопрос ${s.question}`}`,
+      tone: "muted",
+    })),
+  ].sort((a, b) => a.at - b.at);
+}
+
+/** Строка под именем: что сейчас и сколько всего. `now` — часы программы. */
+export function summary(w: Watch, offline: boolean, now: number): Line[] {
+  const lines: Line[] = [];
+  const add = (text: string, tone: Tone) => lines.push({ at: now, text, tone });
+  if (offline || w.offlineSince !== null) {
+    const since = w.offlineSince === null ? "" : ` ${duration(now - w.offlineSince)}`;
+    // Телефон молчит: скрыта ли страница сейчас, неизвестно.
+    add(`Не на связи${since}${w.hiddenSince !== null ? " · перед этим страница была скрыта" : ""}`, "warn");
+  } else if (w.hiddenSince !== null) {
+    add(`Страница скрыта ${duration(now - w.hiddenSince)}`, "warn");
+  }
+  if (w.internet.length) add("На телефоне был интернет", "bad");
+  const totals: string[] = [];
+  if (w.leaves > 0) {
+    totals.push(`${count(w.leaves, LEAVES)} · ${w.approximate ? "не меньше " : ""}${duration(w.hiddenMs)}`);
+    if (w.leaves > 1) totals.push(`самый долгий ${duration(w.longestMs)}`);
+  }
+  if (w.gaps > 0) totals.push(`${count(w.gaps, GAPS)} · ${duration(w.offlineMs)}`);
+  if (totals.length) add(totals.join(" · "), "muted");
+  return lines;
+}
+
+/** Что стоит знать о полноте ленты. */
+export function notes(w: Watch): string[] {
+  const list: string[] = [];
+  if (w.full) list.push("Событий слишком много: новые больше не записываются.");
+  if (w.short > 0) list.push(`Коротких, меньше секунды: ${w.short} — перезагрузка страницы или переход между вкладками.`);
+  if (w.networkMs > 0) list.push(`Сбой сети: связь пропала почти у всех сразу, всего ${duration(w.networkMs)}.`);
+  return list;
+}
+
+export function internetText(c: InternetCheck): Line {
+  const found = c.found > 0;
+  return {
+    at: 0,
+    text: found
+      ? `Интернет замечен у ${c.found} из ${c.of}`
+      : c.confirmed
+        ? `Интернет не замечен ни у кого из ${c.of}`
+        : "Проверка интернета не подтверждена: она ещё ни разу не сработала",
+    tone: found ? "bad" : "muted",
+  };
+}

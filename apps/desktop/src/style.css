@@ -323,10 +323,10 @@ textarea.input { resize: none; }
 .roster-filters button:hover { background: var(--text-a07); }
 .roster-filters button.on { border-color: var(--accent); color: var(--accent-700); box-shadow: inset 0 0 0 1px var(--accent); }
 .roster-filters .num { font-weight: 600; }
-.roster { display: grid; grid-template-columns: 1fr 1fr; column-gap: 36px; }
-.roster.compact { grid-template-columns: 1fr; }
+.roster { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; }
+.roster.compact { grid-template-columns: minmax(0, 1fr); }
 .roster-row { display: flex; align-items: center; gap: 12px; min-height: 54px; border-bottom: 1px solid var(--divider); }
-.roster.compact .roster-row { min-height: 38px; }
+.roster.compact .roster-row { min-height: 38px; padding: 6px 0; }
 .roster-row.clickable { cursor: pointer; }
 .roster-row.clickable:hover { background: var(--text-a04); }
 .roster-name { font-size: 15px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -710,8 +710,13 @@ kbd { font-family: var(--font-body); font-size: 11px; padding: 1px 5px; border: 
 .variant-actions { margin-left: auto; display: flex; gap: 4px; }
 .variant-chip { margin-left: 6px; padding: 0 6px; border: 1px solid var(--divider); border-radius: 3px; font-size: 11px; color: var(--n600); white-space: nowrap; }
 
-.activity-indicator { display: block; font-size: 12px; font-style: normal; line-height: 1.5; margin-top: 3px; }
+.activity-indicator { display: block; font-size: 12px; font-style: normal; line-height: 1.5; margin-top: 3px; white-space: normal; }
 .panel-activity { padding: 0 24px 12px; }
+
+.lesson-internet { margin: 10px 0 0; }
+.activity-feed { list-style: none; margin: 8px 0; padding: 0; max-height: 220px; overflow: auto; font-size: 13px; line-height: 1.5; }
+.activity-feed li { display: flex; gap: 10px; }
+.activity-feed time { flex: none; }
 
 /* ── Коды кабинетов ───────────────────────────────────────────── */
 .roomcodes { display: flex; flex-direction: column; gap: 14px; padding: 30px 40px; overflow: auto; }

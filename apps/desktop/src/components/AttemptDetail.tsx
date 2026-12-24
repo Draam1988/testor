@@ -1,5 +1,6 @@
-import { ActivityIndicator } from "./ActivityIndicator";
-import { useEffect, useState } from "react";
+import { ActivityFeed } from "./ActivityIndicator";
+import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { formatScore, reviewLines, type AttemptReport, type QuestionReport } from "@testor/shared";
 import { attemptDetail, lateAnswerDecide, reviewAnswer } from "../api";
 import { useAssetUrl } from "../serverUrl";
@@ -27,14 +28,34 @@ export function AttemptDetail({
   const [error, setError] = useState<string | null>(null);
   const assetUrl = useAssetUrl();
 
-  const load = () =>
-    attemptDetail(workId, participantId)
-      .then(setReport)
-      .catch((e) => setError(String(e)));
+  // Ответы могут прийти не по порядку: показывается только последний запрошенный.
+  const asked = useRef(0);
+  const load = () => {
+    const mine = ++asked.current;
+    return attemptDetail(workId, participantId)
+      .then((r) => { if (mine === asked.current) setReport(r); })
+      .catch((e) => { if (mine === asked.current) setError(String(e)); });
+  };
 
+  // Пока ученик работает, разбор обновляется сам: раз в 2 с, если что-то менялось, и раз в 5 с — ради длительностей.
+  const running = report?.status === "in_progress";
   useEffect(() => {
     load();
-  }, [workId, participantId]);
+    let changed = false;
+    let ticks = 0;
+    const unlisten = listen("lesson-changed", () => { changed = true; });
+    const timer = setInterval(() => {
+      ticks += 1;
+      if (!(changed && ticks % 2 === 0) && !(running && ticks % 5 === 0)) return;
+      changed = false;
+      void load();
+    }, 1000);
+    return () => {
+      asked.current += 1;
+      clearInterval(timer);
+      void unlisten.then((f) => f());
+    };
+  }, [workId, participantId, running]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -67,7 +88,7 @@ export function AttemptDetail({
               </span>
             </div>
             <div className="panel-activity">
-              <ActivityIndicator activity={report.activity} />
+              <ActivityFeed watch={report.watch} />
               {report.warnings > 0 && (
                 <span className="activity-indicator warn-text" title="Сколько раз учитель напоминал ученику («Проснись!») за этот урок">
                   Напоминаний учителя: {report.warnings}

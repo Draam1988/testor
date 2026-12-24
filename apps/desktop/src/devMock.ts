@@ -17,6 +17,24 @@ const roomCodes: { id: string; code: string; label: string; createdAt: number; l
 const key = (n: string) => n.toLowerCase().replace(/ё/g, "е");
 const clean = (n: string) => n.trim().replace(/\s+/g, " ");
 
+/** Имитация уходов и косвенных признаков: по строке каждого вида. */
+const mockWatch = (offline: boolean) => {
+  const t = Date.now() - 600_000;
+  const base = { hiddenMaxMs: null, offlineMs: null, internet: false, clockWrong: false, question: 2 };
+  return {
+    leaves: 3, hiddenMs: 50_000, longestMs: 22_000, approximate: true, short: 1, gaps: 1, offlineMs: 40_000, networkMs: 60_000, full: false,
+    hiddenSince: null, offlineSince: offline ? Date.now() - 45_000 : null,
+    internet: offline ? [] : [{ startedAt: t + 200_000, ms: 24_000, question: 3 }],
+    blurs: [{ startedAt: t + 90_000, ms: 6000, question: 2 }],
+    episodes: [
+      { ...base, startedAt: t, endedAt: t + 14_000, hiddenMs: 14_000 },
+      { ...base, startedAt: t + 150_000, endedAt: t + 164_000, hiddenMs: 14_000, internet: !offline, question: 3 },
+      { ...base, startedAt: t + 260_000, endedAt: t + 300_000, hiddenMs: null, offlineMs: 40_000, question: null },
+      { ...base, startedAt: t + 320_000, endedAt: t + 342_000, hiddenMs: 22_000, hiddenMaxMs: 317_000, offlineMs: 295_000, clockWrong: true },
+    ],
+  };
+};
+
 const handlers: Record<string, (args: any) => unknown> = {
   // Экран сбоя запуска: http://localhost:1420/?startup=damaged|newer|other
   startup_problem: () => {
@@ -141,7 +159,8 @@ const handlers: Record<string, (args: any) => unknown> = {
             : { participantId: e.participantId, maxScore: workOf(e).maxScore, pendingReview: 0, lateAnswers: 0, variant: null, status: "in_progress", answered: 1, correct: i % 4 === 1 ? 0 : 1, checkable: 1, score: null, grade: null }
           : null,
     }));
-    return { lesson, works, entries };
+    entries.forEach((e: any) => { if (e.progress) e.progress.watch = mockWatch(e.presence === "offline"); });
+    return { lesson, works, entries, internet: works.length ? { confirmed: true, found: 1, of: entries.length } : null };
   },
   work_start: ({ doc, settings, assignees, newLesson }) => {
     if (!lesson) handlers.lesson_start(newLesson);
@@ -213,6 +232,7 @@ const handlers: Record<string, (args: any) => unknown> = {
       percent: (100 * (work.maxScore - 1)) / work.maxScore,
       grade: 4,
       warnings: p?.warnings ?? 0,
+      watch: mockWatch(p?.presence === "offline"),
       // Поздний ответ на первый вопрос заменил бы данный вовремя, на второй — новый.
       late: work.doc.questions.slice(0, 2).map((q: any, i: number) => ({
         receivedAt: Date.now(),
@@ -370,6 +390,7 @@ const handlers: Record<string, (args: any) => unknown> = {
   },
 };
 
+(window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
 (window as any).__TAURI_INTERNALS__ = {
   metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
   transformCallback: () => ++callbackId,

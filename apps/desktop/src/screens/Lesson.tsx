@@ -32,6 +32,7 @@ import { LaunchWork } from "../components/LaunchWork";
 import { ConnectBlock, ConnectLine, QrOverlay, useConnection } from "../components/QrPanel";
 import { QuestionStats } from "../components/QuestionStats";
 import { ReviewDialog } from "../components/ReviewDialog";
+import { internetText } from "../watchText";
 import { count, POINTS, STUDENTS, STUDENTS_GEN, WARNINGS } from "../text";
 
 /** Раздел «Урок»: начать урок, показать QR, видеть, кто подключился, вести работу. */
@@ -350,6 +351,14 @@ function ActiveLesson({
           )}
         </span>
       </div>
+      {view.internet && view.internet.of > 0 && running.length > 0 && (
+        <p
+          className={`lesson-internet small ${internetText(view.internet).tone === "bad" ? "bad-text" : "muted"}`}
+          title="Интернет у многих может значить, что он есть в самой сети или класс не включил авиарежим. Не замечен — ещё не значит, что его нет."
+        >
+          {internetText(view.internet).text}
+        </p>
+      )}
       {entries.length > 0 && (
         <div className="roster-filters" role="group" aria-label="Скрыть из списка">
           {(
@@ -389,7 +398,7 @@ function ActiveLesson({
                 <span className="roster-name">
                   {e.name}
                   {works.length > 1 && work && <span className="roster-work"> · {work.title}</span>}
-                  <ActivityIndicator activity={e.progress?.activity} offline={e.presence === "offline"} />
+                  <ActivityIndicator watch={e.progress?.watch} offline={e.presence === "offline" && !isDone(e)} />
                 </span>
                 <span className="roster-status">
                   {work && e.progress ? <Progress work={work} entry={e} /> : PRESENCE_LABEL[e.presence]}
