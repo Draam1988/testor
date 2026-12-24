@@ -15,12 +15,14 @@ import { Icon } from "./Icon";
 import { MathText } from "./MathText";
 import { setActivityQuestion } from "./useActivity";
 import { QuestionInput } from "./QuestionInput";
+import { useQuestionGuard, watermark } from "./questionGuard";
 
 /** Как часто повторять отправку неотправленных ответов. */
 const FLUSH_MS = 2000;
 
 interface Props {
   token: string;
+  name: string;
   /** Адрес, по которому телефон проверяет, есть ли у него интернет. */
   probeUrl: string | null;
   /** Дедлайн из состояния урока — меняется, когда учитель добавляет время. */
@@ -34,7 +36,7 @@ interface Props {
   onFinished: () => void;
 }
 
-export function WorkScreen({ token, probeUrl, deadlineAt, clockOffset, online, onOpened, onFinished }: Props) {
+export function WorkScreen({ token, name, probeUrl, deadlineAt, clockOffset, online, onOpened, onFinished }: Props) {
   const [work, setWork] = useState<WorkPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
@@ -156,6 +158,9 @@ export function WorkScreen({ token, probeUrl, deadlineAt, clockOffset, online, o
     const timer = window.setInterval(flush, FLUSH_MS);
     return () => clearInterval(timer);
   }, [work]);
+
+  const questionRef = useRef<HTMLDivElement>(null);
+  useQuestionGuard(questionRef, !!work);
 
   if (loadError) {
     return (
@@ -279,7 +284,8 @@ export function WorkScreen({ token, probeUrl, deadlineAt, clockOffset, online, o
         </div>
       </div>
 
-      <div class="question">
+      <div ref={questionRef} class="question">
+        {work.watermark && <div class="watermark" aria-hidden="true" style={{ backgroundImage: watermark(name) }} />}
         <div class="kicker">
           Вопрос {index + 1} из {total}
         </div>

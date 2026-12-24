@@ -444,6 +444,8 @@ export interface WorkSettings {
   variantMode: VariantMode;
   /** Адрес, по которому телефон проверяет, есть ли у него интернет; null — не проверять. */
   probeUrl?: string | null;
+  /** Имя ученика узором поверх вопроса. */
+  watermark?: boolean;
 }
 
 /**
@@ -618,6 +620,8 @@ export interface WorkPayload {
   title: string;
   /** Запрет перевыбора: кнопка «Ответить», после неё ответ не меняется. */
   lockAnswers: boolean;
+  /** Показать имя ученика узором поверх вопроса. */
+  watermark: boolean;
   deadlineAt: number | null;
   serverNow: number;
   questions: PublicQuestion[];

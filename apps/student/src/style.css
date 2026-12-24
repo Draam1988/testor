@@ -143,6 +143,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .qmap button.cur { border-color: var(--accent); background: transparent; color: var(--accent-700); }
 
 .question { flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 26px 24px 24px; }
+/* Ответить можно, скопировать задание — нет; поля ввода работают как обычно. */
+.question { position: relative; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.question input, .question textarea { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+.question.away { opacity: 0; }
+.watermark { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; pointer-events: none; }
 .question h2 { font-size: 30px; font-weight: 600; line-height: 1.15; white-space: pre-wrap; overflow-wrap: anywhere; }
 .q-img { display: block; max-width: 100%; height: auto; margin: 6px 0; border: 1px solid var(--divider); border-radius: 2px; }
 .options { display: flex; flex-direction: column; gap: 8px; }
@@ -266,7 +271,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .review-opt > span { min-width: 0; overflow-wrap: anywhere; }
 .review-q, .question h2 { overflow-wrap: anywhere; }
 
-.activity-notice { margin: 0 0 12px; }
+.activity-notice { padding: 10px 24px 0; margin: 0; }
 .qmap button.answer-error { color: #a43737; border-color: #a43737; }
 
 /* ── «Проснись!»: оверлей после звонка учителя ────────────────── */

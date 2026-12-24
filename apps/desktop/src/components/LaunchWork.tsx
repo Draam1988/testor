@@ -419,6 +419,10 @@ export function LaunchWork({ doc: givenDoc, path: givenPath, onLaunched, onClose
                       Запретить менять ответ
                     </Check>
                     <div className="hint indent">Ученик выбирает и нажимает «Ответить» — после этого ответ не изменить.</div>
+                    <Check checked={!!settings.watermark} onChange={(v) => setSettings({ ...settings, watermark: v })}>
+                      Имя ученика поверх вопросов
+                    </Check>
+                    <div className="hint indent">Бледный узор: на снимке экрана видно, чей он. Самому снимку не мешает.</div>
                     {INTERNET_PROBE_URL && (
                       <>
                         <Check checked={!!settings.probeUrl} onChange={(v) => setSettings({ ...settings, probeUrl: v ? INTERNET_PROBE_URL : null })}>

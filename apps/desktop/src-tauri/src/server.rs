@@ -290,6 +290,7 @@ struct WorkPayload {
     title: String,
     /// Запрет перевыбора: телефон показывает кнопку «Ответить» и закрепляет ответ.
     lock_answers: bool,
+    watermark: bool,
     deadline_at: Option<u64>,
     server_now: u64,
     questions: Vec<PublicQuestion>,
@@ -342,6 +343,7 @@ async fn work_open(State(ctx): State<ServerCtx>, headers: HeaderMap) -> ApiResul
     }
     Ok(Json(WorkPayload {
         lock_answers: work.settings.lock_answers,
+        watermark: work.settings.watermark,
         work_id: work.id,
         title: work.title,
         deadline_at: work.deadline_at,

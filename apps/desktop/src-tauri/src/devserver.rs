@@ -160,6 +160,7 @@ pub fn run() {
                             },
                             show_correct: q.contains_key("show"),
                             lock_answers: q.contains_key("lock"),
+                            watermark: q.contains_key("mark"),
                             allow_download: !q.contains_key("nodl"),
                             probe_url: q.get("probe").cloned(),
                             ..Default::default()

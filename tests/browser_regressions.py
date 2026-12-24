@@ -569,3 +569,39 @@ with sync_playwright() as playwright:
     browser.close()
 api("/dev/end")
 print("PASS shown wake-ups are counted apart, started work cannot be left")
+
+# ── Помехи списыванию: вопрос не выделить, на скрытой странице он прозрачен, ввод не страдает ──
+api("/dev/end")
+api("/dev/start?mode=open")
+api("/dev/work?mark=1")
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+    page.add_init_script('localStorage.setItem("testor.token",' + json.dumps(join("Водяной Знак")) + ")")
+    page.goto(BASE)
+    question = page.locator(".question")
+    expect(question).to_be_visible()
+    assert "%D0%92%D0%BE%D0%B4%D1%8F%D0%BD%D0%BE%D0%B9" in page.locator(".watermark").evaluate("e => e.style.backgroundImage")
+    question.locator("h2").dblclick()
+    assert page.evaluate("getSelection().toString()") == ""
+    # Узор не перехватывает нажатия.
+    page.locator(".opt").first.click()
+    expect(page.locator('.qmap button[aria-label="Вопрос 1, отвечен"]')).to_have_count(1)
+    # Поле ввода: текст, выделение и фокус переживают уход.
+    fields = ".question input[type=text], .question textarea, .question input:not([type])"
+    for i in range(page.locator(".qmap button").count()):
+        page.locator(".qmap button").nth(i).click()
+        if page.locator(fields).count():
+            break
+    field = page.locator(fields).first
+    field.fill("ответ")
+    field.select_text()
+    assert field.evaluate("e => e.selectionEnd - e.selectionStart") == 5
+    visibility(page, True)
+    assert question.evaluate("e => getComputedStyle(e).opacity") == "0"
+    visibility(page, False)
+    assert question.evaluate("e => getComputedStyle(e).opacity") == "1"
+    assert field.input_value() == "ответ" and field.evaluate("e => e === document.activeElement")
+    browser.close()
+api("/dev/end")
+print("PASS question cannot be selected, is blank while hidden, input still works")

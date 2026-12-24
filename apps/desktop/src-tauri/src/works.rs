@@ -89,6 +89,8 @@ pub struct WorkSettings {
     pub grade_scale: GradeScale,
     /// Запрет перевыбора: ученик нажимает «Ответить», и ответ больше не меняется.
     pub lock_answers: bool,
+    /// Имя ученика узором поверх вопроса.
+    pub watermark: bool,
     /// Ученик может сохранить разбор картинкой (если результат ему показан).
     pub allow_download: bool,
     /// Раздача вариантов теста (если у теста их несколько).
@@ -114,6 +116,7 @@ impl Default for WorkSettings {
             show_correct: false,
             grade_scale: GradeScale::default(),
             lock_answers: false,
+            watermark: false,
             allow_download: true,
             variant_mode: VariantMode::Off,
             probe_url: None,
